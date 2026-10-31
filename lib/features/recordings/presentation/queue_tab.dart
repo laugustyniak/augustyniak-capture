@@ -244,21 +244,46 @@ class _QueueTabState extends State<QueueTab> {
     final double width =
         context.size?.width ?? MediaQuery.sizeOf(context).width;
     if (width >= Console.masterDetailBreakpoint) {
-      setState(() {
-        reviewFilter = ReviewFilter.all;
-        overdueOnly = false;
-        selectedFilter = RecordingFilter.all;
-        selectedTypeFilter = CaptureTypeFilter.all;
-        projectFilterId = null;
-        searchQuery = '';
-        searchController.clear();
-        focusedId = capture.id;
-        if (edit) editingId = capture.id;
-      });
+      _selectUnfiltered(capture.id, edit: edit);
     } else if (width < Console.compactBreakpoint) {
       _openDetailPage(capture);
     } else {
       _openFocus(capture);
+    }
+  }
+
+  /// Clears every filter so [id] cannot be hidden, then selects it.
+  void _selectUnfiltered(String id, {bool edit = false}) {
+    setState(() {
+      reviewFilter = ReviewFilter.all;
+      overdueOnly = false;
+      selectedFilter = RecordingFilter.all;
+      selectedTypeFilter = CaptureTypeFilter.all;
+      projectFilterId = null;
+      searchQuery = '';
+      searchController.clear();
+      focusedId = id;
+      if (edit) editingId = id;
+    });
+  }
+
+  /// Moves focus to a voice note the moment it is saved, wherever the user was
+  /// looking, so the processing animation and then the transcript appear
+  /// without a click. Unlike [_revealCapture] it never opens the editor: that
+  /// would hide the animation behind a form.
+  void _focusAddedCapture() {
+    final added = widget.controller.addedCapture.value;
+    if (added == null || !mounted) return;
+    final Recording? capture = widget.controller.recordings
+        .where((Recording item) => item.id == added.id)
+        .firstOrNull;
+    if (capture == null) return;
+    final double width =
+        context.size?.width ?? MediaQuery.sizeOf(context).width;
+    if (width < Console.compactBreakpoint) {
+      _openDetailPage(capture);
+    } else {
+      _selectUnfiltered(capture.id);
     }
   }
 
@@ -379,6 +404,7 @@ class _QueueTabState extends State<QueueTab> {
   void initState() {
     super.initState();
     projectFilterId = widget.initialProjectId;
+    widget.controller.addedCapture.addListener(_focusAddedCapture);
   }
 
   @override
@@ -386,6 +412,10 @@ class _QueueTabState extends State<QueueTab> {
     super.didUpdateWidget(oldWidget);
     if (widget.sort != oldWidget.sort) {
       setState(() => queueSort = widget.sort);
+    }
+    if (widget.controller != oldWidget.controller) {
+      oldWidget.controller.addedCapture.removeListener(_focusAddedCapture);
+      widget.controller.addedCapture.addListener(_focusAddedCapture);
     }
     if (widget.initialProjectId != oldWidget.initialProjectId) {
       setState(() {
@@ -396,6 +426,7 @@ class _QueueTabState extends State<QueueTab> {
 
   @override
   void dispose() {
+    widget.controller.addedCapture.removeListener(_focusAddedCapture);
     _syncStatusTimer?.cancel();
     _doneFeedbackTimer?.cancel();
     searchController.dispose();
@@ -1117,7 +1148,9 @@ class _QueueTabState extends State<QueueTab> {
                 itemBuilder: (BuildContext context, int index) {
                   final Recording item = group.items[index];
                   final bool isSelected = item.id == selectedId;
-                  return QueueListRow(
+                  return _swipeToDone(
+                    item,
+                    QueueListRow(
                     key: isSelected
                         ? _selectedRowKey
                         : ValueKey<String>(item.id),
@@ -1136,6 +1169,7 @@ class _QueueTabState extends State<QueueTab> {
                       // keep working after a mouse pick.
                       listFocus.requestFocus();
                     },
+                ),
                   );
                 },
               ),
@@ -1226,7 +1260,9 @@ class _QueueTabState extends State<QueueTab> {
                   itemCount: group.items.length,
                   itemBuilder: (BuildContext context, int index) {
                     final Recording item = group.items[index];
-                    return QueueListRow(
+                    return _swipeToDone(
+                      item,
+                      QueueListRow(
                       key: ValueKey<String>(item.id),
                       recording: item,
                       agentJobs: controller.agentJobs,
@@ -1238,6 +1274,7 @@ class _QueueTabState extends State<QueueTab> {
                       onToggleDone: () => _toggleProcessed(item),
                       isMarkingDone: markingDoneIds.contains(item.id),
                       onTap: () => _openDetailPage(item),
+                    ),
                     );
                   },
                 ),
@@ -1345,6 +1382,29 @@ class _QueueTabState extends State<QueueTab> {
       focusedId = recording.id;
       editingId = recording.id;
     });
+  }
+
+  /// Left-to-right swipe marks an open capture done, through the same
+  /// [_toggleProcessed] the check uses. The dismiss is always refused: the
+  /// active filter removes the row once the write lands, and a failed write
+  /// leaves it where it was. Right-to-left does nothing.
+  Widget _swipeToDone(Recording item, Widget row) {
+    if (item.isProcessedByUser || markingDoneIds.contains(item.id)) return row;
+    return Dismissible(
+      key: ValueKey<String>('swipe-${item.id}'),
+      direction: DismissDirection.startToEnd,
+      confirmDismiss: (DismissDirection _) async {
+        unawaited(_toggleProcessed(item));
+        return false;
+      },
+      background: Container(
+        color: Console.green.withValues(alpha: .22),
+        alignment: Alignment.centerLeft,
+        padding: const EdgeInsets.only(left: 24),
+        child: Icon(Icons.check_circle_rounded, color: Console.green, size: 30),
+      ),
+      child: row,
+    );
   }
 
   Future<void> _toggleProcessed(Recording recording) async {

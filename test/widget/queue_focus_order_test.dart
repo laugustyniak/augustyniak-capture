@@ -72,12 +72,21 @@ void main() {
     await tester.pump();
   }
 
+  // The default 800x600 window cuts the list off after three rows, and these
+  // tests read all four.
+  void tallView(WidgetTester tester) {
+    tester.view.physicalSize = const Size(800, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+  }
+
   double top(WidgetTester tester, String title) =>
       tester.getTopLeft(find.text(title)).dy;
 
   testWidgets('opens in focus order: rank, then oldest first', (
     WidgetTester tester,
   ) async {
+    tallView(tester);
     await pumpQueue(tester);
 
     expect(top(tester, 'old-p0'), lessThan(top(tester, 'fresh-p0')));
@@ -105,6 +114,7 @@ void main() {
   testWidgets(
     'the overdue pill counts, filters on tap and clears on a second',
     (WidgetTester tester) async {
+      tallView(tester);
       await pumpQueue(tester);
 
       // old-p0 (3 d) and late-p1 (9 d); fresh-p0 and old-p2 are not overdue.
