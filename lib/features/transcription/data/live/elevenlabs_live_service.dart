@@ -101,14 +101,20 @@ class ElevenLabsLiveService extends LiveWsService {
 
   @override
   List<Object> finishMessages(LiveSessionState state) {
-    // Under 100 ms (or nothing) uncommitted: nothing worth a commit, which
-    // could only draw an error. Commits already in flight are still awaited.
-    if (_count(state, 'uncommitted') < sampleRate * 2 ~/ 10) {
-      return const <Object>[];
-    }
+    // Nothing uncommitted: commits already in flight are still awaited. A tail
+    // under 100 ms is padded with silence up to the floor (a shorter commit
+    // could only draw an error) so what was said last is never dropped.
+    final int uncommitted = _count(state, 'uncommitted');
+    if (uncommitted <= 0) return const <Object>[];
+    final int floor = sampleRate * 2 ~/ 10;
     state.scratch['uncommitted'] = 0;
     state.scratch['pending'] = _count(state, 'pending') + 1;
-    return <Object>[_chunk('', commit: true)];
+    return <Object>[
+      _chunk(
+        uncommitted < floor ? base64Encode(Uint8List(floor - uncommitted)) : '',
+        commit: true,
+      ),
+    ];
   }
 
   @override

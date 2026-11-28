@@ -687,6 +687,34 @@ void main() {
       expect(frame['sample_rate'], 16000);
     });
 
+    test('finish pads a sliver under 100 ms with silence and commits', () async {
+      final LiveTranscriptionSession session = open(service());
+      server.onFrame = (_Server s, Object frame) {
+        if (frame is String && _json(frame)['commit'] == true) {
+          s.send(<String, Object?>{
+            'message_type': 'committed_transcript',
+            'text': 'ostatnie slowa',
+          });
+        }
+      };
+      await server.connected;
+      session.addAudio(_pcm(2000)); // 62 ms at 16 kHz
+      expect(
+        await session.finish().timeout(const Duration(seconds: 2)),
+        'ostatnie slowa',
+      );
+      final List<Map<String, dynamic>> frames = server.texts
+          .map(_json)
+          .toList();
+      final List<int> audio = <int>[
+        for (final Map<String, dynamic> f in frames)
+          ...base64Decode(f['audio_base_64'] as String),
+      ];
+      expect(audio.length, 3200, reason: 'padded up to the 100 ms floor');
+      expect(audio.sublist(2000).every((int b) => b == 0), isTrue);
+      expect(frames.last['commit'], true);
+    });
+
     test(
       'partial replaces, committed appends, session_started is ignored',
       () async {
@@ -1047,17 +1075,40 @@ void main() {
       expect(seen.last.partial, '');
     });
 
-    test('finish does not commit a sliver under 100 ms', () async {
+    test('finish pads a sliver under 100 ms with silence and commits', () async {
       final LiveTranscriptionSession session = open(service());
+      server.onFrame = (_Server s, Object frame) {
+        if (frame is String &&
+            _json(frame)['type'] == 'input_audio_buffer.commit') {
+          s.send(<String, Object?>{
+            'type': 'conversation.item.input_audio_transcription.completed',
+            'item_id': 'tail',
+            'transcript': 'ostatnie slowa',
+          });
+        }
+      };
       await server.connected;
       session.addAudio(_pcm(4000)); // 83 ms at 24 kHz
-      expect(await session.finish().timeout(const Duration(seconds: 2)), '');
       expect(
-        server.texts.any(
-          (String t) => _json(t)['type'] == 'input_audio_buffer.commit',
-        ),
-        isFalse,
+        await session.finish().timeout(const Duration(seconds: 2)),
+        'ostatnie slowa',
       );
+      final List<Map<String, dynamic>> frames = server.texts
+          .map(_json)
+          .toList();
+      expect(
+        frames.where(
+          (Map<String, dynamic> f) => f['type'] == 'input_audio_buffer.commit',
+        ),
+        hasLength(1),
+      );
+      final List<int> audio = <int>[
+        for (final Map<String, dynamic> f in frames)
+          if (f['type'] == 'input_audio_buffer.append')
+            ...base64Decode(f['audio'] as String),
+      ];
+      expect(audio.length, 4800, reason: 'padded up to the 100 ms floor');
+      expect(audio.sublist(4000).every((int b) => b == 0), isTrue);
     });
 
     test('an error event ends the session as failed', () async {

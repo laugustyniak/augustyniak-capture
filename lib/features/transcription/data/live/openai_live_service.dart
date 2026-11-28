@@ -162,13 +162,21 @@ class OpenAiLiveService extends LiveWsService {
   @override
   List<Object> finishMessages(LiveSessionState state) {
     // The server rejects a commit of under 100 ms of audio, and that error
-    // would discard text that is otherwise complete. The sliver is dropped.
-    if (_count(state, 'uncommitted') >= sampleRate * 2 ~/ 10) {
-      state.scratch['uncommitted'] = 0;
-      state.scratch['pending'] = _count(state, 'pending') + 1;
-      return <Object>[_commit];
-    }
-    return const <Object>[];
+    // would discard text that is otherwise complete. A shorter tail is padded
+    // with silence up to the floor, so what was said last is never dropped.
+    final int uncommitted = _count(state, 'uncommitted');
+    if (uncommitted <= 0) return const <Object>[];
+    final int floor = sampleRate * 2 ~/ 10;
+    state.scratch['uncommitted'] = 0;
+    state.scratch['pending'] = _count(state, 'pending') + 1;
+    return <Object>[
+      if (uncommitted < floor)
+        jsonEncode(<String, String>{
+          'type': 'input_audio_buffer.append',
+          'audio': base64Encode(Uint8List(floor - uncommitted)),
+        }),
+      _commit,
+    ];
   }
 
   @override
