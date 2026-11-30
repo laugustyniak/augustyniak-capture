@@ -133,6 +133,7 @@ class RecordingsController extends ChangeNotifier {
     MediaPicker? mediaPicker,
     ScreenshotTaker screenshotTaker = const UnavailableScreenshotTaker(),
     AudioRecorder? recorder,
+    Future<InputDevice?> Function()? recordingInput,
     AudioPlayer? player,
     GamificationController? gamificationController,
     ClosureLog closureLog = const NoopClosureLog(),
@@ -229,6 +230,7 @@ class RecordingsController extends ChangeNotifier {
        _importer = MediaImporter(repository),
        _screenshotTaker = screenshotTaker,
        _recorder = recorder ?? AudioRecorder(),
+       _recordingInput = recordingInput,
        _player = player ?? AudioPlayer(),
        _gamificationController = gamificationController {
     // The default registry resolves the services lazily, so the Models/Config
@@ -396,6 +398,11 @@ class RecordingsController extends ChangeNotifier {
   AudioConfig _audioConfig;
 
   final AudioRecorder _recorder;
+
+  /// Stops source checks and resolves the input before opening any microphone.
+  /// Null keeps the platform's existing default-input behavior.
+  final Future<InputDevice?> Function()? _recordingInput;
+  String? _recordingInputLabel;
 
   /// How long a single call into the platform recorder may take before the app
   /// stops waiting for it.
@@ -584,6 +591,7 @@ class RecordingsController extends ChangeNotifier {
   bool get isInitialized => _initialized;
   bool get isRecording => _isRecording;
   bool get isRecordingPaused => _isRecordingPaused;
+  String? get recordingInputLabel => _recordingInputLabel;
   bool get isBusy => _isBusy;
 
   /// Whether the background processing loop is currently running a job.
@@ -1906,10 +1914,31 @@ class RecordingsController extends ChangeNotifier {
       }
       return;
     }
-    if (_isRecording || _isBusy) return;
+    if (_disposed || _isRecording || _isBusy) return;
     _error = null;
+    _isBusy = true;
+    notifyListeners();
+    try {
+      final InputDevice? input = await _recordingInput?.call();
+      if (_disposed) return;
+      await _startRecordingWithInput(appendTo, input);
+    } catch (exception) {
+      if (!_disposed) {
+        _error = 'Could not prepare recording: $exception';
+        _logSink.log(_error!, level: LogLevel.error);
+      }
+    } finally {
+      _isBusy = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
 
+  Future<void> _startRecordingWithInput(
+    String? appendTo,
+    InputDevice? input,
+  ) async {
     final bool allowed = await _recorder.hasPermission();
+    if (_disposed) return;
     if (!allowed) {
       _error = 'Microphone permission denied.';
       _logSink.log('Microphone access refused.', level: LogLevel.error);
@@ -1973,6 +2002,7 @@ class RecordingsController extends ChangeNotifier {
           .start(
             RecordConfig(
               encoder: AudioEncoder.aacLc,
+              device: input,
               sampleRate: _audioConfig.sampleRate,
               numChannels: _audioConfig.numChannels,
               bitRate: _audioConfig.bitRate,
@@ -2024,6 +2054,7 @@ class RecordingsController extends ChangeNotifier {
     _timer = Timer.periodic(const Duration(milliseconds: 250), _onTick);
     _listenToLevel();
     _isRecordingPaused = false;
+    _recordingInputLabel = input?.label;
     _isRecording = true;
     notifyListeners();
   }

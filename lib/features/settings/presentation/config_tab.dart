@@ -2,6 +2,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../app/ui_kit.dart';
 import '../../../app/version_footer.dart';
+import '../../audio_sources/presentation/audio_sources_controller.dart';
+import '../../audio_sources/presentation/audio_sources_section.dart';
 import '../../auth/domain/auth_identity.dart';
 import '../../auth/presentation/account_section.dart';
 import '../../auth/presentation/auth_controller.dart';
@@ -55,6 +57,8 @@ class ConfigTab extends StatefulWidget {
     this.e2ee,
     this.syncBinding,
     this.recordingsController,
+    this.audioSources,
+    this.active = true,
     required this.storagePath,
     required this.recordingsCount,
     required this.logCount,
@@ -97,6 +101,8 @@ class ConfigTab extends StatefulWidget {
   /// Passed through to `AccountSection`; null where Supabase is not configured.
   final SyncBindingController? syncBinding;
   final RecordingsController? recordingsController;
+  final AudioSourcesController? audioSources;
+  final bool active;
   final String? storagePath;
   final int recordingsCount;
   final int logCount;
@@ -742,6 +748,16 @@ class _ConfigTabState extends State<ConfigTab> {
     final ProviderProfile? active = widget.controller.activeProfile;
 
     return <Widget>[
+      if (widget.audioSources != null) ...<Widget>[
+        AudioSourcesSection(
+          controller: widget.audioSources!,
+          recordingLocked:
+              (widget.recordingsController?.isRecording ?? false) ||
+              (widget.recordingsController?.isBusy ?? false),
+          active: widget.active,
+        ),
+        const SizedBox(height: 24),
+      ],
       SectionHeader(title: 'AUDIO CAPTURE'),
       const SizedBox(height: 12),
       ConsoleCard(
