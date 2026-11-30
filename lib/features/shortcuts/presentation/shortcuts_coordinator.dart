@@ -190,12 +190,15 @@ class ShortcutsCoordinator {
       _composingNote = true;
     }
     if (isClipboard) {
-      if (_showingClipboard) return;
+      if (_showingClipboard || _showingQuickCapture) return;
       _showingClipboard = true;
     }
+    // The two overlays are one window wearing different geometry, so a second
+    // one opened over the first would save and restore the wrong bounds. Each
+    // press is therefore dropped while the other is open.
     final bool isQuickCapture = action == ShortcutAction.quickCapture;
     if (isQuickCapture) {
-      if (_showingQuickCapture) return;
+      if (_showingQuickCapture || _showingClipboard) return;
       _showingQuickCapture = true;
     }
 
