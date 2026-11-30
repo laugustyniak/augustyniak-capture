@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:audioplayers/audioplayers.dart';
@@ -9,6 +10,7 @@ import 'package:augustyniak_capture/features/recordings/data/recordings_reposito
 import 'package:augustyniak_capture/features/recordings/domain/camera_capture.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_type.dart';
 import 'package:augustyniak_capture/features/recordings/domain/recording.dart';
+import 'package:augustyniak_capture/features/recordings/presentation/camera_capture_page.dart';
 import 'package:augustyniak_capture/features/recordings/presentation/recordings_controller.dart';
 import 'package:augustyniak_capture/features/transcription/data/transcription_service.dart';
 import 'package:augustyniak_capture/features/processing/data/ocr_service.dart';
@@ -46,9 +48,14 @@ class _FakeCamera implements CameraCapture {
   /// `null` writes nothing (the user backed out), `[]` writes an empty file.
   List<int>? bytes = const <int>[1, 2, 3, 4];
   Object? failure;
+
+  /// Writes a partial file and then throws: a take that died mid-write.
+  bool partialThenThrow = false;
+
+  /// Holds a take open until released, like a camera page still on screen.
+  Completer<void>? gate;
   String? photoPath;
   String? videoPath;
-  int stops = 0;
 
   @override
   bool get isAvailable => true;
@@ -65,11 +72,13 @@ class _FakeCamera implements CameraCapture {
     return _write(destination);
   }
 
-  @override
-  Future<void> stopVideo() async => stops++;
-
   Future<String?> _write(File destination) async {
     await Future<void>.delayed(Duration.zero);
+    if (gate != null) await gate!.future;
+    if (partialThenThrow) {
+      await destination.writeAsBytes(<int>[7, 7, 7]);
+      throw failure ?? const FileSystemException('disk full');
+    }
     if (failure != null) throw failure!;
     final List<int>? data = bytes;
     if (data == null) return null;
@@ -86,8 +95,15 @@ class _FakePlayer implements AudioPlayer {
 }
 
 class _Recorder implements AudioRecorder {
+  /// Holds `hasPermission` open: the recorder is "starting".
+  Completer<void>? permissionGate;
+
   @override
-  Future<bool> hasPermission({bool request = true}) async => true;
+  Future<bool> hasPermission({bool request = true}) async {
+    if (permissionGate != null) await permissionGate!.future;
+    return true;
+  }
+
   @override
   dynamic noSuchMethod(Invocation invocation) async => null;
 }
@@ -127,6 +143,7 @@ void main() {
   late _Transcription transcription;
   late _Extractor extractor;
   late RecordingsController controller;
+  late _Recorder recorder;
 
   setUp(() async {
     appDir = Directory.systemTemp.createTempSync('augustyniak_capture_cam_');
@@ -138,13 +155,14 @@ void main() {
     camera = _FakeCamera();
     transcription = _Transcription();
     extractor = _Extractor(audio);
+    recorder = _Recorder();
     controller = RecordingsController(
       repository: repository,
       transcriptionService: transcription,
       ocrService: _Ocr(),
       videoAudioExtractor: extractor,
       cameraCapture: camera,
-      recorder: _Recorder(),
+      recorder: recorder,
       player: _FakePlayer(),
     );
     await controller.initialize();
@@ -262,4 +280,91 @@ void main() {
       },
     );
   }
+
+  test('a take that dies mid-write leaves no file and no row', () async {
+    camera.partialThenThrow = true;
+
+    expect(await controller.captureVideo(), isNull);
+
+    expect(controller.recordings, isEmpty);
+    expect(repository.saveCount, 0);
+    expect(controller.error, isNotNull);
+    // A truncated mp4 left behind would be adopted by recoverOrphans.
+    expect(appDir.listSync(), isEmpty);
+  });
+
+  test(
+    'a camera permission failure after a partial write deletes the file',
+    () async {
+      camera.partialThenThrow = true;
+      camera.failure = null;
+
+      expect(await controller.capturePhoto(), isNull);
+      expect(appDir.listSync(), isEmpty);
+    },
+  );
+
+  test('a photo is refused while an audio recording is starting', () async {
+    recorder.permissionGate = Completer<void>();
+    final Future<void> starting = controller.startRecording();
+    await Future<void>.delayed(Duration.zero);
+
+    expect(await controller.capturePhoto(), isNull);
+
+    expect(controller.error, 'Stop the current recording first.');
+    expect(camera.photoPath, isNull);
+    expect(controller.recordings, isEmpty);
+    recorder.permissionGate!.complete();
+    await starting;
+  });
+
+  test('a video is refused while an audio recording is active', () async {
+    await controller.startRecording();
+    expect(controller.isRecording, isTrue);
+
+    expect(await controller.captureVideo(), isNull);
+
+    expect(controller.error, 'Stop the current recording first.');
+    expect(camera.videoPath, isNull);
+    expect(controller.recordings, isEmpty);
+  });
+
+  test('an audio recording is refused while the camera is open', () async {
+    camera.gate = Completer<void>();
+    final Future<String?> taking = controller.capturePhoto();
+    await Future<void>.delayed(Duration.zero);
+
+    await controller.startRecording();
+
+    expect(controller.isRecording, isFalse);
+    expect(controller.error, 'Close the camera first.');
+    camera.gate!.complete();
+    expect(await taking, isNotNull);
+  });
+
+  group('isCameraPermissionDenied', () {
+    for (final (String code, bool denied) in <(String, bool)>[
+      ('CameraAccessDenied', true),
+      ('CameraAccessDeniedWithoutPrompt', true),
+      ('CameraAccessRestricted', true),
+      ('AudioAccessDenied', true),
+      ('AudioAccessDeniedWithoutPrompt', true),
+      ('cameraNotFound', false),
+      ('CameraAccessory', false),
+      ('captureTimeout', false),
+    ]) {
+      test('$code -> $denied', () {
+        expect(isCameraPermissionDenied(code), denied);
+      });
+    }
+  });
+
+  group('savesTakeOnExit', () {
+    test('video that is recording saves; everything else is a cancel', () {
+      expect(savesTakeOnExit(video: true, recording: true), isTrue);
+      expect(savesTakeOnExit(video: true, recording: false), isFalse);
+      expect(savesTakeOnExit(video: false, recording: true), isFalse);
+      expect(savesTakeOnExit(video: false, recording: false), isFalse);
+    });
+  });
 }

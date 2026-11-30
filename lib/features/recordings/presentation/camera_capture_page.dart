@@ -1,10 +1,16 @@
 import 'dart:io';
 
 import 'package:camera/camera.dart';
-import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../domain/camera_capture.dart';
+
+/// Whether leaving the page keeps the take. Only a video that is recording has
+/// one worth keeping — the user asked for it and has been speaking into it — so
+/// Back, Close and the app leaving the screen all save it rather than discard
+/// it. Everything else is a cancel.
+bool savesTakeOnExit({required bool video, required bool recording}) =>
+    video && recording;
 
 /// Full-screen camera: a preview and one button.
 ///
@@ -18,20 +24,17 @@ class CameraCapturePage extends StatefulWidget {
     super.key,
     required this.destination,
     required this.video,
-    required this.stopRequests,
   });
 
   final File destination;
   final bool video;
 
-  /// Bumped by `CameraCapture.stopVideo` to end the recording from outside.
-  final ValueListenable<int> stopRequests;
-
   @override
   State<CameraCapturePage> createState() => _CameraCapturePageState();
 }
 
-class _CameraCapturePageState extends State<CameraCapturePage> {
+class _CameraCapturePageState extends State<CameraCapturePage>
+    with WidgetsBindingObserver {
   CameraController? _camera;
   bool _recording = false;
   bool _finishing = false;
@@ -39,25 +42,38 @@ class _CameraCapturePageState extends State<CameraCapturePage> {
   @override
   void initState() {
     super.initState();
-    widget.stopRequests.addListener(_onStopRequested);
+    WidgetsBinding.instance.addObserver(this);
     _open();
   }
 
   @override
   void dispose() {
-    widget.stopRequests.removeListener(_onStopRequested);
-    // Disposing mid-recording discards the take: a back-out is a cancel.
+    WidgetsBinding.instance.removeObserver(this);
+    // Only reached mid-recording when the route was removed from outside; the
+    // normal exits finish the take first.
     _camera?.dispose();
     super.dispose();
   }
 
-  /// The plugin's permission failures, for the camera and for the microphone.
-  static bool _isDenied(String code) =>
-      code.startsWith('CameraAccess') || code.startsWith('AudioAccess');
+  /// Android takes the camera and microphone away from an app that leaves the
+  /// screen, so a recording running underneath would end with nothing saved.
+  /// Finish it while the camera is still ours.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.paused &&
+        state != AppLifecycleState.inactive) {
+      return;
+    }
+    if (savesTakeOnExit(video: widget.video, recording: _recording)) {
+      _finish();
+    }
+  }
 
   Future<void> _open() async {
+    CameraController? camera;
     try {
       final List<CameraDescription> cameras = await availableCameras();
+      if (!mounted) return;
       if (cameras.isEmpty) {
         throw const CameraUnavailableException('No camera found.');
       }
@@ -65,22 +81,28 @@ class _CameraCapturePageState extends State<CameraCapturePage> {
         (CameraDescription c) => c.lensDirection == CameraLensDirection.back,
         orElse: () => cameras.first,
       );
-      final CameraController camera = CameraController(
+      camera = CameraController(
         chosen,
         ResolutionPreset.high,
         enableAudio: widget.video,
       );
-      _camera = camera;
       await camera.initialize();
-      if (!mounted) return;
+      // Popped while the camera was opening: nothing else holds it, and an
+      // undisposed controller keeps the camera and microphone for the process.
+      if (!mounted) {
+        await camera.dispose();
+        return;
+      }
+      _camera = camera;
       setState(() {});
       if (widget.video) {
         await camera.startVideoRecording();
         if (mounted) setState(() => _recording = true);
       }
     } on CameraException catch (exception) {
+      if (_camera == null) await camera?.dispose();
       _close(
-        _isDenied(exception.code)
+        isCameraPermissionDenied(exception.code)
             ? const CameraPermissionDeniedException()
             : CameraUnavailableException(
                 exception.description ?? exception.code,
@@ -96,8 +118,13 @@ class _CameraCapturePageState extends State<CameraCapturePage> {
     Navigator.of(context).pop(result);
   }
 
-  void _onStopRequested() {
-    if (_recording) _finish();
+  /// The Close button and Back: keep a recording, otherwise cancel.
+  void _exit() {
+    if (savesTakeOnExit(video: widget.video, recording: _recording)) {
+      _finish();
+    } else {
+      _close(null);
+    }
   }
 
   Future<void> _finish() async {
@@ -109,16 +136,32 @@ class _CameraCapturePageState extends State<CameraCapturePage> {
           ? await camera.stopVideoRecording()
           : await camera.takePicture();
       await taken.saveTo(widget.destination.path);
+      // A zero-byte copy after a take is a failure, not a cancel; the source
+      // is kept so the take is not lost with it.
+      if (!widget.destination.existsSync() ||
+          widget.destination.lengthSync() == 0) {
+        throw const FileSystemException('The take was not copied');
+      }
       try {
         await File(taken.path).delete();
       } catch (_) {
         // The plugin's cache copy; the app's own file is already written.
       }
       _close(widget.destination.path);
-    } on CameraException catch (exception) {
+    } catch (exception) {
       _finishing = false;
+      _recording = false;
+      try {
+        if (widget.destination.existsSync()) widget.destination.deleteSync();
+      } catch (_) {
+        // Best-effort: the controller deletes a failed take as well.
+      }
       _close(
-        CameraUnavailableException(exception.description ?? exception.code),
+        CameraUnavailableException(
+          exception is CameraException
+              ? (exception.description ?? exception.code)
+              : 'Could not save the take: $exception',
+        ),
       );
     }
   }
@@ -127,65 +170,73 @@ class _CameraCapturePageState extends State<CameraCapturePage> {
   Widget build(BuildContext context) {
     final CameraController? camera = _camera;
     final bool ready = camera != null && camera.value.isInitialized;
-    return Scaffold(
-      backgroundColor: Colors.black,
-      body: SafeArea(
-        child: Stack(
-          children: <Widget>[
-            Positioned.fill(
-              child: ready
-                  ? Center(child: CameraPreview(camera))
-                  : const Center(child: CircularProgressIndicator()),
-            ),
-            Positioned(
-              top: 8,
-              left: 8,
-              child: IconButton(
-                tooltip: 'Close camera',
-                icon: const Icon(Icons.close_rounded, color: Colors.white),
-                onPressed: () => _close(null),
+    return PopScope<Object?>(
+      // A recording is saved, not discarded, on Back: the page pops itself
+      // once the file is written.
+      canPop: !savesTakeOnExit(video: widget.video, recording: _recording),
+      onPopInvokedWithResult: (bool didPop, Object? _) {
+        if (!didPop) _exit();
+      },
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        body: SafeArea(
+          child: Stack(
+            children: <Widget>[
+              Positioned.fill(
+                child: ready
+                    ? Center(child: CameraPreview(camera))
+                    : const Center(child: CircularProgressIndicator()),
               ),
-            ),
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 24,
-              child: Center(
-                child: Semantics(
-                  button: true,
-                  label: widget.video ? 'Stop recording' : 'Take photo',
-                  child: InkResponse(
-                    onTap: ready && (!widget.video || _recording)
-                        ? _finish
-                        : null,
-                    radius: 44,
-                    child: Container(
-                      width: 72,
-                      height: 72,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        border: Border.all(color: Colors.white, width: 4),
-                      ),
+              Positioned(
+                top: 8,
+                left: 8,
+                child: IconButton(
+                  tooltip: 'Close camera',
+                  icon: const Icon(Icons.close_rounded, color: Colors.white),
+                  onPressed: _exit,
+                ),
+              ),
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 24,
+                child: Center(
+                  child: Semantics(
+                    button: true,
+                    label: widget.video ? 'Stop recording' : 'Take photo',
+                    child: InkResponse(
+                      onTap: ready && (!widget.video || _recording)
+                          ? _finish
+                          : null,
+                      radius: 44,
                       child: Container(
-                        width: widget.video ? 28 : 56,
-                        height: widget.video ? 28 : 56,
+                        width: 72,
+                        height: 72,
+                        alignment: Alignment.center,
                         decoration: BoxDecoration(
-                          color: widget.video ? Colors.red : Colors.white,
-                          shape: widget.video
-                              ? BoxShape.rectangle
-                              : BoxShape.circle,
-                          borderRadius: widget.video
-                              ? BorderRadius.circular(6)
-                              : null,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: Colors.white, width: 4),
+                        ),
+                        child: Container(
+                          width: widget.video ? 28 : 56,
+                          height: widget.video ? 28 : 56,
+                          decoration: BoxDecoration(
+                            color: widget.video ? Colors.red : Colors.white,
+                            shape: widget.video
+                                ? BoxShape.rectangle
+                                : BoxShape.circle,
+                            borderRadius: widget.video
+                                ? BorderRadius.circular(6)
+                                : null,
+                          ),
                         ),
                       ),
                     ),
                   ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

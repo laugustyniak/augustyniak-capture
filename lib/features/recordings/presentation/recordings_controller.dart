@@ -430,6 +430,8 @@ class RecordingsController extends ChangeNotifier {
   Timer? _timer;
   List<Recording> _recordings = <Recording>[];
   bool _isRecording = false;
+  bool _isStartingRecording = false;
+  bool _cameraCaptureActive = false;
   bool _isRecordingPaused = false;
   bool _isBusy = false;
   String? _activeFilePath;
@@ -1899,6 +1901,26 @@ class RecordingsController extends ChangeNotifier {
   }
 
   Future<void> startRecording({String? appendTo}) async {
+    // The camera page owns the microphone while it is open; two takers on one
+    // input fail in ways the user cannot act on, so say it instead.
+    if (_cameraCaptureActive) {
+      _error = 'Close the camera first.';
+      notifyListeners();
+      return;
+    }
+    if (_isStartingRecording) return;
+    // Set before the first await: `_isRecording` only flips after the
+    // recorder has opened, and a camera capture started in that gap would
+    // otherwise find nothing to refuse.
+    _isStartingRecording = true;
+    try {
+      await _startRecording(appendTo: appendTo);
+    } finally {
+      _isStartingRecording = false;
+    }
+  }
+
+  Future<void> _startRecording({String? appendTo}) async {
     // Before the first load the list is empty, not right: persisting now would
     // overwrite recordings.json with just this capture (see addTextNote).
     if (!_initialized) {
@@ -3096,9 +3118,6 @@ class RecordingsController extends ChangeNotifier {
     take: _cameraCapture.startVideo,
   );
 
-  /// Ends a video the camera page is still recording.
-  Future<void> stopVideo() => _cameraCapture.stopVideo();
-
   /// The five capture steps, as [captureScreenshot] runs them, with the camera
   /// as step 1: it writes straight to `<id>.<ext>` in the recordings directory,
   /// the file is verified present and non-empty, the row is built `saved`,
@@ -3117,13 +3136,23 @@ class RecordingsController extends ChangeNotifier {
       }
       return null;
     }
-    if (_isRecording || _isBusy) return null;
+    if (_isRecording || _isStartingRecording) {
+      _error = 'Stop the current recording first.';
+      notifyListeners();
+      return null;
+    }
+    if (_isBusy) return null;
     _isBusy = true;
+    _cameraCaptureActive = true;
     _error = null;
     notifyListeners();
 
     String? captured;
     File? destination;
+    // True once the camera handed back a finished take. Before that, whatever
+    // sits at [destination] is a half-written file; after it, the file is the
+    // user's capture and stays for `recoverOrphans` even if indexing fails.
+    bool taken = false;
     try {
       final String id = const Uuid().v4();
       destination = await _repository.createSourceFile(
@@ -3131,6 +3160,7 @@ class RecordingsController extends ChangeNotifier {
         RecordingsRepository.extensionFor(type, sourceMimeType: mimeType),
       );
       await take(destination);
+      taken = true;
 
       final int sizeBytes = await destination.exists()
           ? await destination.length()
@@ -3166,10 +3196,16 @@ class RecordingsController extends ChangeNotifier {
     } on CameraPermissionDeniedException catch (exception) {
       _error = exception.message;
       _logSink.log('Camera access refused.', level: LogLevel.error);
-      if (destination != null) await _removeEmptyScreenshot(destination);
+      if (destination != null) await _deletePartialTake(destination);
     } catch (exception) {
       if (captured == null) {
-        if (destination != null) await _removeEmptyScreenshot(destination);
+        if (destination != null) {
+          if (taken) {
+            await _removeEmptyScreenshot(destination);
+          } else {
+            await _deletePartialTake(destination);
+          }
+        }
         _error = exception.toString();
         _logSink.log('$label failed: $exception', level: LogLevel.error);
       } else {
@@ -3185,9 +3221,20 @@ class RecordingsController extends ChangeNotifier {
       }
     } finally {
       _isBusy = false;
+      _cameraCaptureActive = false;
       notifyListeners();
     }
     return captured;
+  }
+
+  /// Deletes a take the camera never finished, whatever its size: a truncated
+  /// video is non-empty, and `recoverOrphans` would index it as a capture.
+  Future<void> _deletePartialTake(File file) async {
+    try {
+      if (await file.exists()) await file.delete();
+    } catch (_) {
+      // Best-effort, like [_removeEmptyScreenshot].
+    }
   }
 
   /// Deletes [file] only when it holds nothing. A non-empty file is a

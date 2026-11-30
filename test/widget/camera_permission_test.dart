@@ -20,9 +20,6 @@ class _DeniedCamera implements CameraCapture {
   @override
   Future<String?> startVideo(File destination) async =>
       throw const CameraPermissionDeniedException();
-
-  @override
-  Future<void> stopVideo() async {}
 }
 
 void main() {

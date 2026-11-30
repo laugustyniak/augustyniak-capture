@@ -22,14 +22,9 @@ abstract interface class CameraCapture {
   Future<String?> takePhoto(File destination);
 
   /// Shows the camera, records video with sound into [destination] and
-  /// completes once the recording has ended — the user pressed stop, or
-  /// [stopVideo] was called. Returns the path, or null when the user backed out
-  /// without a take. Throws like [takePhoto].
+  /// completes once the user has ended the recording. Returns the path, or null
+  /// when the user backed out without a take. Throws like [takePhoto].
   Future<String?> startVideo(File destination);
-
-  /// Ends the recording that [startVideo] is waiting on. A no-op when none is
-  /// running.
-  Future<void> stopVideo();
 }
 
 /// Camera (or microphone, for video) access was refused by the user or policy.
@@ -43,6 +38,14 @@ class CameraPermissionDeniedException implements Exception {
   @override
   String toString() => message;
 }
+
+/// Whether a `camera` plugin error [code] is a refused permission, for the
+/// camera (`CameraAccess*`) or the microphone of a video (`AudioAccess*`).
+bool isCameraPermissionDenied(String code) =>
+    code.startsWith('CameraAccessDenied') ||
+    code.startsWith('CameraAccessRestricted') ||
+    code.startsWith('AudioAccessDenied') ||
+    code.startsWith('AudioAccessRestricted');
 
 /// No camera on this platform, or none the app could open.
 class CameraUnavailableException implements Exception {
@@ -71,7 +74,4 @@ class UnavailableCameraCapture implements CameraCapture {
   @override
   Future<String?> startVideo(File destination) async =>
       throw const CameraUnavailableException(_message);
-
-  @override
-  Future<void> stopVideo() async {}
 }

@@ -17,7 +17,6 @@ class AndroidCameraCapture implements CameraCapture {
     : _navigator = navigator;
 
   final NavigatorState Function() _navigator;
-  final ValueNotifier<int> _stopRequests = ValueNotifier<int>(0);
 
   @override
   bool get isAvailable => true;
@@ -30,18 +29,12 @@ class AndroidCameraCapture implements CameraCapture {
   Future<String?> startVideo(File destination) =>
       _open(destination, video: true);
 
-  @override
-  Future<void> stopVideo() async => _stopRequests.value++;
-
   Future<String?> _open(File destination, {required bool video}) async {
     final Object? result = await _navigator().push<Object?>(
       MaterialPageRoute<Object?>(
         fullscreenDialog: true,
-        builder: (BuildContext context) => CameraCapturePage(
-          destination: destination,
-          video: video,
-          stopRequests: _stopRequests,
-        ),
+        builder: (BuildContext context) =>
+            CameraCapturePage(destination: destination, video: video),
       ),
     );
     if (result is Exception) throw result;
