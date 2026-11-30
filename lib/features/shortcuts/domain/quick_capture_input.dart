@@ -12,7 +12,11 @@ class QuickCaptureInput {
   /// Null when [text] is whitespace-only: there is nothing to capture.
   ///
   /// A link is a trimmed input that is exactly one `http(s)://` URL. It is
-  /// stored as the bare URL, or as `[name](url)` when [name] is non-blank.
+  /// stored as the bare URL, or as `[name](url)` when [name] is non-blank
+  /// (`\`, `[` and `]` in the name are backslash-escaped, and a URL holding
+  /// `(` or `)` is written as `<url>`). The input is kept verbatim, so a
+  /// trailing `.` stays part of the URL: one whitespace-free token is a link,
+  /// with no guessing about sentence punctuation.
   /// A URL with any text around it is plain text, and [name] is ignored.
   static QuickCaptureInput? parse(String text, String? name) {
     final String trimmed = text.trim();
@@ -21,11 +25,19 @@ class QuickCaptureInput {
       return QuickCaptureInput._(QuickCaptureKind.text, trimmed);
     }
     // Line breaks would split the markdown link across lines.
-    final String label = (name ?? '').trim().replaceAll(RegExp(r'\s+'), ' ');
-    return QuickCaptureInput._(
-      QuickCaptureKind.link,
-      label.isEmpty ? trimmed : '[$label]($trimmed)',
-    );
+    final String label = (name ?? '')
+        .trim()
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .replaceAllMapped(RegExp(r'[\\\[\]]'), (Match m) => '\\${m[0]}');
+    if (label.isEmpty) {
+      return QuickCaptureInput._(QuickCaptureKind.link, trimmed);
+    }
+    // CommonMark: parentheses would end a bare destination early, so they need
+    // the angle-bracket form.
+    final String destination = trimmed.contains(RegExp(r'[()]'))
+        ? '<$trimmed>'
+        : trimmed;
+    return QuickCaptureInput._(QuickCaptureKind.link, '[$label]($destination)');
   }
 
   /// Whether the trimmed [text] is a single http(s) URL, and so earns a Name.

@@ -74,5 +74,80 @@ void main() {
       expect(QuickCaptureInput.isLink('example.com'), isFalse);
       expect(QuickCaptureInput.isLink(''), isFalse);
     });
+
+    test('markdown-special characters in a name are escaped', () {
+      expect(
+        QuickCaptureInput.parse('https://example.com', r'a]b [c] d\e')?.body,
+        r'[a\]b \[c\] d\\e](https://example.com)',
+      );
+    });
+
+    test('a URL with parentheses becomes an angle-bracket destination', () {
+      expect(
+        QuickCaptureInput.parse('https://example.com/a_(b)', 'Wiki')?.body,
+        '[Wiki](<https://example.com/a_(b)>)',
+      );
+      expect(
+        QuickCaptureInput.parse('https://example.com/a)', 'x')?.body,
+        '[x](<https://example.com/a)>)',
+      );
+    });
+
+    test('an unnamed URL with parentheses stays bare', () {
+      expect(
+        QuickCaptureInput.parse('https://example.com/a_(b)', null)?.body,
+        'https://example.com/a_(b)',
+      );
+    });
+
+    test('only a URL with parentheses is wrapped inside the link', () {
+      expect(
+        QuickCaptureInput.parse('https://example.com/a?b=(1', 'x')?.body,
+        '[x](<https://example.com/a?b=(1>)',
+      );
+      expect(
+        QuickCaptureInput.parse('https://example.com/a?b=1', 'x')?.body,
+        '[x](https://example.com/a?b=1)',
+      );
+    });
+
+    test('dangerous or foreign schemes are text', () {
+      for (final String input in <String>['javascript:alert(1)', 'ftp://x']) {
+        final QuickCaptureInput? parsed = QuickCaptureInput.parse(input, 'n');
+        expect(parsed?.kind, QuickCaptureKind.text, reason: input);
+        expect(parsed?.body, input);
+      }
+    });
+
+    test('the scheme is case-insensitive and the input is kept verbatim', () {
+      final QuickCaptureInput? parsed = QuickCaptureInput.parse(
+        'HTTP://EXAMPLE.COM',
+        null,
+      );
+      expect(parsed?.kind, QuickCaptureKind.link);
+      expect(parsed?.body, 'HTTP://EXAMPLE.COM');
+    });
+
+    test('a scheme with no host is text', () {
+      expect(
+        QuickCaptureInput.parse('https://', null)?.kind,
+        QuickCaptureKind.text,
+      );
+      expect(
+        QuickCaptureInput.parse('https:///path', null)?.kind,
+        QuickCaptureKind.text,
+      );
+    });
+
+    test('a trailing dot stays part of the single URL, which is a link', () {
+      // One whitespace-free token is a URL; no guessing about sentence
+      // punctuation. `https://example.com.` is a valid absolute host anyway.
+      final QuickCaptureInput? parsed = QuickCaptureInput.parse(
+        'https://example.com/page.',
+        null,
+      );
+      expect(parsed?.kind, QuickCaptureKind.link);
+      expect(parsed?.body, 'https://example.com/page.');
+    });
   });
 }
