@@ -297,9 +297,10 @@ void main() {
     'a camera permission failure after a partial write deletes the file',
     () async {
       camera.partialThenThrow = true;
-      camera.failure = null;
+      camera.failure = const CameraPermissionDeniedException();
 
       expect(await controller.capturePhoto(), isNull);
+      expect(controller.error, 'Camera permission denied.');
       expect(appDir.listSync(), isEmpty);
     },
   );
@@ -340,6 +341,8 @@ void main() {
     expect(controller.error, 'Close the camera first.');
     camera.gate!.complete();
     expect(await taking, isNotNull);
+    // The refusal was about a camera that is closed now; it must not linger.
+    expect(controller.error, isNull);
   });
 
   group('isCameraPermissionDenied', () {

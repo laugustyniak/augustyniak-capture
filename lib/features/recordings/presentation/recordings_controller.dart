@@ -432,6 +432,7 @@ class RecordingsController extends ChangeNotifier {
   bool _isRecording = false;
   bool _isStartingRecording = false;
   bool _cameraCaptureActive = false;
+  static const String _cameraOpenError = 'Close the camera first.';
   bool _isRecordingPaused = false;
   bool _isBusy = false;
   String? _activeFilePath;
@@ -1904,7 +1905,7 @@ class RecordingsController extends ChangeNotifier {
     // The camera page owns the microphone while it is open; two takers on one
     // input fail in ways the user cannot act on, so say it instead.
     if (_cameraCaptureActive) {
-      _error = 'Close the camera first.';
+      _error = _cameraOpenError;
       notifyListeners();
       return;
     }
@@ -3222,6 +3223,8 @@ class RecordingsController extends ChangeNotifier {
     } finally {
       _isBusy = false;
       _cameraCaptureActive = false;
+      // Set by the guard in `startRecording` while this capture was open.
+      if (_error == _cameraOpenError) _error = null;
       notifyListeners();
     }
     return captured;

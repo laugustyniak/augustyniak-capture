@@ -60,8 +60,10 @@ class _CameraCapturePageState extends State<CameraCapturePage>
   /// Finish it while the camera is still ours.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Not `inactive`: the notification shade and split-screen fire it while
+    // the camera is still ours, and must not end a take.
     if (state != AppLifecycleState.paused &&
-        state != AppLifecycleState.inactive) {
+        state != AppLifecycleState.hidden) {
       return;
     }
     if (savesTakeOnExit(video: widget.video, recording: _recording)) {
@@ -109,7 +111,15 @@ class _CameraCapturePageState extends State<CameraCapturePage>
               ),
       );
     } on CameraUnavailableException catch (exception) {
+      if (_camera == null) await camera?.dispose();
       _close(exception);
+    } catch (exception) {
+      // Anything else (a platform error, a failed start): the page must still
+      // pop, or `startVideo` never completes and the controller stays busy.
+      if (_camera == null) await camera?.dispose();
+      _close(
+        CameraUnavailableException('Could not open the camera: $exception'),
+      );
     }
   }
 
@@ -120,6 +130,8 @@ class _CameraCapturePageState extends State<CameraCapturePage>
 
   /// The Close button and Back: keep a recording, otherwise cancel.
   void _exit() {
+    // A photo is mid-write: popping now would race the copy.
+    if (_finishing) return;
     if (savesTakeOnExit(video: widget.video, recording: _recording)) {
       _finish();
     } else {
@@ -136,11 +148,14 @@ class _CameraCapturePageState extends State<CameraCapturePage>
           ? await camera.stopVideoRecording()
           : await camera.takePicture();
       await taken.saveTo(widget.destination.path);
-      // A zero-byte copy after a take is a failure, not a cancel; the source
-      // is kept so the take is not lost with it.
+      // A short or empty copy after a take is a failure, not a cancel. The
+      // plugin's cache file is left in place, but nothing in the app finds it
+      // again, so this reports the failure rather than promising recovery.
+      final int sourceLength = await taken.length();
       if (!widget.destination.existsSync() ||
-          widget.destination.lengthSync() == 0) {
-        throw const FileSystemException('The take was not copied');
+          widget.destination.lengthSync() == 0 ||
+          widget.destination.lengthSync() != sourceLength) {
+        throw const FileSystemException('The take was not copied completely');
       }
       try {
         await File(taken.path).delete();
