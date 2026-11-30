@@ -76,6 +76,7 @@ import '../domain/media_opener.dart';
 import '../domain/capture_session.dart';
 import '../domain/note_vault.dart';
 import '../domain/recording.dart';
+import '../domain/camera_capture.dart';
 import '../domain/screenshot_taker.dart';
 import '../domain/upload_grouping.dart';
 import '../domain/recording_revision.dart';
@@ -130,6 +131,7 @@ class RecordingsController extends ChangeNotifier {
     ProcessorRegistry? processorRegistry,
     MediaPicker? mediaPicker,
     ScreenshotTaker screenshotTaker = const UnavailableScreenshotTaker(),
+    CameraCapture cameraCapture = const UnavailableCameraCapture(),
     AudioRecorder? recorder,
     AudioPlayer? player,
     GamificationController? gamificationController,
@@ -226,6 +228,7 @@ class RecordingsController extends ChangeNotifier {
        _mediaPicker = mediaPicker ?? const FilePickerMediaPicker(),
        _importer = MediaImporter(repository),
        _screenshotTaker = screenshotTaker,
+       _cameraCapture = cameraCapture,
        _recorder = recorder ?? AudioRecorder(),
        _player = player ?? AudioPlayer(),
        _gamificationController = gamificationController {
@@ -377,6 +380,7 @@ class RecordingsController extends ChangeNotifier {
   final MediaPicker _mediaPicker;
   final MediaImporter _importer;
   final ScreenshotTaker _screenshotTaker;
+  final CameraCapture _cameraCapture;
   late final ProcessorRegistry _registry;
 
   // All swappable at runtime from the Models/Config tabs. A swap only affects
@@ -3063,6 +3067,125 @@ class RecordingsController extends ChangeNotifier {
 
     if (captured != null && withVoiceComment) {
       await startRecording(appendTo: captured);
+    }
+    return captured;
+  }
+
+  /// Whether [capturePhoto] and [captureVideo] have a camera behind them.
+  bool get canCaptureCamera => _cameraCapture.isAvailable;
+
+  /// Take a photo as a new image capture, queued for OCR.
+  ///
+  /// Returns the new capture's id, or null when nothing was captured.
+  Future<String?> capturePhoto() => _captureFromCamera(
+    type: CaptureType.image,
+    mimeType: 'image/jpeg',
+    label: 'Photo',
+    take: _cameraCapture.takePhoto,
+  );
+
+  /// Record a video with sound as a new video capture, queued for the video
+  /// processor, which transcribes its audio track. [fromVoice] marks a voice
+  /// note recorded with the camera on; the capture is the same either way.
+  ///
+  /// Returns the new capture's id, or null when nothing was captured.
+  Future<String?> captureVideo({bool fromVoice = false}) => _captureFromCamera(
+    type: CaptureType.video,
+    mimeType: 'video/mp4',
+    label: fromVoice ? 'Voice note with camera' : 'Video',
+    take: _cameraCapture.startVideo,
+  );
+
+  /// Ends a video the camera page is still recording.
+  Future<void> stopVideo() => _cameraCapture.stopVideo();
+
+  /// The five capture steps, as [captureScreenshot] runs them, with the camera
+  /// as step 1: it writes straight to `<id>.<ext>` in the recordings directory,
+  /// the file is verified present and non-empty, the row is built `saved`,
+  /// persisted, and only then queued. A cancelled take — no file, or an empty
+  /// one — changes nothing and the empty file is removed.
+  Future<String?> _captureFromCamera({
+    required CaptureType type,
+    required String mimeType,
+    required String label,
+    required Future<String?> Function(File destination) take,
+  }) async {
+    if (!_initialized) {
+      if (!_indexUnreadable) {
+        _error = 'Captures are still loading — try again.';
+        notifyListeners();
+      }
+      return null;
+    }
+    if (_isRecording || _isBusy) return null;
+    _isBusy = true;
+    _error = null;
+    notifyListeners();
+
+    String? captured;
+    File? destination;
+    try {
+      final String id = const Uuid().v4();
+      destination = await _repository.createSourceFile(
+        id,
+        RecordingsRepository.extensionFor(type, sourceMimeType: mimeType),
+      );
+      await take(destination);
+
+      final int sizeBytes = await destination.exists()
+          ? await destination.length()
+          : 0;
+      if (sizeBytes == 0) {
+        await _removeEmptyScreenshot(destination);
+        _logSink.log('$label cancelled.');
+        return null;
+      }
+
+      final Recording saved = Recording(
+        id: id,
+        filePath: destination.path,
+        createdAt: DateTime.now(),
+        durationMs: 0,
+        sizeBytes: sizeBytes,
+        status: RecordingStatus.saved,
+        type: type,
+        sourceMimeType: mimeType,
+        projectId: activeProjectId,
+        projectAuto: activeProjectId != null,
+      );
+
+      // Critical invariant: index only after the source is verified.
+      _recordings = <Recording>[saved, ..._recordings];
+      await _persistAll();
+      captured = id;
+      unawaited(_computeContentHash(id));
+      unawaited(_gamificationController?.onCaptureCreated(_recordings.length));
+      _logSink.log('$label saved · $sizeBytes B', recordingId: id);
+
+      await _enqueueProcessing(id);
+    } on CameraPermissionDeniedException catch (exception) {
+      _error = exception.message;
+      _logSink.log('Camera access refused.', level: LogLevel.error);
+      if (destination != null) await _removeEmptyScreenshot(destination);
+    } catch (exception) {
+      if (captured == null) {
+        if (destination != null) await _removeEmptyScreenshot(destination);
+        _error = exception.toString();
+        _logSink.log('$label failed: $exception', level: LogLevel.error);
+      } else {
+        // On disk and in the queue, `saved`; only queuing it failed.
+        _error =
+            '$label saved, but it could not be queued for '
+            'processing: $exception';
+        _logSink.log(
+          '$label saved but not queued for processing: $exception',
+          level: LogLevel.error,
+          recordingId: captured,
+        );
+      }
+    } finally {
+      _isBusy = false;
+      notifyListeners();
     }
     return captured;
   }

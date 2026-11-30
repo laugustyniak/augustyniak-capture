@@ -108,12 +108,14 @@ import '../data/inbox_drainer.dart';
 import '../data/media_picker.dart';
 import '../data/markdown_note_vault.dart';
 import '../domain/capture_session.dart';
+import '../domain/camera_capture.dart';
 import '../domain/screenshot_taker.dart';
 import '../data/plugin_capture_sender.dart';
 import '../data/project_agent_handoff.dart';
 import '../data/command_router.dart';
 import '../data/project_inbox_router.dart';
 import '../data/recordings_repository.dart';
+import '../data/android_camera_capture.dart';
 import '../data/system_screenshot_taker.dart';
 import '../data/system_clipboard_sink.dart';
 import '../data/revisions_repository.dart';
@@ -446,6 +448,11 @@ class _RecordingsPageState extends State<RecordingsPage>
       screenshotTaker: _isDesktop
           ? SystemScreenshotTaker()
           : const UnavailableScreenshotTaker(),
+      // Android only: the official plugin has no desktop implementation, and
+      // iOS has not been wired or tested yet.
+      cameraCapture: Platform.isAndroid
+          ? AndroidCameraCapture(navigator: () => Navigator.of(context))
+          : const UnavailableCameraCapture(),
       // The durable record of what was finished, one appended line per capture.
       // Deliberately not derived from `recordings.json`: that index is
       // rewritten wholesale and shrinks on delete, so a history read from it
@@ -1182,7 +1189,8 @@ class _RecordingsPageState extends State<RecordingsPage>
     final _CaptureAction? action = await showModalBottomSheet<_CaptureAction>(
       context: context,
       builder: (BuildContext context) => ConsolePaletteScope(
-        builder: (BuildContext context) => _CaptureMenuSheet(),
+        builder: (BuildContext context) =>
+            _CaptureMenuSheet(cameraAvailable: controller.canCaptureCamera),
       ),
     );
     if (action == null || !context.mounted) return;
@@ -1205,6 +1213,10 @@ class _RecordingsPageState extends State<RecordingsPage>
           CaptureType.video,
           chooseGrouping: _chooseUploadGrouping,
         );
+      case _CaptureAction.takePhoto:
+        await controller.capturePhoto();
+      case _CaptureAction.recordVideo:
+        await controller.captureVideo();
     }
   }
 
@@ -1693,6 +1705,9 @@ class _RecordingsPageState extends State<RecordingsPage>
                           busy: controller.isBusy,
                           onRecord: _startRecording,
                           onOpenCaptureMenu: () => _openCaptureMenu(context),
+                          onRecordWithCamera: controller.canCaptureCamera
+                              ? _recordWithCamera
+                              : null,
                         )
                       : _buildDesktopNavigationBar(),
                 ),
@@ -1731,6 +1746,16 @@ class _RecordingsPageState extends State<RecordingsPage>
       setState(() => navigationIndex = queueIndex);
     }
     await controller.startRecording(appendTo: appendTo);
+  }
+
+  /// A voice note with the camera on: a video capture instead of an audio one.
+  /// Revealed first for the same reason as [_startRecording] — a denied camera
+  /// reports through `controller.error`, which only the Queue renders.
+  Future<void> _recordWithCamera() async {
+    if (navigationIndex != queueIndex) {
+      setState(() => navigationIndex = queueIndex);
+    }
+    await controller.captureVideo(fromVoice: true);
   }
 
   /// The wide shell's navigation. Built from the same [destinations] list the
@@ -1830,7 +1855,14 @@ class _ProfileBadge extends StatelessWidget {
   }
 }
 
-enum _CaptureAction { textNote, audioUpload, imageUpload, videoUpload }
+enum _CaptureAction {
+  textNote,
+  audioUpload,
+  imageUpload,
+  videoUpload,
+  takePhoto,
+  recordVideo,
+}
 
 /// Menu of non-recording capture options, opened from the note button on the
 /// capture dock. Recording audio stays on its own dedicated button.
@@ -1901,7 +1933,9 @@ class _UploadGroupingSheet extends StatelessWidget {
 }
 
 class _CaptureMenuSheet extends StatelessWidget {
-  const _CaptureMenuSheet();
+  const _CaptureMenuSheet({required this.cameraAvailable});
+
+  final bool cameraAvailable;
 
   @override
   Widget build(BuildContext context) {
@@ -1962,6 +1996,22 @@ class _CaptureMenuSheet extends StatelessWidget {
                 'audio track · transcribed',
                 _CaptureAction.videoUpload,
               ),
+              if (cameraAvailable) ...<Widget>[
+                _row(
+                  context,
+                  Icons.photo_camera_outlined,
+                  'Take photo',
+                  'camera · OCR',
+                  _CaptureAction.takePhoto,
+                ),
+                _row(
+                  context,
+                  Icons.videocam_outlined,
+                  'Record video',
+                  'camera · audio track transcribed',
+                  _CaptureAction.recordVideo,
+                ),
+              ],
               const SizedBox(height: 8),
             ],
           ),
