@@ -176,6 +176,7 @@ void main() {
   late int queueReveals;
   late int timerReveals;
   late int clipboardHistoryCalls;
+  late int quickCaptureCalls;
   late Completer<void>? noteGate;
   late bool noteThrows;
 
@@ -189,6 +190,9 @@ void main() {
     },
     onToggleClipboardHistory: () async {
       clipboardHistoryCalls++;
+    },
+    onQuickCapture: () async {
+      quickCaptureCalls++;
     },
     revealQueue: () async {
       // A real suspension point, like the presenter: the shell's version
@@ -233,6 +237,7 @@ void main() {
     queueReveals = 0;
     timerReveals = 0;
     clipboardHistoryCalls = 0;
+    quickCaptureCalls = 0;
     noteGate = null;
     noteThrows = false;
   });
@@ -396,6 +401,56 @@ void main() {
       await first;
       await coordinator.handle(ShortcutAction.toggleClipboardHistory);
       expect(clipboardHistoryCalls, 2);
+    });
+
+    test('quickCapture runs the callback without raising the app', () async {
+      final ShortcutsCoordinator coordinator = build();
+
+      await coordinator.handle(ShortcutAction.quickCapture);
+
+      expect(quickCaptureCalls, 1);
+      expect(ShortcutAction.quickCapture.needsWindow, isFalse);
+      // The shell shows the compact overlay itself; present() would raise the
+      // whole app first.
+      expect(presenter.presents, 0);
+    });
+
+    test('the quickCapture name resolves to the action and has a default', () {
+      expect(
+        ShortcutAction.fromName('quickCapture'),
+        ShortcutAction.quickCapture,
+      );
+      expect(
+        ShortcutDefaults.bindings.containsKey(ShortcutAction.quickCapture),
+        isTrue,
+      );
+    });
+
+    test('a second quickCapture press while the panel is open is dropped', () async {
+      final Completer<void> open = Completer<void>();
+      final ShortcutsCoordinator coordinator = ShortcutsCoordinator(
+        recordings: recordings,
+        composeTextNote: () async {},
+        onQuickCapture: () async {
+          quickCaptureCalls++;
+          await open.future;
+        },
+        registrar: registrar,
+        windowPresenter: presenter,
+      );
+
+      final Future<void> first = coordinator.handle(
+        ShortcutAction.quickCapture,
+      );
+      await Future<void>.delayed(Duration.zero);
+      await coordinator.handle(ShortcutAction.quickCapture);
+
+      expect(quickCaptureCalls, 1);
+
+      open.complete();
+      await first;
+      await coordinator.handle(ShortcutAction.quickCapture);
+      expect(quickCaptureCalls, 2);
     });
 
     test('upload shortcuts route to the matching capture type', () async {
