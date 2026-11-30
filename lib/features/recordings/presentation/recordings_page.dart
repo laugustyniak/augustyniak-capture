@@ -81,6 +81,7 @@ import '../../shortcuts/domain/hotkey_registrar.dart';
 import '../../shortcuts/domain/shortcut_action.dart';
 import '../../shortcuts/domain/shortcut_link_source.dart';
 import '../../shortcuts/domain/window_presenter.dart';
+import '../../shortcuts/presentation/quick_capture_panel.dart';
 import '../../shortcuts/presentation/shortcut_link_dispatcher.dart';
 import '../../shortcuts/presentation/shortcuts_coordinator.dart';
 import '../../timer/data/asset_alarm_player.dart';
@@ -666,6 +667,10 @@ class _RecordingsPageState extends State<RecordingsPage>
         if (!mounted) return;
         await _showClipboardHistory(context);
       },
+      onQuickCapture: () async {
+        if (!mounted) return;
+        await _showQuickCapture(context);
+      },
       // The capture screen overlays whichever tab is showing, so a
       // hotkey-started recording is visible immediately. This still runs, so
       // that stopping leaves the user on the Queue — where the capture they
@@ -1172,6 +1177,26 @@ class _RecordingsPageState extends State<RecordingsPage>
       await windowPresenter.exitOverlay();
     }
   }
+
+  /// The quick-capture panel. Same overlay window as the clipboard palette, but
+  /// nothing is pasted back, so no paste target is recorded.
+  Future<void> _showQuickCapture(BuildContext context) async {
+    await windowPresenter.enterOverlay(_quickCaptureOverlaySize);
+    try {
+      if (!context.mounted) return;
+      await showDialog<bool>(
+        context: context,
+        builder: (BuildContext context) => ConsolePaletteScope(
+          builder: (BuildContext context) =>
+              QuickCapturePanel(onSave: controller.addTextNote),
+        ),
+      );
+    } finally {
+      await windowPresenter.exitOverlay();
+    }
+  }
+
+  static const Size _quickCaptureOverlaySize = Size(560, 260);
 
   /// Wide enough to stay clear of [Console.compactBreakpoint], so the palette
   /// keeps the list-beside-preview layout instead of collapsing into the phone

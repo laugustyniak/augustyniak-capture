@@ -289,6 +289,11 @@ class ShortcutDefaults {
             logical: LogicalKeyboardKey.keyV,
             modifiers: _controlAlt,
           ),
+          ShortcutAction.quickCapture: HotkeyBinding.fromKeys(
+            physical: PhysicalKeyboardKey.space,
+            logical: LogicalKeyboardKey.space,
+            modifiers: _controlAlt,
+          ),
         },
       );
 

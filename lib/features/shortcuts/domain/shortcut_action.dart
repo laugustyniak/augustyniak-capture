@@ -33,6 +33,9 @@ enum ShortcutAction {
   /// Open the clipboard history sheet.
   toggleClipboardHistory,
 
+  /// Open the compact quick-capture panel: a thought, a link, or a named link.
+  quickCapture,
+
   /// Select a region or window of the screen and save it as an image capture.
   screenshotCapture,
 
@@ -55,6 +58,7 @@ enum ShortcutAction {
     ShortcutAction.uploadVideo => 'Upload video',
     ShortcutAction.toggleTimer => 'Start/pause focus timer',
     ShortcutAction.toggleClipboardHistory => 'Show clipboard history',
+    ShortcutAction.quickCapture => 'Quick capture',
     ShortcutAction.screenshotCapture => 'Screenshot',
     ShortcutAction.screenshotWithVoiceComment =>
       'Screenshot with voice comment',
@@ -81,6 +85,10 @@ enum ShortcutAction {
   /// destroy both — the palette would already be the full app, and the paste
   /// target would already be us.
   ///
+  /// [quickCapture] is excluded on the same rule: the shell presents it as a
+  /// compact overlay (`WindowPresenter.enterOverlay`), and a generic `present()`
+  /// would raise the whole application first.
+  ///
   /// The two screenshot actions are excluded because the window is the one
   /// thing that must not be on screen yet: raising it first would photograph
   /// the app instead of whatever the user pressed the key over.
@@ -88,6 +96,7 @@ enum ShortcutAction {
       this != ShortcutAction.toggleRecording &&
       this != ShortcutAction.toggleTimer &&
       this != ShortcutAction.toggleClipboardHistory &&
+      this != ShortcutAction.quickCapture &&
       this != ShortcutAction.screenshotCapture &&
       this != ShortcutAction.screenshotWithVoiceComment;
 }

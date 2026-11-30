@@ -23,6 +23,7 @@ class ShortcutsCoordinator {
     required Future<void> Function() composeTextNote,
     UploadGroupingChooser? chooseUploadGrouping,
     Future<void> Function()? onToggleClipboardHistory,
+    Future<void> Function()? onQuickCapture,
     FocusTimerController? focusTimer,
     Future<void> Function()? revealQueue,
     Future<void> Function()? revealTimer,
@@ -33,6 +34,7 @@ class ShortcutsCoordinator {
        _composeTextNote = composeTextNote,
        _chooseUploadGrouping = chooseUploadGrouping,
        _onToggleClipboardHistory = onToggleClipboardHistory,
+       _onQuickCapture = onQuickCapture,
        _focusTimer = focusTimer,
        _revealQueue = revealQueue,
        _revealTimer = revealTimer,
@@ -47,6 +49,7 @@ class ShortcutsCoordinator {
   /// import as separate captures.
   final UploadGroupingChooser? _chooseUploadGrouping;
   final Future<void> Function()? _onToggleClipboardHistory;
+  final Future<void> Function()? _onQuickCapture;
 
   /// Null in a host with no timer — every pure-Dart shortcut test, and any
   /// build where the tab is absent. The action then does nothing rather than
@@ -68,6 +71,7 @@ class ShortcutsCoordinator {
   Set<ShortcutAction> _rejected = const <ShortcutAction>{};
   bool _composingNote = false;
   bool _showingClipboard = false;
+  bool _showingQuickCapture = false;
   bool _suspended = false;
   bool _disposed = false;
 
@@ -189,6 +193,11 @@ class ShortcutsCoordinator {
       if (_showingClipboard) return;
       _showingClipboard = true;
     }
+    final bool isQuickCapture = action == ShortcutAction.quickCapture;
+    if (isQuickCapture) {
+      if (_showingQuickCapture) return;
+      _showingQuickCapture = true;
+    }
 
     // Logged before dispatch, not after: a cancelled file dialog and a capture
     // that failed inside the controller both return normally, so a trailing
@@ -255,6 +264,11 @@ class ShortcutsCoordinator {
           // window it will paste back into; raising the app here would take
           // that focus before anything could write it down.
           await _onToggleClipboardHistory?.call();
+        case ShortcutAction.quickCapture:
+          // No `present()` either: the callback opens the compact overlay
+          // itself. Unlike the clipboard palette nothing is pasted back, so
+          // there is no paste target to record first.
+          await _onQuickCapture?.call();
         case ShortcutAction.screenshotCapture:
           // No window either side: before, it would be in the picture; after,
           // the capture is already persisted and raising the app would pull
@@ -282,6 +296,7 @@ class ShortcutsCoordinator {
       // cannot release a lock it never took.
       if (isNote) _composingNote = false;
       if (isClipboard) _showingClipboard = false;
+      if (isQuickCapture) _showingQuickCapture = false;
     }
   }
 
