@@ -23,6 +23,7 @@ import '../domain/app_settings.dart';
 import '../domain/app_theme_mode.dart';
 import '../domain/audio_config.dart';
 import '../domain/provider_profile.dart';
+import '../domain/animation_speed.dart';
 import '../domain/queue_density.dart';
 import '../domain/token_cipher.dart';
 
@@ -125,6 +126,7 @@ class SettingsController extends ChangeNotifier {
 
   /// Row height in the Queue's master list.
   QueueDensity get queueDensity => _settings.queueDensity;
+  AnimationSpeed get animationSpeed => _settings.animationSpeed;
 
   /// Whether the wide shell's rail is expanded to show labels.
   bool get navRailExpanded => _settings.navRailExpanded;
@@ -758,6 +760,22 @@ class SettingsController extends ChangeNotifier {
     await _persist(_settings.copyWith(soulPath: trimmed));
   }
 
+  /// The user's priorities note, or null when none is configured.
+  String? get prioritiesPath => _settings.prioritiesPath;
+
+  /// Point the priorities at a file, or clear it with a blank value. Same
+  /// contract as [setSoulPath]: stored as typed, read per capture.
+  Future<void> setPrioritiesPath(String? value) async {
+    final String trimmed = value?.trim() ?? '';
+    if (trimmed.isEmpty) {
+      if (_settings.prioritiesPath == null) return;
+      await _persist(_settings.copyWith(clearPrioritiesPath: true));
+      return;
+    }
+    if (trimmed == _settings.prioritiesPath) return;
+    await _persist(_settings.copyWith(prioritiesPath: trimmed));
+  }
+
   /// Where captures are mirrored as markdown, or null when nothing is.
   String? get vaultPath => _settings.vaultPath;
   String get vaultFolder => _settings.vaultFolder;
@@ -892,6 +910,11 @@ class SettingsController extends ChangeNotifier {
   Future<void> setQueueDensity(QueueDensity value) async {
     if (value == _settings.queueDensity) return;
     await _persist(_settings.copyWith(queueDensity: value));
+  }
+
+  Future<void> setAnimationSpeed(AnimationSpeed value) async {
+    if (value == _settings.animationSpeed) return;
+    await _persist(_settings.copyWith(animationSpeed: value));
   }
 
   /// Change the font and UI text scale across the app.

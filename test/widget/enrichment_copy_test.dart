@@ -6,7 +6,7 @@ import 'package:augustyniak_capture/features/recordings/presentation/capture_foc
 import 'package:augustyniak_capture/features/recordings/presentation/card_parts.dart';
 import 'package:augustyniak_capture/features/recordings/presentation/recording_card.dart';
 import 'package:augustyniak_capture/features/recordings/presentation/recordings_controller.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -55,6 +55,10 @@ void main() {
   );
 
   Future<void> tapCopy(WidgetTester tester, Finder button) async {
+    // The focus view puts the text first (#451), so summary and tags can sit
+    // below the dialog's first screen.
+    await tester.ensureVisible(button);
+    await tester.pump();
     await tester.tap(button);
     await tester.pump();
     // Drain the "copied" feedback timer so the test ends with none pending.

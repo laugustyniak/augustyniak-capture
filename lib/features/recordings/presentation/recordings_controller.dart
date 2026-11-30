@@ -16,6 +16,7 @@ import '../../enrichment/domain/embedding_service.dart';
 import '../../enrichment/domain/enrichment_context.dart';
 import '../../enrichment/domain/enrichment_result.dart';
 import '../../enrichment/domain/enrichment_service.dart';
+import '../../enrichment/domain/priorities_note.dart';
 import '../../enrichment/domain/transcript_cleaner.dart';
 import '../../enrichment/domain/instruction_writer.dart';
 import '../../logs/domain/log_event.dart';
@@ -38,6 +39,7 @@ import '../../sync/domain/sync_binding.dart';
 import '../../sync/domain/sync_engine.dart';
 import '../../sync/domain/sync_row_codec.dart';
 import '../../sync/domain/sync_snapshot.dart';
+import '../../sync/domain/sync_table.dart';
 import '../../sync/domain/sync_transport.dart';
 import '../../transcription/data/transcription_service.dart';
 import '../../transcription/domain/transcription_limits.dart';
@@ -79,7 +81,14 @@ import '../domain/upload_grouping.dart';
 import '../domain/recording_revision.dart';
 import '../domain/recording_tag.dart';
 import '../domain/route_record.dart';
+import '../domain/agent_decision.dart';
+import '../domain/recording_version.dart';
 import '../domain/suggested_route.dart';
+import '../../switchboard/domain/capture_facts.dart';
+import '../../switchboard/domain/capture_policy.dart';
+import '../../switchboard/domain/context_facts.dart';
+import '../../switchboard/domain/decision.dart';
+import '../../switchboard/domain/decision_log.dart';
 // Same layer, not a widget import: `displayNameFor` is the one definition of
 // what an untitled capture is called, and a destination heading must not be
 // allowed to drift from what the card shows.
@@ -106,6 +115,8 @@ class RecordingsController extends ChangeNotifier {
     MediaOpener mediaOpener = const NoopMediaOpener(),
     CaptureRouter captureRouter = const DisabledCaptureRouter(),
     AgentHandoff agentHandoff = const DisabledAgentHandoff(),
+    CapturePolicy capturePolicy = const DisabledCapturePolicy(),
+    DecisionLog decisionLog = const NoopDecisionLog(),
     this.agentJobs,
     CaptureSender captureSender = const DisabledCaptureSender(),
     NoteVault noteVault = const DisabledNoteVault(),
@@ -202,6 +213,8 @@ class RecordingsController extends ChangeNotifier {
        _mediaOpener = mediaOpener,
        _captureRouter = captureRouter,
        _agentHandoff = agentHandoff,
+       _capturePolicy = capturePolicy,
+       _decisionLog = decisionLog,
        _captureSender = captureSender,
        _noteVault = noteVault,
        _connectionReasoner = connectionReasoner,
@@ -344,6 +357,8 @@ class RecordingsController extends ChangeNotifier {
   /// False until then and whenever the probe fails, which hides the Listen
   /// control rather than offering one that can only fail.
   bool _canListenToOutcome = false;
+  final CapturePolicy _capturePolicy;
+  final DecisionLog _decisionLog;
   final AgentHandoff _agentHandoff;
   final CaptureSender _captureSender;
   final NoteVault _noteVault;
@@ -851,7 +866,7 @@ class RecordingsController extends ChangeNotifier {
       });
       if (!stored) return;
       _logSink.log('Instruction written.', recordingId: id);
-      await _copyToClipboard(item.type, written, id);
+      await _copyToClipboard(written, id);
     } on InstructionNotConfiguredException catch (exception) {
       _instructionErrors[id] = exception.toString();
     } catch (exception) {
@@ -1495,8 +1510,16 @@ class RecordingsController extends ChangeNotifier {
           hasSupabase && bindingFailure == null && resolvedMediaStore != null
           ? () async {
               await _rerootSyncedPaths();
+              // The media counterpart of the #377 row rule: an object that
+              // does not open as sealed is read raw only for a recording this
+              // device has bookkept as plaintext (`sealed = 0`).
+              final Map<String, SyncRowState> rowStates = SyncRowsStore(
+                db.rawDb,
+              ).loadTable(SyncTable.recordings.serverName);
               return MediaSyncService(
                 store: resolvedMediaStore,
+                log: _logSink,
+                mayReadPlaintext: plaintextReadGate(rowStates),
                 // A capture deleted while its download was in flight must
                 // not come back as an orphan the next launch re-adopts.
                 stillWanted: (MediaSyncJob job) => _recordings.any(
@@ -3415,7 +3438,15 @@ class RecordingsController extends ChangeNotifier {
   /// accumulated: an occurrence finished late does not leave the next one
   /// already overdue. Calendar days rather than a fixed `Duration`, so a
   /// daily item keeps its hour across a DST change.
-  Future<void> _completeOccurrence(Recording recording, int every) async {
+  ///
+  /// An agent's `done` passes the [route] that says so and the [closure] it
+  /// is logged under; the user's DONE passes neither.
+  Future<void> _completeOccurrence(
+    Recording recording,
+    int every, {
+    RouteRecord? route,
+    ClosureKind? closure,
+  }) async {
     final DateTime now = DateTime.now();
     final DateTime next = DateTime(
       now.year,
@@ -3426,11 +3457,20 @@ class RecordingsController extends ChangeNotifier {
     );
     await _update(
       recording.id,
-      (Recording item) => item.copyWith(resurfaceAt: next),
+      (Recording item) => item.copyWith(
+        resurfaceAt: next,
+        routes: route == null
+            ? item.routes
+            : <RouteRecord>[...item.routes, route],
+      ),
       source: RevisionSource.user,
     );
     // After the persist, like every closure: the log may only lag the index.
-    await _history.recordOccurrence(recording, _closureKindFor(recording), now);
+    await _history.recordOccurrence(
+      recording,
+      closure ?? _closureKindFor(recording),
+      now,
+    );
     _logSink.log(
       'Occurrence done · returns ${next.toIso8601String()}.',
       recordingId: recording.id,
@@ -3501,6 +3541,17 @@ class RecordingsController extends ChangeNotifier {
   /// the consequence of having done it, which is what lets the queue drain
   /// as a side effect of the work instead of as a separate pass over it.
   Future<void> route(String id) async {
+    await _deliverAndClose(id);
+  }
+
+  /// The core of [route], reusable by [applyAgentDecision]. Returns the
+  /// delivery error text, or null once the capture is routed and closed.
+  ///
+  /// The user path ([by] null) sets `_error`, logs and notifies, exactly as
+  /// [route] always did. The agent path touches none of the controller's
+  /// user-facing state: nobody pressed anything, so there is nobody to show
+  /// an error to. Its failure goes back to the caller as the return value.
+  Future<String?> _deliverAndClose(String id, {AgentDecision? by}) async {
     final Recording recording = _recordings.firstWhere(
       (Recording item) => item.id == id,
     );
@@ -3512,27 +3563,163 @@ class RecordingsController extends ChangeNotifier {
       // that must agree, and no reason they would notice when they stop.
       record = await _captureRouter.route(_routedCapture(recording));
     } catch (exception) {
-      _error = exception.toString();
       _logSink.log(
         'Routing failed: $exception',
         level: LogLevel.error,
         recordingId: id,
       );
-      notifyListeners();
-      return;
+      if (by == null) {
+        _error = exception.toString();
+        notifyListeners();
+      }
+      return exception.toString();
     }
 
-    _error = null;
+    if (by != null && !_recordings.any((Recording item) => item.id == id)) {
+      // `_update` would silently do nothing for a missing row. The delivery
+      // really happened, so say so rather than report a clean apply.
+      _logSink.log(
+        'Agent decision ${by.decisionId}: capture deleted during delivery '
+        '(already delivered to ${record.target}).',
+        level: LogLevel.warn,
+        recordingId: id,
+      );
+      return 'deleted during delivery';
+    }
+
+    if (by == null) _error = null;
     await _update(
       id,
       (Recording item) => item.copyWith(
-        routes: <RouteRecord>[...item.routes, record],
+        routes: <RouteRecord>[
+          ...item.routes,
+          by == null ? _stamped(item, record) : _agentStamped(item, record, by),
+        ],
         isProcessedByUser: true,
         processedAt: record.at,
       ),
       closure: ClosureKind.route,
     );
     _logSink.log('Routed to ${record.target}.', recordingId: id);
+    return null;
+  }
+
+  /// Applies a decision an external agent filed over MCP. The only writer of
+  /// agent decisions: everything goes through [_update], never a second path.
+  ///
+  /// Returns `applied` only after a persist that actually landed. When that
+  /// cannot be promised - not initialized, index unreadable (`_persistAll`
+  /// would return silently), or the repository throws - it throws, so the
+  /// drainer keeps the file and retries. A delivery that fails or is not
+  /// possible is a `rejected` outcome instead: retrying would not change it.
+  ///
+  /// If delivery succeeds and the persist then fails, the retry delivers
+  /// again. That window is accepted and documented.
+  Future<DecisionOutcome> applyAgentDecision(AgentDecision d) async {
+    if (!_initialized) {
+      throw StateError('Recordings are not loaded yet.');
+    }
+    if (_indexUnreadable) {
+      throw StateError('The recordings index is unreadable; not writing.');
+    }
+    final int index = _recordings.indexWhere(
+      (Recording item) => item.id == d.captureId,
+    );
+    if (index < 0) return const DecisionOutcome.rejected('capture not found');
+    final Recording recording = _recordings[index];
+
+    // Replay is idempotent by decision id, even if the user reopened it.
+    final bool seen = recording.routes.any(
+      (RouteRecord r) => r.decision?.decisionId == d.decisionId,
+    );
+    if (seen || recording.isProcessedByUser) {
+      return const DecisionOutcome.alreadyClosed();
+    }
+    if (d.version != recordingVersion(recording)) {
+      return const DecisionOutcome.rejected('stale version');
+    }
+    if (recording.isScheduledAt(DateTime.now())) {
+      return const DecisionOutcome.rejected('scheduled for later');
+    }
+
+    switch (d.action) {
+      case AgentDecisionAction.skip:
+        _logSink.log(
+          'Agent skipped (${d.agent}): ${d.reason}',
+          recordingId: recording.id,
+        );
+        return const DecisionOutcome.applied();
+      case AgentDecisionAction.done:
+        final RouteRecord route = RouteRecord(
+          at: DateTime.now(),
+          kind: RouteKind.external,
+          target: d.agent,
+          decision: _agentDecision('agent', d),
+        );
+        final int? every = recording.repeatEveryDays;
+        if (every != null) {
+          await _completeOccurrence(
+            recording,
+            every,
+            route: route,
+            closure: ClosureKind.agent,
+          );
+        } else {
+          await _update(
+            recording.id,
+            (Recording item) => item.copyWith(
+              routes: <RouteRecord>[...item.routes, route],
+              isProcessedByUser: true,
+              processedAt: route.at,
+            ),
+            closure: ClosureKind.agent,
+          );
+        }
+        _logSink.log(
+          'Closed by ${d.agent}: ${d.reason}',
+          recordingId: recording.id,
+        );
+        return const DecisionOutcome.applied();
+      case AgentDecisionAction.routeFile:
+      case AgentDecisionAction.routeCommand:
+        final RouteKind want = d.action == AgentDecisionAction.routeFile
+            ? RouteKind.file
+            : RouteKind.command;
+        if (_captureRouter.resolvedKind(_routedCapture(recording)) != want) {
+          return const DecisionOutcome.rejected('kind unavailable');
+        }
+        final String? error = await _deliverAndClose(recording.id, by: d);
+        return error == null
+            ? const DecisionOutcome.applied()
+            : DecisionOutcome.rejected(error);
+    }
+  }
+
+  RouteDecision _agentDecision(String ruleId, AgentDecision d) => RouteDecision(
+    ruleId: ruleId,
+    reason: d.reason,
+    decidedBy: 'agent:${d.agent}',
+    did: d.did,
+    decisionId: d.decisionId,
+  );
+
+  /// [record] carrying an agent's decision. The Switchboard rule is borrowed
+  /// only when the agent did exactly what it proposed (the [_stamped] test);
+  /// every other case is the agent's own call and says so.
+  RouteRecord _agentStamped(
+    Recording item,
+    RouteRecord record,
+    AgentDecision d,
+  ) {
+    final SuggestedRoute? suggestion = item.suggestedRoute;
+    final bool followed =
+        suggestion != null &&
+        suggestion.auto &&
+        suggestion.ruleId != null &&
+        suggestion.kind.name == record.kind.name;
+    return record.withDecision(
+      _agentDecision(followed ? suggestion.ruleId! : 'agent', d),
+    );
   }
 
   /// The destinations a suggestion for [recording] may name: what [route] would
@@ -3711,7 +3898,7 @@ class RecordingsController extends ChangeNotifier {
     await _update(
       id,
       (Recording item) => item.copyWith(
-        routes: <RouteRecord>[...item.routes, result.record],
+        routes: <RouteRecord>[...item.routes, _stamped(item, result.record)],
         isProcessedByUser: true,
         processedAt: result.record.at,
       ),
@@ -4849,7 +5036,9 @@ class RecordingsController extends ChangeNotifier {
         final String transcript = _recordings[done].transcript ?? '';
         // Deliberately last: the item is already `completed` and persisted, so a
         // refusing clipboard cannot undo a successful capture.
-        await _copyToClipboard(recording.type, transcript, id);
+        if (recording.type != CaptureType.text) {
+          await _copyToClipboard(transcript, id);
+        }
         if (_cancelledProcessingIds.contains(id)) return;
         // Straight after the raw copy, before enrichment: the instruction is
         // what the user is waiting to paste, and it replaces the raw text on
@@ -5088,17 +5277,15 @@ class RecordingsController extends ChangeNotifier {
   }
 
   /// Hand freshly derived text to the clipboard so a clipboard manager records
-  /// it as a history entry. Text notes are skipped: their processor output is
-  /// the body the user just typed, so nothing was derived worth handing back.
+  /// it as a history entry. The transcript call site skips text notes: their
+  /// processor output is the body the user just typed, so nothing was derived
+  /// worth handing back. A rewrite is always derived, so it is never skipped
+  /// on the capture's type (#437).
   ///
   /// Swallows every error, on the same rule as logging — this runs after the
   /// item is already `completed` on disk and must never fail the pipeline.
-  Future<void> _copyToClipboard(
-    CaptureType type,
-    String text,
-    String id,
-  ) async {
-    if (type == CaptureType.text || text.trim().isEmpty) return;
+  Future<void> _copyToClipboard(String text, String id) async {
+    if (text.trim().isEmpty) return;
     try {
       await _clipboardSink.copy(text);
       _logSink.log('Result copied to clipboard.', recordingId: id);
@@ -5297,9 +5484,20 @@ class RecordingsController extends ChangeNotifier {
           .normalized()
           .routeKinds
           .toSet();
+      ({Decision decision, bool applied, String? skipReason})? decided;
+      // Mapped once, from the context already resolved: `_update` must do no
+      // IO, and enrichment never imports the switchboard, so this is the seam.
+      final PrioritiesNote? note = context.priorities;
+      final ContextFacts contextFacts = note == null
+          ? ContextFacts.none
+          : ContextFacts(
+              priorities: note.items,
+              tier: note.tier,
+              status: note.status,
+            );
       await _update(
         id,
-        (Recording item) => _withSuggestedRoute(
+        (Recording item) => _withSwitchboard(
           item.copyWith(
             // User-editable fields are fill-only: a retry must not undo a manual
             // correction. Clearing a field asks enrichment to fill it again.
@@ -5344,12 +5542,30 @@ class RecordingsController extends ChangeNotifier {
           ),
           result,
           offeredRoutes,
+          contextFacts,
+          (decision, applied, skipReason) => decided = (
+            decision: decision,
+            applied: applied,
+            skipReason: skipReason,
+          ),
         ),
         // The reason this feature exists: `summary` has no editor and is
         // refreshed wholesale on every re-run, so without a record the previous
         // one is simply gone.
         source: RevisionSource.enrichment,
       );
+      // Only after the persist, and never when it was refused: a log row for
+      // a suggestion that never reached the index would describe nothing.
+      if (decided != null && !_indexUnreadable) {
+        unawaited(
+          _logDecision(
+            id,
+            decided!.decision,
+            decided!.applied,
+            decided!.skipReason,
+          ),
+        );
+      }
       // The context source is named in the log because it is otherwise
       // invisible: a title that improved after a CLAUDE.md was written is not
       // something the queue can show, and this is the only place that says
@@ -5382,6 +5598,116 @@ class RecordingsController extends ChangeNotifier {
     }
   }
 
+  /// Asks the [_capturePolicy] about [item], as enrichment left it, and writes
+  /// its proposal into `suggestedRoute`; [onDecided] receives the decision for
+  /// the log. Never throws: a policy that fails or decides nothing leaves
+  /// [_withSuggestedRoute] to apply the model's own answer, as before.
+  ///
+  /// Written only while the suggestion is still the policy's to write: no route
+  /// yet and no user dismissal. R90 (`none`, nothing matched) is logged only,
+  /// so a projectless capture gains no new key and an earlier model suggestion
+  /// is not erased.
+  Recording _withSwitchboard(
+    Recording item,
+    EnrichmentResult result,
+    Set<SuggestedRouteKind> offered,
+    ContextFacts contextFacts,
+    void Function(Decision decision, bool applied, String? skipReason)
+    onDecided,
+  ) {
+    final Decision? decision;
+    try {
+      decision = _capturePolicy.decide(
+        CaptureFacts(
+          category: item.category,
+          projectId: item.projectId,
+          availableRouteKinds: availableRouteKinds(item),
+          modelRoute: _offeredAnswer(result, offered),
+        ),
+        contextFacts,
+      );
+    } catch (exception) {
+      _logSink.log(
+        'Capture policy failed: $exception',
+        level: LogLevel.warn,
+        recordingId: item.id,
+      );
+      return _withSuggestedRoute(item, result, offered);
+    }
+    if (decision == null) return _withSuggestedRoute(item, result, offered);
+
+    final String? skipReason = item.routes.isNotEmpty
+        ? 'routed'
+        : item.suggestedRoute?.auto == false
+        ? 'dismissed'
+        : decision.ruleId == 'R90'
+        ? 'none'
+        : null;
+    onDecided(decision, skipReason == null, skipReason);
+    if (skipReason != null) return item;
+    return item.copyWith(
+      suggestedRoute: SuggestedRoute(
+        kind: decision.kind,
+        reason: decision.reason,
+        ruleId: decision.ruleId,
+      ),
+    );
+  }
+
+  /// The model's route answer, only when routes were offered and it named one
+  /// of them (`none` always counts), as [_withSuggestedRoute] requires. A kind
+  /// that became available after the offer was never the model's to choose.
+  SuggestedRouteKind? _offeredAnswer(
+    EnrichmentResult result,
+    Set<SuggestedRouteKind> offered,
+  ) {
+    final SuggestedRouteKind? kind = result.routeKind;
+    if (offered.isEmpty || !result.routeAnswered || kind == null) return null;
+    return kind == SuggestedRouteKind.none || offered.contains(kind)
+        ? kind
+        : null;
+  }
+
+  /// Best-effort, like every sink: the decision is already persisted.
+  Future<void> _logDecision(
+    String id,
+    Decision decision,
+    bool applied,
+    String? skipReason,
+  ) async {
+    try {
+      await _decisionLog.append(
+        at: DateTime.now(),
+        captureId: id,
+        decision: decision,
+        applied: applied,
+        skipReason: skipReason,
+      );
+    } catch (exception) {
+      _logSink.log(
+        'Decision log failed: $exception',
+        level: LogLevel.warn,
+        recordingId: id,
+      );
+    }
+  }
+
+  /// [record] carrying the Switchboard rule behind [item]'s suggestion, when
+  /// the user accepted exactly what it proposed: an automatic suggestion with
+  /// a rule, for the kind that was actually delivered.
+  RouteRecord _stamped(Recording item, RouteRecord record) {
+    final SuggestedRoute? suggestion = item.suggestedRoute;
+    if (suggestion == null ||
+        !suggestion.auto ||
+        suggestion.ruleId == null ||
+        suggestion.kind.name != record.kind.name) {
+      return record;
+    }
+    return record.withDecision(
+      RouteDecision(ruleId: suggestion.ruleId!, reason: suggestion.reason),
+    );
+  }
+
   /// Applies the model's route answer to [item], already carrying this run's
   /// category and project, so the kind is validated for the item as it ends up
   /// rather than as it started.
@@ -5396,17 +5722,15 @@ class RecordingsController extends ChangeNotifier {
     EnrichmentResult result,
     Set<SuggestedRouteKind> offered,
   ) {
-    final SuggestedRouteKind? kind = result.routeKind;
+    final SuggestedRouteKind? kind = _offeredAnswer(result, offered);
     final SuggestedRoute? current = item.suggestedRoute;
-    if (offered.isEmpty ||
-        !result.routeAnswered ||
-        kind == null ||
+    if (kind == null ||
         item.routes.isNotEmpty ||
         (current != null && !current.auto)) {
       return item;
     }
     if (kind != SuggestedRouteKind.none &&
-        !(offered.contains(kind) && availableRouteKinds(item).contains(kind))) {
+        !availableRouteKinds(item).contains(kind)) {
       return item;
     }
     return item.copyWith(
@@ -5605,6 +5929,7 @@ class RecordingsController extends ChangeNotifier {
       RouteKind.agent ||
       RouteKind.command ||
       RouteKind.assistant => ClosureKind.handoff,
+      RouteKind.external => ClosureKind.agent,
     };
   }
 
