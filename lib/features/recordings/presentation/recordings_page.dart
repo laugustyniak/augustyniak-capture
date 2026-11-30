@@ -1186,6 +1186,9 @@ class _RecordingsPageState extends State<RecordingsPage>
       if (!context.mounted) return;
       await showDialog<bool>(
         context: context,
+        // Only Esc closes the panel (and never mid-save): a stray click on the
+        // barrier must not discard what was typed.
+        barrierDismissible: false,
         builder: (BuildContext context) => ConsolePaletteScope(
           builder: (BuildContext context) =>
               QuickCapturePanel(onSave: controller.addTextNote),

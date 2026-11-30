@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:augustyniak_capture/features/shortcuts/presentation/quick_capture_panel.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,8 +8,10 @@ import 'package:material_ui/material_ui.dart';
 void main() {
   late List<String> saved;
   late bool? popped;
+  Future<bool> Function(String body)? saveOverride;
 
   setUp(() {
+    saveOverride = null;
     saved = <String>[];
     popped = null;
   });
@@ -21,10 +25,13 @@ void main() {
               onPressed: () async {
                 popped = await showDialog<bool>(
                   context: context,
+                  barrierDismissible: false,
                   builder: (BuildContext _) => QuickCapturePanel(
                     onSave: (String body) async {
                       saved.add(body);
-                      return true;
+                      return saveOverride == null
+                          ? true
+                          : await saveOverride!(body);
                     },
                   ),
                 );
@@ -109,5 +116,139 @@ void main() {
     expect(saved, isEmpty);
     expect(popped, isNull);
     expect(find.byType(QuickCapturePanel), findsNothing);
+  });
+
+  testWidgets('Enter in the Name field saves the named link', (tester) async {
+    await open(tester);
+    await tester.enterText(find.byType(TextField).first, 'https://example.com');
+    await tester.pump();
+    await tester.tap(find.byType(TextField).last);
+    await tester.enterText(find.byType(TextField).last, 'Example');
+    await submit(tester);
+
+    expect(saved, <String>['[Example](https://example.com)']);
+  });
+
+  testWidgets('a false save keeps the panel and the text, and says so', (
+    tester,
+  ) async {
+    saveOverride = (_) async => false;
+    await open(tester);
+    await tester.enterText(find.byType(TextField).first, 'keep me');
+    await submit(tester);
+
+    expect(find.byType(QuickCapturePanel), findsOneWidget);
+    expect(find.text('keep me'), findsOneWidget);
+    expect(find.text('Not saved. Try again.'), findsOneWidget);
+
+    // Editing clears the message.
+    await tester.enterText(find.byType(TextField).first, 'keep me too');
+    await tester.pump();
+    expect(find.text('Not saved. Try again.'), findsNothing);
+  });
+
+  testWidgets('a throwing save leaves the panel usable', (tester) async {
+    int calls = 0;
+    saveOverride = (_) async {
+      if (calls++ == 0) throw StateError('disk full');
+      return true;
+    };
+    await open(tester);
+    await tester.enterText(find.byType(TextField).first, 'retry me');
+    await submit(tester);
+
+    expect(find.byType(QuickCapturePanel), findsOneWidget);
+    expect(find.text('Not saved. Try again.'), findsOneWidget);
+
+    await submit(tester);
+    expect(saved, <String>['retry me', 'retry me']);
+    expect(find.byType(QuickCapturePanel), findsNothing);
+  });
+
+  testWidgets('a second Enter while a save is in flight is dropped', (
+    tester,
+  ) async {
+    final Completer<bool> gate = Completer<bool>();
+    saveOverride = (_) => gate.future;
+    await open(tester);
+    await tester.enterText(find.byType(TextField).first, 'once');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+
+    expect(saved, <String>['once']);
+
+    gate.complete(true);
+    await tester.pumpAndSettle();
+    expect(saved, hasLength(1));
+    expect(find.byType(QuickCapturePanel), findsNothing);
+  });
+
+  testWidgets('Esc and the barrier do not close the panel mid-save', (
+    tester,
+  ) async {
+    final Completer<bool> gate = Completer<bool>();
+    saveOverride = (_) => gate.future;
+    await open(tester);
+    await tester.enterText(find.byType(TextField).first, 'busy');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byType(QuickCapturePanel), findsOneWidget);
+
+    await tester.tapAt(const Offset(2, 2));
+    await tester.pumpAndSettle();
+    expect(find.byType(QuickCapturePanel), findsOneWidget);
+
+    gate.complete(true);
+    await tester.pumpAndSettle();
+    expect(find.byType(QuickCapturePanel), findsNothing);
+  });
+
+  testWidgets('the barrier never closes an idle panel', (tester) async {
+    await open(tester);
+    await tester.tapAt(const Offset(2, 2));
+    await tester.pumpAndSettle();
+    expect(find.byType(QuickCapturePanel), findsOneWidget);
+  });
+
+  testWidgets('Enter while the IME is composing does not save', (tester) async {
+    await open(tester);
+    final TextEditingController field = tester
+        .widget<TextField>(find.byType(TextField).first)
+        .controller!;
+    field.value = const TextEditingValue(
+      text: 'nihon',
+      selection: TextSelection.collapsed(offset: 5),
+      composing: TextRange(start: 0, end: 5),
+    );
+    await tester.pump();
+    await submit(tester);
+
+    expect(saved, isEmpty);
+    expect(find.byType(QuickCapturePanel), findsOneWidget);
+  });
+
+  testWidgets('Enter while composing in the Name field does not save', (
+    tester,
+  ) async {
+    await open(tester);
+    await tester.enterText(find.byType(TextField).first, 'https://example.com');
+    await tester.pump();
+    await tester.tap(find.byType(TextField).last);
+    final TextEditingController name = tester
+        .widget<TextField>(find.byType(TextField).last)
+        .controller!;
+    name.value = const TextEditingValue(
+      text: 'ni',
+      selection: TextSelection.collapsed(offset: 2),
+      composing: TextRange(start: 0, end: 2),
+    );
+    await tester.pump();
+    await submit(tester);
+
+    expect(saved, isEmpty);
   });
 }
