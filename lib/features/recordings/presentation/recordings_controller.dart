@@ -3617,37 +3617,21 @@ class RecordingsController extends ChangeNotifier {
     }
 
     if (by == null) _error = null;
-    try {
-      await _update(
-        id,
-        (Recording item) => item.copyWith(
-          routes: <RouteRecord>[
-            ...item.routes,
-            by == null
-                ? _stamped(item, record)
-                : _agentStamped(item, record, by),
-          ],
-          isProcessedByUser: true,
-          processedAt: record.at,
-        ),
-        closure: ClosureKind.route,
-        requireWritable: by != null,
-      );
-    } catch (exception) {
-      // The agent path rethrows: the drainer keeps the file and retries. A
-      // user tap has nobody above it to catch, so the failure surfaces as
-      // `_error`, like a failed delivery; `_update` already rolled the row
-      // back, so it stays open and routable.
-      if (by != null) rethrow;
-      _logSink.log(
-        'Route not saved: $exception',
-        level: LogLevel.error,
-        recordingId: id,
-      );
-      _error = exception.toString();
-      notifyListeners();
-      return exception.toString();
-    }
+    await _update(
+      id,
+      (Recording item) => item.copyWith(
+        routes: <RouteRecord>[
+          ...item.routes,
+          by == null
+              ? _stamped(item, record)
+              : _agentStamped(item, record, by),
+        ],
+        isProcessedByUser: true,
+        processedAt: record.at,
+      ),
+      closure: ClosureKind.route,
+      requireWritable: by != null,
+    );
     _logSink.log('Routed to ${record.target}.', recordingId: id);
     return null;
   }
