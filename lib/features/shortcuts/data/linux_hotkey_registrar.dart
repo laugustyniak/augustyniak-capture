@@ -1,10 +1,21 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 
 import '../domain/hotkey_binding.dart';
 import '../domain/hotkey_registrar.dart';
 import '../domain/shortcut_action.dart';
+import 'wayland_hotkey_registrar.dart';
+
+HotkeyRegistrar buildLinuxHotkeyRegistrar({Map<String, String>? environment}) {
+  final Map<String, String> env = environment ?? Platform.environment;
+  final String? sessionType = env['XDG_SESSION_TYPE']?.toLowerCase();
+  final bool nativeWayland =
+      sessionType == 'wayland' ||
+      (sessionType == null && (env['WAYLAND_DISPLAY']?.isNotEmpty ?? false));
+  return nativeWayland ? WaylandHotkeyRegistrar() : LinuxHotkeyRegistrar();
+}
 
 /// Linux implementation that talks to the `hotkey_manager_linux` platform
 /// channels directly instead of going through `hotKeyManager`.

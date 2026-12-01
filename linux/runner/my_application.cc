@@ -16,9 +16,108 @@ struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
   gchar* pending_startup_id;
+  gboolean legacy_recording_shortcut_disabled;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
+
+static const gchar kMediaKeysSchema[] =
+    "org.gnome.settings-daemon.plugins.media-keys";
+static const gchar kCustomKeybindingSchema[] =
+    "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding";
+static const gchar kLegacyRecordingShortcutPath[] =
+    "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/"
+    "ai-augustyniak-capture-toggleRecording/";
+static const gchar kLegacyRecordingShortcutUrl[] =
+    "ai.augustyniak.capture://shortcut/toggleRecording";
+
+static GSettings* settings_for(const gchar* schema_id, const gchar* path) {
+  GSettingsSchemaSource* source = g_settings_schema_source_get_default();
+  if (source == nullptr) return nullptr;
+  g_autoptr(GSettingsSchema) schema =
+      g_settings_schema_source_lookup(source, schema_id, TRUE);
+  if (schema == nullptr) return nullptr;
+  return g_settings_new_full(schema, nullptr, path);
+}
+
+static gchar* legacy_recording_shortcut_trigger() {
+  g_autoptr(GSettings) shortcut =
+      settings_for(kCustomKeybindingSchema, kLegacyRecordingShortcutPath);
+  if (shortcut == nullptr) return nullptr;
+  g_autofree gchar* command = g_settings_get_string(shortcut, "command");
+  if (command == nullptr ||
+      g_strstr_len(command, -1, kLegacyRecordingShortcutUrl) == nullptr) {
+    return nullptr;
+  }
+  g_autofree gchar* binding = g_settings_get_string(shortcut, "binding");
+  guint keyval = 0;
+  GdkModifierType modifiers = static_cast<GdkModifierType>(0);
+  gtk_accelerator_parse(binding, &keyval, &modifiers);
+  const gchar* key_name = gdk_keyval_name(keyval);
+  if (keyval == 0 || key_name == nullptr) return nullptr;
+
+  g_autoptr(GString) trigger = g_string_new(nullptr);
+  if ((modifiers & GDK_CONTROL_MASK) != 0) g_string_append(trigger, "CTRL+");
+  if ((modifiers & GDK_MOD1_MASK) != 0) g_string_append(trigger, "ALT+");
+  if ((modifiers & GDK_SHIFT_MASK) != 0) g_string_append(trigger, "SHIFT+");
+  if ((modifiers & (GDK_SUPER_MASK | GDK_META_MASK)) != 0) {
+    g_string_append(trigger, "LOGO+");
+  }
+  g_string_append(trigger, key_name);
+  return g_string_free(g_steal_pointer(&trigger), FALSE);
+}
+
+static gboolean set_legacy_recording_shortcut_enabled(MyApplication* self,
+                                                       gboolean enabled) {
+  if (enabled && !self->legacy_recording_shortcut_disabled) return TRUE;
+
+  g_autoptr(GSettings) media_keys = settings_for(kMediaKeysSchema, nullptr);
+  if (media_keys == nullptr) return FALSE;
+  g_auto(GStrv) paths =
+      g_settings_get_strv(media_keys, "custom-keybindings");
+  gboolean contains_path = FALSE;
+  for (gchar** path = paths; path != nullptr && *path != nullptr; ++path) {
+    if (g_strcmp0(*path, kLegacyRecordingShortcutPath) == 0) {
+      contains_path = TRUE;
+      break;
+    }
+  }
+
+  if (!enabled) {
+    if (!contains_path) return TRUE;
+    g_autoptr(GSettings) shortcut =
+        settings_for(kCustomKeybindingSchema, kLegacyRecordingShortcutPath);
+    if (shortcut == nullptr) return FALSE;
+    g_autofree gchar* command = g_settings_get_string(shortcut, "command");
+    if (command == nullptr ||
+        g_strstr_len(command, -1, kLegacyRecordingShortcutUrl) == nullptr) {
+      return FALSE;
+    }
+  } else if (contains_path) {
+    self->legacy_recording_shortcut_disabled = FALSE;
+    return TRUE;
+  }
+
+  g_autoptr(GPtrArray) updated = g_ptr_array_new_with_free_func(g_free);
+  for (gchar** path = paths; path != nullptr && *path != nullptr; ++path) {
+    if (!enabled && g_strcmp0(*path, kLegacyRecordingShortcutPath) == 0) {
+      continue;
+    }
+    g_ptr_array_add(updated, g_strdup(*path));
+  }
+  if (enabled) {
+    g_ptr_array_add(updated, g_strdup(kLegacyRecordingShortcutPath));
+  }
+  g_ptr_array_add(updated, nullptr);
+
+  const gboolean changed = g_settings_set_strv(
+      media_keys, "custom-keybindings",
+      const_cast<const gchar* const*>(
+          reinterpret_cast<gchar**>(updated->pdata)));
+  g_settings_sync();
+  if (changed) self->legacy_recording_shortcut_disabled = !enabled;
+  return changed;
+}
 
 static void ensure_window_on_connected_monitor(GtkWindow* window) {
   GdkWindow* gdk_window = gtk_widget_get_window(GTK_WIDGET(window));
@@ -50,9 +149,6 @@ static void ensure_window_on_connected_monitor(GtkWindow* window) {
 
 static void present_window_with_activation(MyApplication* self,
                                            GtkWindow* window) {
-  gtk_window_deiconify(window);
-  gtk_widget_show(GTK_WIDGET(window));
-  ensure_window_on_connected_monitor(window);
   if (self->pending_startup_id != nullptr) {
     // GNOME passes its XDG activation token through GApplication platform
     // data under this legacy-compatible name. It must reach the window before
@@ -60,17 +156,54 @@ static void present_window_with_activation(MyApplication* self,
     gtk_window_set_startup_id(window, self->pending_startup_id);
     g_clear_pointer(&self->pending_startup_id, g_free);
   }
+  // The token must be attached before an unmapped/minimised window is mapped.
+  gtk_window_deiconify(window);
+  gtk_widget_show(GTK_WIDGET(window));
+  ensure_window_on_connected_monitor(window);
   gtk_window_present(window);
 }
 
 static void window_method_cb(FlMethodChannel* channel, FlMethodCall* call,
                              gpointer user_data) {
   MyApplication* self = MY_APPLICATION(user_data);
-  if (g_strcmp0(fl_method_call_get_name(call), "presentWithActivation") != 0) {
+  const gchar* method = fl_method_call_get_name(call);
+  if (g_strcmp0(method, "legacyRecordingShortcutTrigger") == 0) {
+    g_autofree gchar* trigger = legacy_recording_shortcut_trigger();
+    g_autoptr(FlValue) result = trigger == nullptr
+                                   ? fl_value_new_null()
+                                   : fl_value_new_string(trigger);
+    g_autoptr(FlMethodResponse) response =
+        FL_METHOD_RESPONSE(fl_method_success_response_new(result));
+    fl_method_call_respond(call, response, nullptr);
+    return;
+  }
+  if (g_strcmp0(method, "setLegacyRecordingShortcutEnabled") == 0) {
+    FlValue* args = fl_method_call_get_args(call);
+    const gboolean valid =
+        args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_BOOL;
+    const gboolean changed =
+        valid && set_legacy_recording_shortcut_enabled(
+                     self, fl_value_get_bool(args));
+    g_autoptr(FlValue) result = fl_value_new_bool(changed);
+    g_autoptr(FlMethodResponse) response =
+        FL_METHOD_RESPONSE(fl_method_success_response_new(result));
+    fl_method_call_respond(call, response, nullptr);
+    return;
+  }
+  if (g_strcmp0(method, "presentWithActivation") != 0) {
     g_autoptr(FlMethodResponse) response = FL_METHOD_RESPONSE(
         fl_method_not_implemented_response_new());
     fl_method_call_respond(call, response, nullptr);
     return;
+  }
+
+  FlValue* args = fl_method_call_get_args(call);
+  if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_STRING) {
+    const gchar* token = fl_value_get_string(args);
+    if (token != nullptr && token[0] != '\0') {
+      g_free(self->pending_startup_id);
+      self->pending_startup_id = g_strdup(token);
+    }
   }
 
   GList* windows =
@@ -347,9 +480,10 @@ static void my_application_startup(GApplication* application) {
 
 // Implements GApplication::shutdown.
 static void my_application_shutdown(GApplication* application) {
-  // MyApplication* self = MY_APPLICATION(object);
-
-  // Perform any actions required at application shutdown.
+  MyApplication* self = MY_APPLICATION(application);
+  // Dart widget disposal cannot be awaited during process teardown. Restore
+  // the URL binding synchronously here as a final cold-start guarantee.
+  set_legacy_recording_shortcut_enabled(self, TRUE);
 
   G_APPLICATION_CLASS(my_application_parent_class)->shutdown(application);
 }
