@@ -6,15 +6,93 @@
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
 #endif
+#ifdef GDK_WINDOWING_WAYLAND
+#include <gdk/gdkwayland.h>
+#endif
 
 #include "flutter/generated_plugin_registrant.h"
 
 struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
+  gchar* pending_startup_id;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
+
+static void ensure_window_on_connected_monitor(GtkWindow* window) {
+  GdkWindow* gdk_window = gtk_widget_get_window(GTK_WIDGET(window));
+  if (gdk_window == nullptr) return;
+
+  GdkDisplay* display = gdk_window_get_display(gdk_window);
+  GdkRectangle frame;
+  gdk_window_get_frame_extents(gdk_window, &frame);
+  const int monitor_count = gdk_display_get_n_monitors(display);
+  for (int index = 0; index < monitor_count; ++index) {
+    GdkRectangle monitor_bounds;
+    gdk_monitor_get_geometry(gdk_display_get_monitor(display, index),
+                             &monitor_bounds);
+    if (gdk_rectangle_intersect(&frame, &monitor_bounds, nullptr)) return;
+  }
+
+  GdkMonitor* monitor = gdk_display_get_primary_monitor(display);
+  if (monitor == nullptr && monitor_count > 0) {
+    monitor = gdk_display_get_monitor(display, 0);
+  }
+  if (monitor == nullptr) return;
+
+  GdkRectangle bounds;
+  gdk_monitor_get_geometry(monitor, &bounds);
+  gtk_window_move(window,
+                  bounds.x + MAX(0, (bounds.width - frame.width) / 2),
+                  bounds.y + MAX(0, (bounds.height - frame.height) / 2));
+}
+
+static void present_window_with_activation(MyApplication* self,
+                                           GtkWindow* window) {
+  gtk_window_deiconify(window);
+  gtk_widget_show(GTK_WIDGET(window));
+  ensure_window_on_connected_monitor(window);
+  if (self->pending_startup_id != nullptr) {
+    // GNOME passes its XDG activation token through GApplication platform
+    // data under this legacy-compatible name. It must reach the window before
+    // present, after the Dart side has switched to the recording screen.
+    gtk_window_set_startup_id(window, self->pending_startup_id);
+    g_clear_pointer(&self->pending_startup_id, g_free);
+  }
+  gtk_window_present(window);
+}
+
+static void window_method_cb(FlMethodChannel* channel, FlMethodCall* call,
+                             gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  if (g_strcmp0(fl_method_call_get_name(call), "presentWithActivation") != 0) {
+    g_autoptr(FlMethodResponse) response = FL_METHOD_RESPONSE(
+        fl_method_not_implemented_response_new());
+    fl_method_call_respond(call, response, nullptr);
+    return;
+  }
+
+  GList* windows =
+      gtk_application_get_windows(GTK_APPLICATION(self));
+  const gboolean found = windows != nullptr;
+  if (found) present_window_with_activation(self, GTK_WINDOW(windows->data));
+
+  const gchar* backend = "other";
+  if (found) {
+    GdkDisplay* display = gtk_widget_get_display(GTK_WIDGET(windows->data));
+#ifdef GDK_WINDOWING_WAYLAND
+    if (GDK_IS_WAYLAND_DISPLAY(display)) backend = "wayland";
+#endif
+#ifdef GDK_WINDOWING_X11
+    if (GDK_IS_X11_DISPLAY(display)) backend = "x11";
+#endif
+  }
+  g_autoptr(FlValue) result = fl_value_new_string(backend);
+  g_autoptr(FlMethodResponse) response =
+      FL_METHOD_RESPONSE(fl_method_success_response_new(result));
+  fl_method_call_respond(call, response, nullptr);
+}
 
 static void clipboard_method_cb(FlMethodChannel* channel, FlMethodCall* call,
                                 gpointer user_data) {
@@ -83,7 +161,7 @@ static void my_application_activate(GApplication* application) {
 
   GList* windows = gtk_application_get_windows(GTK_APPLICATION(application));
   if (windows) {
-    gtk_window_present(GTK_WINDOW(windows->data));
+    present_window_with_activation(self, GTK_WINDOW(windows->data));
     return;
   }
 
@@ -172,6 +250,11 @@ static void my_application_activate(GApplication* application) {
   fl_method_channel_set_method_call_handler(clipboard_channel,
                                             clipboard_method_cb, nullptr,
                                             nullptr);
+  g_autoptr(FlMethodChannel) window_channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)),
+      "ai.augustyniak.capture/window", FL_METHOD_CODEC(codec));
+  fl_method_channel_set_method_call_handler(window_channel, window_method_cb,
+                                            self, nullptr);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
@@ -235,6 +318,24 @@ static gboolean my_application_local_command_line(GApplication* application,
   return FALSE;
 }
 
+// Keep the desktop's activation token until Dart has started recording and
+// switched the shell to its recording screen. GtkApplication normally consumes
+// this data during immediate activation; shortcut URLs deliberately delay that
+// activation so the microphone starts before a window-manager round trip.
+static void my_application_before_emit(GApplication* application,
+                                       GVariant* platform_data) {
+  G_APPLICATION_CLASS(my_application_parent_class)
+      ->before_emit(application, platform_data);
+
+  MyApplication* self = MY_APPLICATION(application);
+  g_clear_pointer(&self->pending_startup_id, g_free);
+  g_autofree gchar* startup_id = nullptr;
+  if (g_variant_lookup(platform_data, "desktop-startup-id", "s", &startup_id) ||
+      g_variant_lookup(platform_data, "activation-token", "s", &startup_id)) {
+    self->pending_startup_id = g_steal_pointer(&startup_id);
+  }
+}
+
 // Implements GApplication::startup.
 static void my_application_startup(GApplication* application) {
   // MyApplication* self = MY_APPLICATION(object);
@@ -257,6 +358,7 @@ static void my_application_shutdown(GApplication* application) {
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
+  g_clear_pointer(&self->pending_startup_id, g_free);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
 }
 
@@ -264,6 +366,7 @@ static void my_application_class_init(MyApplicationClass* klass) {
   G_APPLICATION_CLASS(klass)->activate = my_application_activate;
   G_APPLICATION_CLASS(klass)->local_command_line =
       my_application_local_command_line;
+  G_APPLICATION_CLASS(klass)->before_emit = my_application_before_emit;
   G_APPLICATION_CLASS(klass)->startup = my_application_startup;
   G_APPLICATION_CLASS(klass)->shutdown = my_application_shutdown;
   G_OBJECT_CLASS(klass)->dispose = my_application_dispose;

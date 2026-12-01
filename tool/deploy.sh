@@ -224,6 +224,7 @@ Comment=$(sed -n 's/^description: //p' pubspec.yaml | head -1)
 Exec="$opt_dir/$binary_name" %u
 Icon=$application_id
 Terminal=false
+StartupNotify=true
 Categories=AudioVideo;Audio;Recorder;
 MimeType=x-scheme-handler/$application_id;
 StartupWMClass=$application_id

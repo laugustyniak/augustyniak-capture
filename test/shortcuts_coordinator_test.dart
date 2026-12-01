@@ -130,6 +130,9 @@ class _FakeRegistrar implements HotkeyRegistrar {
 }
 
 class _CountingPresenter implements WindowPresenter {
+  _CountingPresenter([this.events]);
+
+  final List<String>? events;
   int presents = 0;
   int overlays = 0;
 
@@ -138,6 +141,7 @@ class _CountingPresenter implements WindowPresenter {
     // A real suspension point. Raising a window is an OS round-trip; a guard
     // that only holds when this completes synchronously is a false pass.
     await Future<void>.delayed(Duration.zero);
+    events?.add('present');
     presents++;
   }
 
@@ -189,6 +193,7 @@ void main() {
   late int quickCaptureCalls;
   late Completer<void>? noteGate;
   late bool noteThrows;
+  late List<String> surfaceEvents;
 
   ShortcutsCoordinator build() => ShortcutsCoordinator(
     recordings: recordings,
@@ -208,6 +213,7 @@ void main() {
       // A real suspension point, like the presenter: the shell's version
       // calls setState behind an await.
       await Future<void>.delayed(Duration.zero);
+      surfaceEvents.add('revealQueue');
       queueReveals++;
     },
     focusTimer: focusTimer,
@@ -241,7 +247,8 @@ void main() {
       player: _FakePlayer(),
     );
     registrar = _FakeRegistrar();
-    presenter = _CountingPresenter();
+    surfaceEvents = <String>[];
+    presenter = _CountingPresenter(surfaceEvents);
     focusTimer = FocusTimerController();
     noteCalls = 0;
     queueReveals = 0;
@@ -314,7 +321,7 @@ void main() {
     });
 
     test(
-      'toggleRecording captures first, then surfaces the Queue tab',
+      'toggleRecording reveals the recording screen before presenting it',
       () async {
         await recordings.initialize();
         final ShortcutsCoordinator coordinator = build();
@@ -327,6 +334,7 @@ void main() {
         // the running timer and this error are drawn on the Queue tab only.
         expect(presenter.presents, 1);
         expect(queueReveals, 1);
+        expect(surfaceEvents, <String>['revealQueue', 'present']);
       },
     );
 
