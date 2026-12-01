@@ -397,8 +397,13 @@ class ZipCaptureArchive implements CaptureArchive {
     // is the right outcome: merging into an index we cannot read would write a
     // partial list over real history — the exact failure this app is hardened
     // against. Refusing to import is the recoverable answer.
-    final Set<String> localIds = local.map((Recording item) => item.id).toSet();
-    final Set<String> localHashes = local
+    final Map<String, String?> localHashesById = <String, String?>{
+      for (final Recording item in local) item.id: item.contentHash,
+    };
+    // A merge intentionally shares its first source with an original. Its
+    // independent id is its identity even when both sets of bytes coincide.
+    final Set<String> localOriginalHashes = local
+        .where((Recording item) => !item.isMerged)
         .map((Recording item) => item.contentHash)
         .whereType<String>()
         .toSet();
@@ -436,10 +441,11 @@ class ZipCaptureArchive implements CaptureArchive {
         plan.unreadable++;
         continue;
       }
-      final bool sameLocalBytes =
-          incoming.contentHash != null &&
-          localHashes.contains(incoming.contentHash);
-      final bool sameId = localIds.contains(incoming.id);
+      final bool sameId = localHashesById.containsKey(incoming.id);
+      final bool sameLocalBytes = sameId
+          ? incoming.contentHash != null &&
+              incoming.contentHash == localHashesById[incoming.id]
+          : !incoming.isMerged && localOriginalHashes.contains(incoming.contentHash);
       if (sameId || sameLocalBytes) {
         // The local copy has been edited, enriched and possibly routed since
         // the archive was taken. The archived one is older by definition, so
@@ -702,6 +708,7 @@ class ZipCaptureArchive implements CaptureArchive {
       tags: recording.tags,
       projectId: recording.projectId,
       projectAuto: recording.projectAuto,
+      isMerged: recording.isMerged,
       suggestedRoute: recording.suggestedRoute,
       commitments: recording.commitments,
       error: recording.error,
