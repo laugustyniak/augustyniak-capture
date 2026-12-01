@@ -70,12 +70,22 @@ class WaylandHotkeyRegistrar implements HotkeyRegistrar {
   WaylandHotkeyRegistrar({
     GlobalShortcutsPortal? portal,
     LegacyRecordingShortcut? legacyShortcut,
+    List<Duration> regrabDelays = const <Duration>[
+      Duration(milliseconds: 75),
+      Duration(milliseconds: 150),
+      Duration(milliseconds: 300),
+    ],
+    Future<void> Function(Duration duration)? delay,
   }) : _portal = portal ?? DBusGlobalShortcutsPortal(),
        _legacyShortcut =
-           legacyShortcut ?? const NativeLegacyRecordingShortcut();
+           legacyShortcut ?? const NativeLegacyRecordingShortcut(),
+       _regrabDelays = regrabDelays,
+       _delay = delay ?? Future<void>.delayed;
 
   final GlobalShortcutsPortal _portal;
   final LegacyRecordingShortcut _legacyShortcut;
+  final List<Duration> _regrabDelays;
+  final Future<void> Function(Duration duration) _delay;
   ShortcutTrigger? _onTriggered;
   Map<String, ShortcutAction> _byId = <String, ShortcutAction>{};
   int _generation = 0;
@@ -105,11 +115,10 @@ class WaylandHotkeyRegistrar implements HotkeyRegistrar {
       }
       String trigger = configuredTrigger;
       try {
+        // GSettings `binding` is a machine-readable GTK accelerator. Seed the
+        // portal with the actual cold-start key when the user customised it.
         trigger = await _legacyShortcut.preferredTrigger() ?? trigger;
-      } catch (_) {
-        // Reading the old GNOME accelerator is best-effort. The app setting
-        // remains a valid preferred trigger when no legacy entry is available.
-      }
+      } catch (_) {}
       byId[entry.key.name] = entry.key;
       shortcuts.add(
         PortalShortcut(
@@ -125,11 +134,12 @@ class WaylandHotkeyRegistrar implements HotkeyRegistrar {
     // allowed to emit Activated as soon as the request succeeds.
     _byId = byId;
     bool legacyDisabled = false;
+    bool dispatchEnabled = false;
+    Future<void> onActivated(String id, String? token) => dispatchEnabled
+        ? _activate(generation, id, token)
+        : Future<void>.value();
     try {
-      Set<String> accepted = await _portal.bind(
-        shortcuts,
-        (String id, String? token) => _activate(generation, id, token),
-      );
+      Set<String> accepted = await _portal.bind(shortcuts, onActivated);
 
       // The old GNOME custom binding owns the same Ctrl+Alt+R. Remove only
       // that one after the portal has granted the compositor binding. Restore
@@ -140,11 +150,15 @@ class WaylandHotkeyRegistrar implements HotkeyRegistrar {
           // Mutter cannot grab an accelerator that the legacy media-keys
           // binding still owns during the permission request. Recreate the
           // session after releasing that one path so the stored grant is
-          // acquired for real, rather than accepted-but-inert.
-          accepted = await _portal.bind(
-            shortcuts,
-            (String id, String? token) => _activate(generation, id, token),
-          );
+          // acquired for real, rather than accepted-but-inert. GSD applies
+          // the dconf list asynchronously, so keep only the final session
+          // after a bounded debounce backoff.
+          accepted = <String>{};
+          for (int index = 0; index < _regrabDelays.length; index++) {
+            await _delay(_regrabDelays[index]);
+            dispatchEnabled = index == _regrabDelays.length - 1;
+            accepted = await _portal.bind(shortcuts, onActivated);
+          }
         } else {
           accepted = <String>{};
         }

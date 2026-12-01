@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
@@ -46,8 +48,11 @@ class ShortcutsSection extends StatelessWidget {
                   action: action,
                   binding: bindings[action],
                   isRejected: rejected.contains(action),
-                  onCapture: () => _capture(context, action),
-                  onClear: bindings[action] == null
+                  systemManaged: _portalManages(action),
+                  onCapture: _portalManages(action)
+                      ? null
+                      : () => _capture(context, action),
+                  onClear: bindings[action] == null || _portalManages(action)
                       ? null
                       : () => controller.clearShortcut(action),
                 ),
@@ -87,6 +92,16 @@ class ShortcutsSection extends StatelessWidget {
     );
   }
 
+  static bool _portalManages(ShortcutAction action) {
+    if (action != ShortcutAction.toggleRecording || !Platform.isLinux) {
+      return false;
+    }
+    final String? sessionType = Platform.environment['XDG_SESSION_TYPE'];
+    return sessionType == 'wayland' ||
+        (sessionType == null &&
+            (Platform.environment['WAYLAND_DISPLAY']?.isNotEmpty ?? false));
+  }
+
   /// A system-scope hotkey is consumed by the OS *before* the focused window
   /// sees the event, so with the registrations live the user could never rebind
   /// a combination that is already bound — pressing Alt+Shift+R to change it
@@ -113,6 +128,7 @@ class _ShortcutRow extends StatelessWidget {
     required this.action,
     required this.binding,
     required this.isRejected,
+    required this.systemManaged,
     required this.onCapture,
     required this.onClear,
   });
@@ -120,7 +136,8 @@ class _ShortcutRow extends StatelessWidget {
   final ShortcutAction action;
   final HotkeyBinding? binding;
   final bool isRejected;
-  final VoidCallback onCapture;
+  final bool systemManaged;
+  final VoidCallback? onCapture;
   final VoidCallback? onClear;
 
   @override
@@ -148,10 +165,22 @@ class _ShortcutRow extends StatelessWidget {
                   style: TextStyle(color: Console.amber, fontSize: 9.5),
                 ),
               ],
+              if (systemManaged) ...<Widget>[
+                const SizedBox(height: 3),
+                Text(
+                  'GNOME manages the live recording key on Wayland. The '
+                  'cold-start key remains in GNOME Settings.',
+                  style: TextStyle(color: Console.mutedSoft, fontSize: 9.5),
+                ),
+              ],
             ],
           ),
         ),
-        _BindingChip(binding: current, isRejected: isRejected),
+        _BindingChip(
+          binding: current,
+          isRejected: isRejected,
+          label: systemManaged ? 'GNOME managed' : null,
+        ),
         IconButton(
           onPressed: onCapture,
           icon: const Icon(Icons.edit_outlined, size: 17),
@@ -170,10 +199,15 @@ class _ShortcutRow extends StatelessWidget {
 }
 
 class _BindingChip extends StatelessWidget {
-  const _BindingChip({required this.binding, required this.isRejected});
+  const _BindingChip({
+    required this.binding,
+    required this.isRejected,
+    this.label,
+  });
 
   final HotkeyBinding? binding;
   final bool isRejected;
+  final String? label;
 
   @override
   Widget build(BuildContext context) {
@@ -190,7 +224,7 @@ class _BindingChip extends StatelessWidget {
         border: Border.all(color: current == null ? Console.border : color),
       ),
       child: Text(
-        current?.label ?? 'none',
+        label ?? current?.label ?? 'none',
         style: TextStyle(
           color: color,
           fontSize: 10,

@@ -260,6 +260,9 @@ void main() {
         ).hasMatch(runner),
         isTrue,
       );
+      expect(runner, contains('start_legacy_shortcut_watchdog'));
+      expect(runner, contains('run_legacy_recording_shortcut_watchdog'));
+      expect(runner, contains('STDIN_FILENO'));
     });
   });
 }
