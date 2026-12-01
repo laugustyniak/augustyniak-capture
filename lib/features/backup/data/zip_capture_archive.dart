@@ -739,6 +739,10 @@ class ZipCaptureArchive implements CaptureArchive {
                   contentHash: segment.contentHash,
                   text: segment.text,
                   error: segment.error,
+                  mergeSourceGroup: segment.mergeSourceGroup,
+                  mergeSourceTranscript: segment.mergeSourceTranscript,
+                  mergeSourceAmbiguous: segment.mergeSourceAmbiguous,
+                  mergePendingAtCreation: segment.mergePendingAtCreation,
                 ),
             ]
           : null,

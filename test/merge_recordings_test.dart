@@ -74,6 +74,15 @@ class _Transcription implements TranscriptionService {
   Future<String> transcribe(File audioFile) async => text;
 }
 
+class _ThrowingHasher extends SourceContentHasher {
+  const _ThrowingHasher();
+
+  @override
+  Future<String> hash(File source) {
+    throw const FileSystemException('hash failed');
+  }
+}
+
 Future<void> _settleUntil(bool Function() condition) async {
   for (int attempt = 0; attempt < 50 && !condition(); attempt++) {
     await Future<void>.delayed(Duration.zero);
@@ -310,6 +319,37 @@ void main() {
     );
   });
 
+  test('hash failure removes the copy created before hashing', () async {
+    final File first = File('${appDir.path}/first.m4a')
+      ..writeAsBytesSync(<int>[1]);
+    final File second = File('${appDir.path}/second.m4a')
+      ..writeAsBytesSync(<int>[2]);
+    final RecordingsController controller = RecordingsController(
+      repository: FakeRecordingsRepository(
+        appDir,
+        seed: <Recording>[
+          makeRecording(id: 'a', filePath: first.path, transcript: 'A')
+              .copyWith(contentHash: _hash('a')),
+          makeRecording(id: 'b', filePath: second.path, transcript: 'B')
+              .copyWith(contentHash: _hash('b')),
+        ],
+      ),
+      transcriptionService: const DisabledTranscriptionService(),
+      recorder: FakeRecorder(),
+      player: FakePlayer(),
+      contentHasher: const _ThrowingHasher(),
+    );
+    addTearDown(controller.dispose);
+    await controller.initialize();
+
+    expect(await controller.mergeRecordings(<String>{'a', 'b'}), isNull);
+
+    expect(
+      appDir.listSync().whereType<File>().map((File file) => file.path).toSet(),
+      <String>{first.path, second.path},
+    );
+  });
+
   test(
     'JSON publish failure leaves SQLite and source files on old row set',
     () async {
@@ -514,7 +554,7 @@ void main() {
     },
   );
 
-  test('retry inserts a missing middle segment between edited text', () async {
+  test('retry labels a fragment whose edited position is ambiguous', () async {
     final File firstFile = File('${appDir.path}/a-0.m4a')
       ..writeAsBytesSync(<int>[1]);
     final File middleFile = File('${appDir.path}/a-1.m4a')
@@ -593,7 +633,91 @@ void main() {
     );
     expect(
       merged.transcript,
-      'Edited first.\n\nRecovered middle.\n\nEdited third.\n\nOther note.',
+      'Edited first.\n\nEdited third.\n\n'
+      '[Recovered fragment]\nRecovered middle.\n\nOther note.',
+    );
+    final Recording restored = Recording.fromJson(merged.toJson());
+    expect(restored.segments[0].toJson()['mergeSourceGroup'], 0);
+    expect(
+      restored.segments[0].toJson()['mergeSourceTranscript'],
+      'Edited first.\n\nEdited third.',
+    );
+    expect(restored.segments[1].toJson()['mergePendingAtCreation'], isTrue);
+  });
+
+  test('unedited multiline segment boundaries survive merge exactly', () async {
+    final File firstFile = File('${appDir.path}/a-0.m4a')
+      ..writeAsBytesSync(<int>[1]);
+    final File secondFile = File('${appDir.path}/a-1.m4a')
+      ..writeAsBytesSync(<int>[2]);
+    final File otherFile = File('${appDir.path}/b.m4a')
+      ..writeAsBytesSync(<int>[3]);
+    final String multiline = 'First line.\n\nSecond paragraph.';
+    final Recording source = Recording(
+      id: 'a',
+      filePath: firstFile.path,
+      createdAt: DateTime.utc(2026, 1, 1),
+      durationMs: 1000,
+      sizeBytes: 1,
+      status: RecordingStatus.completed,
+      transcript: '$multiline\n\nThird fragment.',
+      segments: <CaptureSegment>[
+        CaptureSegment(
+          index: 0,
+          filePath: firstFile.path,
+          type: CaptureType.audioRecording,
+          createdAt: DateTime.utc(2026, 1, 1),
+          durationMs: 1000,
+          sizeBytes: 1,
+          text: multiline,
+        ),
+        CaptureSegment(
+          index: 1,
+          filePath: secondFile.path,
+          type: CaptureType.audioRecording,
+          createdAt: DateTime.utc(2026, 1, 1, 0, 1),
+          durationMs: 1000,
+          sizeBytes: 1,
+          text: 'Third fragment.',
+        ),
+      ],
+    );
+    final Recording other = Recording(
+      id: 'b',
+      filePath: otherFile.path,
+      createdAt: DateTime.utc(2026, 1, 2),
+      durationMs: 1000,
+      sizeBytes: 1,
+      status: RecordingStatus.completed,
+      transcript: 'Other note.',
+    );
+    final RecordingsController controller = RecordingsController(
+      repository: FakeRecordingsRepository(
+        appDir,
+        seed: <Recording>[other, source],
+      ),
+      transcriptionService: const DisabledTranscriptionService(),
+      recorder: FakeRecorder(),
+      player: FakePlayer(),
+    )..autoInstruction = false;
+    addTearDown(controller.dispose);
+    await controller.initialize();
+
+    final String mergedId = (await controller.mergeRecordings(<String>{
+      'a',
+      'b',
+    }))!;
+    final Recording merged = controller.recordings.firstWhere(
+      (Recording item) => item.id == mergedId,
+    );
+
+    expect(
+      merged.segments.map((CaptureSegment segment) => segment.text),
+      <String?>[multiline, 'Third fragment.', 'Other note.'],
+    );
+    expect(
+      merged.transcript,
+      '$multiline\n\nThird fragment.\n\nOther note.',
     );
   });
 

@@ -3178,9 +3178,11 @@ class RecordingsController extends ChangeNotifier {
     notifyListeners();
     final String id = const Uuid().v4();
     final List<CaptureSegment> copied = <CaptureSegment>[];
+    final List<String> copiedPaths = <String>[];
     try {
-      for (final Recording item in selected) {
-        for (final CaptureSegment source in _segmentsForMerge(item)) {
+      for (int group = 0; group < selected.length; group++) {
+        final Recording item = selected[group];
+        for (final CaptureSegment source in _segmentsForMerge(item, group)) {
           final File sourceFile = File(source.filePath);
           if (!await sourceFile.exists() || await sourceFile.length() == 0) {
             throw FileSystemException(
@@ -3198,6 +3200,7 @@ class RecordingsController extends ChangeNotifier {
               createdAt: source.createdAt,
             );
             final CaptureSegment copy = imported.segments.single;
+            copiedPaths.add(copy.filePath);
             copied.add(
               _copiedSegment(
                 copy,
@@ -3215,6 +3218,7 @@ class RecordingsController extends ChangeNotifier {
               mimeType: source.sourceMimeType,
               createdAt: source.createdAt,
             );
+            copiedPaths.add(imported.filePath);
             copied.add(
               _copiedSegment(
                 imported,
@@ -3228,10 +3232,7 @@ class RecordingsController extends ChangeNotifier {
       }
 
       final CaptureSegment first = copied.first;
-      final String transcript = selected
-          .map((Recording item) => (item.transcript ?? '').trim())
-          .where((String text) => text.isNotEmpty)
-          .join('\n\n');
+      final String transcript = _mergedTranscript(copied);
       final bool needsProcessing = copied.any(
         (CaptureSegment segment) => segment.isPending,
       );
@@ -3269,8 +3270,8 @@ class RecordingsController extends ChangeNotifier {
         rethrow;
       }
     } catch (exception) {
-      for (final CaptureSegment segment in copied) {
-        final File file = File(segment.filePath);
+      for (final String path in copiedPaths) {
+        final File file = File(path);
         try {
           if (await file.exists()) await file.delete();
         } catch (_) {}
@@ -3317,35 +3318,82 @@ class RecordingsController extends ChangeNotifier {
       contentHash: contentHash,
       text: source.text,
       error: source.error,
+      mergeSourceGroup: source.mergeSourceGroup,
+      mergeSourceTranscript: source.mergeSourceTranscript,
+      mergeSourceAmbiguous: source.mergeSourceAmbiguous,
+      mergePendingAtCreation: source.mergePendingAtCreation,
     );
   }
 
-  static List<CaptureSegment> _segmentsForMerge(Recording item) {
+  static List<CaptureSegment> _segmentsForMerge(
+    Recording item,
+    int sourceGroup,
+  ) {
     final List<CaptureSegment> segments = item.segments;
-    final String aggregate = (item.transcript ?? '').trim();
-    final List<int> processed = <int>[
-      for (int index = 0; index < segments.length; index++)
-        if (!segments[index].isPending) index,
-    ];
-    if (aggregate.isEmpty || processed.isEmpty) return segments;
-    final List<String> parts = aggregate
-        .split(RegExp(r'\n\s*\n'))
-        .map((String part) => part.trim())
-        .where((String part) => part.isNotEmpty)
-        .toList();
-    final Map<int, String> textByIndex = parts.length == processed.length
-        ? <int, String>{
-            for (int part = 0; part < parts.length; part++)
-              processed[part]: parts[part],
-          }
-        : <int, String>{processed.first: aggregate};
+    final String native = segments
+        .map((CaptureSegment segment) => (segment.text ?? '').trim())
+        .where((String text) => text.isNotEmpty)
+        .join('\n\n');
+    final String? sourceTranscript = item.transcript?.trim();
+    final bool ambiguous =
+        sourceTranscript != null && sourceTranscript != native;
     return <CaptureSegment>[
       for (int index = 0; index < segments.length; index++)
-        if (segments[index].isPending)
-          segments[index]
-        else
-          segments[index].copyWith(text: textByIndex[index] ?? ''),
+        CaptureSegment(
+          index: segments[index].index,
+          filePath: segments[index].filePath,
+          type: segments[index].type,
+          sourceMimeType: segments[index].sourceMimeType,
+          createdAt: segments[index].createdAt,
+          durationMs: segments[index].durationMs,
+          sizeBytes: segments[index].sizeBytes,
+          contentHash: segments[index].contentHash,
+          text: segments[index].text,
+          error: segments[index].error,
+          mergeSourceGroup: sourceGroup,
+          mergeSourceTranscript: index == 0 && ambiguous
+              ? sourceTranscript
+              : null,
+          mergeSourceAmbiguous: index == 0 && ambiguous,
+          mergePendingAtCreation: segments[index].isPending,
+        ),
     ];
+  }
+
+  static String _mergedTranscript(List<CaptureSegment> segments) {
+    final Map<int, List<CaptureSegment>> groups = <int, List<CaptureSegment>>{};
+    for (final CaptureSegment segment in segments) {
+      (groups[segment.mergeSourceGroup ?? 0] ??= <CaptureSegment>[]).add(
+        segment,
+      );
+    }
+    final List<String> sourceNotes = <String>[];
+    for (final List<CaptureSegment> group in groups.values) {
+      final CaptureSegment metadata = group.firstWhere(
+        (CaptureSegment segment) => segment.mergeSourceAmbiguous,
+        orElse: () => group.first,
+      );
+      if (metadata.mergeSourceAmbiguous) {
+        final List<String> parts = <String>[];
+        final String edited = metadata.mergeSourceTranscript ?? '';
+        if (edited.isNotEmpty) parts.add(edited);
+        for (final CaptureSegment segment in group) {
+          final String recovered = (segment.text ?? '').trim();
+          if (segment.mergePendingAtCreation && recovered.isNotEmpty) {
+            parts.add('[Recovered fragment]\n$recovered');
+          }
+        }
+        final String note = parts.join('\n\n');
+        if (note.isNotEmpty) sourceNotes.add(note);
+        continue;
+      }
+      final String note = group
+          .map((CaptureSegment segment) => (segment.text ?? '').trim())
+          .where((String text) => text.isNotEmpty)
+          .join('\n\n');
+      if (note.isNotEmpty) sourceNotes.add(note);
+    }
+    return sourceNotes.join('\n\n');
   }
 
   Duration get playbackPosition => _playbackPosition;
@@ -5274,18 +5322,24 @@ class RecordingsController extends ChangeNotifier {
           final String captured = text;
           await _update(
             id,
-            (Recording item) => item.copyWith(
-              segments: <CaptureSegment>[
+            (Recording item) {
+              final List<CaptureSegment> updatedSegments = <CaptureSegment>[
                 for (final CaptureSegment current in item.segments)
                   if (current.index == segment.index)
                     current.copyWith(text: captured, clearError: true)
                   else
                     current,
-              ],
-              // Accumulated, never recomputed from the segments: a rebuild
-              // would undo a hand-edited transcript.
-              transcript: appendSegmentText(item.transcript, captured),
-            ),
+              ];
+              return item.copyWith(
+                segments: updatedSegments,
+                // Ordinary captures accumulate because their aggregate may be
+                // hand-edited. Merged captures carry explicit source-note
+                // grouping, so rebuilding from that metadata is lossless.
+                transcript: item.isMerged
+                    ? _mergedTranscript(updatedSegments)
+                    : appendSegmentText(item.transcript, captured),
+              );
+            },
           );
           _logSink.log(
             'Segment ${segment.index} processed · ${captured.length} characters',
@@ -5311,10 +5365,7 @@ class RecordingsController extends ChangeNotifier {
           await _update(
             id,
             (Recording item) => item.copyWith(
-              transcript: item.segments
-                  .map((CaptureSegment segment) => (segment.text ?? '').trim())
-                  .where((String text) => text.isNotEmpty)
-                  .join('\n\n'),
+              transcript: _mergedTranscript(item.segments),
             ),
           );
         }
