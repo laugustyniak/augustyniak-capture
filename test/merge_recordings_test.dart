@@ -50,14 +50,17 @@ class _Player implements AudioPlayer {
 
 class _Writer implements InstructionWriter {
   String? received;
+  bool wasMerged = false;
 
   @override
   Future<String> writeInstruction(
     String text, {
     EnrichmentContext context = EnrichmentContext.none,
     String glossary = '',
+    bool merged = false,
   }) async {
     received = text;
+    wasMerged = merged;
     return 'Combined instruction';
   }
 }
@@ -185,6 +188,7 @@ void main() {
       );
       expect(merged.transcript, 'Corrected first note.\n\nSecond note.');
       expect(writer.received, merged.transcript);
+      expect(writer.wasMerged, isTrue);
       expect(merged.instruction?.text, 'Combined instruction');
       expect(Recording.fromJson(merged.toJson()).isMerged, isTrue);
       expect(merged.segments, hasLength(3));
