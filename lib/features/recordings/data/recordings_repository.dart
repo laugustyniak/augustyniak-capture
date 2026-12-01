@@ -40,19 +40,27 @@ typedef RecordingsDirectoryProvider = Future<Directory> Function();
 /// so a test hands in one that refuses, and the copy-then-delete fallback and
 /// its rollback become reachable.
 typedef RenameFile = Future<void> Function(File source, String target);
+typedef ReplaceIndex = Future<void> Function(File temporary, String target);
 
 class RecordingsRepository {
   RecordingsRepository({
     RecordingsDirectoryProvider? directoryProvider,
     RenameFile? renameFile,
+    ReplaceIndex? replaceIndex,
   }) : _directoryProvider = directoryProvider ?? _defaultDirectory,
-       _renameFile = renameFile ?? _rename;
+       _renameFile = renameFile ?? _rename,
+       _replaceIndex = replaceIndex ?? _replace;
 
   final RecordingsDirectoryProvider _directoryProvider;
   final RenameFile _renameFile;
+  final ReplaceIndex _replaceIndex;
 
   static Future<void> _rename(File source, String target) =>
       source.rename(target);
+
+  static Future<void> _replace(File temporary, String target) async {
+    await temporary.rename(target);
+  }
 
   static Future<Directory> _defaultDirectory() async {
     final Directory appDirectory = await getApplicationDocumentsDirectory();
@@ -496,6 +504,28 @@ class RecordingsRepository {
   }
 
   Future<void> _writeAll(List<Recording> recordings) async {
+    final File index = await _indexFile();
+    final int? previous = _knownCount;
+    if (previous != null &&
+        recordings.length < previous &&
+        await index.exists()) {
+      await _preserve(index, 'shrank');
+    }
+
+    final String payload = const JsonEncoder.withIndent(
+      '  ',
+    ).convert(recordings.map((Recording item) => item.toJson()).toList());
+
+    final File temporary = File('${index.path}.tmp');
+    // Distrust SQLite before publishing JSON. If the process dies between the
+    // two durable stores, the next load reads the new JSON rather than the old
+    // database. Failure to create this marker refuses the save: without it a
+    // crash could silently roll the library back on the next launch.
+    await _markDatabaseStale(true, required: true);
+    await temporary.writeAsString(payload, flush: true);
+    await _replaceIndex(temporary, index.path);
+    _knownCount = recordings.length;
+
     bool databaseWritten = false;
     try {
       final AppDatabase db = await AppDatabase.getInstance();
@@ -507,7 +537,6 @@ class RecordingsRepository {
           (id, file_path, duration_ms, type, status, category, title, summary, tags_json, created_at, is_processed_by_user, project_id, failure_reason, json_payload)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         ''');
-
         for (final Recording r in recordings) {
           stmt.execute(<Object?>[
             r.id,
@@ -529,34 +558,11 @@ class RecordingsRepository {
         stmt.close();
         db.rawDb.execute('COMMIT;');
         databaseWritten = true;
-      } catch (e) {
+      } catch (_) {
         db.rawDb.execute('ROLLBACK;');
       }
     } catch (_) {}
-
-    // The rollback above restores the *previous* contents of the table, and the
-    // JSON write below cannot be rolled back with it. Left unmarked, the next
-    // launch would read the stale table — which `loadAll` prefers — and undo
-    // whatever this save was recording. The marker is written before the JSON,
-    // never after, so a crash in between still leaves the table distrusted.
     await _markDatabaseStale(!databaseWritten);
-
-    final File index = await _indexFile();
-    final int? previous = _knownCount;
-    if (previous != null &&
-        recordings.length < previous &&
-        await index.exists()) {
-      await _preserve(index, 'shrank');
-    }
-
-    final String payload = const JsonEncoder.withIndent(
-      '  ',
-    ).convert(recordings.map((Recording item) => item.toJson()).toList());
-
-    final File temporary = File('${index.path}.tmp');
-    await temporary.writeAsString(payload, flush: true);
-    await temporary.rename(index.path);
-    _knownCount = recordings.length;
   }
 
   Future<List<Recording>> findOrphans(List<Recording> indexed) async {
@@ -639,7 +645,7 @@ class RecordingsRepository {
   /// Clearing it is the job of the next save that commits, which rewrites the
   /// whole table — so a database that recovers is trusted again without anyone
   /// having to intervene.
-  Future<void> _markDatabaseStale(bool stale) async {
+  Future<void> _markDatabaseStale(bool stale, {bool required = false}) async {
     try {
       final File marker = await _staleMarkerFile();
       if (stale) {
@@ -649,7 +655,9 @@ class RecordingsRepository {
       } else if (await marker.exists()) {
         await marker.delete();
       }
-    } catch (_) {}
+    } catch (_) {
+      if (required) rethrow;
+    }
   }
 
   Future<bool> _isDatabaseStale() async {

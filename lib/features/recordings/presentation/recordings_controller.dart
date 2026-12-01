@@ -3190,7 +3190,15 @@ class RecordingsController extends ChangeNotifier {
               mimeType: source.sourceMimeType,
               createdAt: source.createdAt,
             );
-            copied.add(_copiedSegment(imported.segments.single, source, index));
+            final CaptureSegment copy = imported.segments.single;
+            copied.add(
+              _copiedSegment(
+                copy,
+                source,
+                index,
+                await _contentHasher.hash(File(copy.filePath)),
+              ),
+            );
           } else {
             final CaptureSegment imported = await _importer.importSegment(
               parentId: id,
@@ -3200,7 +3208,14 @@ class RecordingsController extends ChangeNotifier {
               mimeType: source.sourceMimeType,
               createdAt: source.createdAt,
             );
-            copied.add(_copiedSegment(imported, source, index));
+            copied.add(
+              _copiedSegment(
+                imported,
+                source,
+                index,
+                await _contentHasher.hash(File(imported.filePath)),
+              ),
+            );
           }
         }
       }
@@ -3234,12 +3249,16 @@ class RecordingsController extends ChangeNotifier {
         isMerged: true,
         segments: copied,
       );
-      final List<Recording> before = _recordings;
-      _recordings = <Recording>[merged, ...before];
+      _recordings = <Recording>[merged, ..._recordings];
       try {
         await _persistAll();
       } catch (_) {
-        _recordings = before;
+        // Remove only this failed mutation. Another queue update may have
+        // landed while saveAll was awaiting IO, and restoring a whole stale
+        // snapshot here would erase it from memory before its own save runs.
+        _recordings = _recordings
+            .where((Recording item) => item.id != id)
+            .toList();
         rethrow;
       }
     } catch (exception) {
@@ -3277,6 +3296,7 @@ class RecordingsController extends ChangeNotifier {
     CaptureSegment imported,
     CaptureSegment source,
     int index,
+    String contentHash,
   ) {
     return CaptureSegment(
       index: index,
@@ -3286,7 +3306,7 @@ class RecordingsController extends ChangeNotifier {
       createdAt: source.createdAt,
       durationMs: source.durationMs,
       sizeBytes: imported.sizeBytes,
-      contentHash: source.contentHash,
+      contentHash: contentHash,
       text: source.text,
       error: source.error,
     );
@@ -3295,16 +3315,28 @@ class RecordingsController extends ChangeNotifier {
   static List<CaptureSegment> _segmentsForMerge(Recording item) {
     final List<CaptureSegment> segments = item.segments;
     final String aggregate = (item.transcript ?? '').trim();
-    final int anchor = segments.indexWhere(
-      (CaptureSegment segment) => !segment.isPending,
-    );
-    if (aggregate.isEmpty || anchor < 0) return segments;
+    final List<int> processed = <int>[
+      for (int index = 0; index < segments.length; index++)
+        if (!segments[index].isPending) index,
+    ];
+    if (aggregate.isEmpty || processed.isEmpty) return segments;
+    final List<String> parts = aggregate
+        .split(RegExp(r'\n\s*\n'))
+        .map((String part) => part.trim())
+        .where((String part) => part.isNotEmpty)
+        .toList();
+    final Map<int, String> textByIndex = parts.length == processed.length
+        ? <int, String>{
+            for (int part = 0; part < parts.length; part++)
+              processed[part]: parts[part],
+          }
+        : <int, String>{processed.first: aggregate};
     return <CaptureSegment>[
       for (int index = 0; index < segments.length; index++)
         if (segments[index].isPending)
           segments[index]
         else
-          segments[index].copyWith(text: index == anchor ? aggregate : ''),
+          segments[index].copyWith(text: textByIndex[index] ?? ''),
     ];
   }
 
@@ -6360,7 +6392,12 @@ class RecordingsController extends ChangeNotifier {
       return;
     }
     while (_saveInFlight != null) {
-      await _saveInFlight;
+      try {
+        await _saveInFlight;
+      } catch (_) {
+        // The owner of the failed mutation rolls back only its own change.
+        // A later writer must still get a turn to persist newer queue state.
+      }
     }
     if (expectShrink) _repository.expectRowCount(_recordings.length);
     final Future<void> mine = _repository.saveAll(_recordings);
