@@ -31,6 +31,7 @@ void main() {
   late Directory vault;
   late Directory fakeBin;
   late File stubLog;
+  late File stubEnv;
   late File mcpBin;
   late File opencodeOk;
   late File opencodeNoAgent;
@@ -48,6 +49,16 @@ void main() {
   void makeExecutable(File f) =>
       Process.runSync('chmod', <String>['+x', f.path]);
 
+  // Stand-in for what the capture server does in apply mode: the receipts
+  // path is read out of the server args the runner handed the CLI (the claude
+  // --mcp-config JSON, or the codex config.toml in CODEX_HOME) and filled with
+  // $STUB_RECEIPTS. The runner must read the file, not the model output.
+  const String writeReceipts = r'''
+all="$* $(cat "${CODEX_HOME:-/nonexistent}/config.toml" 2>/dev/null)"
+rp="$(printf '%s\n' "$all" | sed -n 's/.*--receipts"[, ]*"\([^"]*\)".*/\1/p' | head -1)"
+if [ -n "${STUB_RECEIPTS-}" ] && [ -n "$rp" ]; then printf '%s' "$STUB_RECEIPTS" > "$rp"; fi
+''';
+
   void stub(String name, {required String tail}) {
     final File f = File('${fakeBin.path}/$name')
       ..writeAsStringSync('''#!/usr/bin/env bash
@@ -61,6 +72,11 @@ void main() {
     prev="\$a"
   done
 } > "\$STUB_LOG"
+printf 'CODEX_HOME=%s\\n' "\${CODEX_HOME-UNSET}" > "\$STUB_LOG.env"
+if [ -n "\${CODEX_HOME-}" ]; then
+  cp "\$CODEX_HOME/config.toml" "\$STUB_LOG.codexcfg" 2>/dev/null
+  readlink "\$CODEX_HOME/auth.json" > "\$STUB_LOG.auth" 2>/dev/null
+fi
 $tail
 exit "\${STUB_EXIT:-0}"
 ''');
@@ -75,6 +91,7 @@ exit "\${STUB_EXIT:-0}"
     vault = Directory('${temp.path}/vault');
     fakeBin = Directory('${temp.path}/fakebin')..createSync();
     stubLog = File('${temp.path}/stub.log');
+    stubEnv = File('${temp.path}/stub.log.env');
 
     copyIfPresent('tool/marshal.sh', '${repo.path}/tool/marshal.sh');
     copyIfPresent(
@@ -95,11 +112,12 @@ exit "\${STUB_EXIT:-0}"
     opencodeNoAgent = File('${temp.path}/opencode-none.json')
       ..writeAsStringSync('{"agent": {}}');
 
-    stub('claude', tail: 'echo "$canned"');
+    stub('claude', tail: '$writeReceipts\necho "$canned"');
     stub('opencode', tail: 'echo "$canned"');
     stub(
       'codex',
       tail:
+          '$writeReceipts'
           r'''out=""; prev=""
 for a in "$@"; do [ "$prev" = -o ] && out="$a"; prev="$a"; done
 [ -n "$out" ] && echo "'''
@@ -115,13 +133,14 @@ for a in "$@"; do [ "$prev" = -o ] && out="$a"; prev="$a"; done
   });
 
   Future<ProcessResult> run({
+    List<String> args = const <String>[],
     String? cli,
     Map<String, String> env = const <String, String>{},
     bool withMcpBin = true,
   }) {
     return Process.run(
       'bash',
-      <String>['${repo.path}/tool/marshal.sh'],
+      <String>['${repo.path}/tool/marshal.sh', ...args],
       workingDirectory: repo.path,
       includeParentEnvironment: false,
       environment: <String, String>{
@@ -166,10 +185,21 @@ for a in "$@"; do [ "$prev" = -o ] && out="$a"; prev="$a"; done
 
   String afterPromptBlock() {
     final String doc = File('docs/agents/marshal.md').readAsStringSync();
-    return doc.substring(
-      doc.indexOf('<!-- marshal:prompt:end -->') +
-          '<!-- marshal:prompt:end -->'.length,
-    );
+    const String end = '<!-- marshal:apply:end -->';
+    final int e = doc.indexOf(end);
+    expect(e, isNot(-1), reason: 'apply end marker missing');
+    return doc.substring(e + end.length);
+  }
+
+  String applyBlock() {
+    final String doc = File('docs/agents/marshal.md').readAsStringSync();
+    const String start = '<!-- marshal:apply:start -->';
+    const String end = '<!-- marshal:apply:end -->';
+    final int s = doc.indexOf(start);
+    final int e = doc.indexOf(end);
+    expect(s, isNot(-1), reason: 'apply start marker missing');
+    expect(e, greaterThan(s), reason: 'apply end marker missing');
+    return doc.substring(s + start.length, e);
   }
 
   Future<String> today() async =>
@@ -556,8 +586,11 @@ for a in "$@"; do [ "$prev" = -o ] && out="$a"; prev="$a"; done
 
     expect(r.exitCode, 0, reason: output(r));
     final Object? cfg = jsonDecode(after(readLog().argv, '--mcp-config'));
+    // Default mode passes the complete (empty) arg list explicitly, so a user
+    // config that adds --allow-decisions cannot leak into a read-only run.
     expect(((cfg! as Map)['mcpServers'] as Map)['capture'], <String, Object?>{
       'command': odd.path,
+      'args': <Object?>[],
     });
   });
 
@@ -577,6 +610,401 @@ for a in "$@"; do [ "$prev" = -o ] && out="$a"; prev="$a"; done
 
     test('AC-5 read-only: no submit_decision inside the block', () {
       expect(promptBlock(), isNot(contains('submit_decision')));
+    });
+  });
+
+  // ---- #492 apply mode ----------------------------------------------------
+
+  const String u1 = '123e4567-e89b-42d3-a456-426614174000';
+  const String u2 = '223e4567-e89b-42d3-a456-426614174000';
+  const String modelUuid = '999e4567-e89b-42d3-a456-426614174999';
+  const String readAndSubmit =
+      'mcp__capture__next_open_captures,mcp__capture__get_capture,'
+      'mcp__capture__list_project_captures,mcp__capture__submit_decision';
+
+  List<String> serverArgs(List<String> argv) {
+    final Object? cfg = jsonDecode(after(argv, '--mcp-config'));
+    final Map<String, dynamic> capture =
+        ((cfg! as Map)['mcpServers'] as Map)['capture'] as Map<String, dynamic>;
+    return (capture['args'] as List<dynamic>).cast<String>();
+  }
+
+  /// The `[mcp_servers.capture]` array literal of a codex `args=` override.
+  List<String> tomlList(String raw) =>
+      (jsonDecode(raw.substring(raw.indexOf('=') + 1)) as List<dynamic>)
+          .cast<String>();
+
+  String? flagValue(List<String> args, String flag) {
+    final int i = args.indexOf(flag);
+    return i < 0 ? null : args[i + 1];
+  }
+
+  Future<String> digestText() async => File(
+    '${state.path}/capture-marshal/${await today()}.md',
+  ).readAsStringSync();
+
+  group('apply mode', () {
+    // AC-2
+    test('AC-2 claude --apply: capture-only server with decisions, cap and '
+        'receipts, plus submit_decision allowed', () async {
+      final ProcessResult r = await run(
+        cli: 'claude',
+        args: <String>['--apply'],
+      );
+
+      expect(r.exitCode, 0, reason: output(r));
+      final List<String> argv = readLog().argv;
+      final List<String> args = serverArgs(argv);
+      expect(args, contains('--allow-decisions'));
+      expect(flagValue(args, '--max-decisions'), '10');
+      final String? receipts = flagValue(args, '--receipts');
+      expect(receipts, isNotNull);
+      expect(receipts, startsWith(state.path));
+      expect(receipts, isNot(contains('/decisions/')));
+      expect(after(argv, '--tools'), '');
+      expect(argv, contains('--strict-mcp-config'));
+      expect(after(argv, '--permission-mode'), 'dontAsk');
+      expect(
+        after(argv, '--allowedTools').split(RegExp(r'[,\s]+')).toSet(),
+        readAndSubmit.split(',').toSet(),
+      );
+    });
+
+    // AC-3
+    test(
+      'AC-3 --max-decisions reaches the server; the flag beats the env',
+      () async {
+        ProcessResult r = await run(
+          cli: 'claude',
+          args: <String>['--apply', '--max-decisions', '3'],
+        );
+        expect(r.exitCode, 0, reason: output(r));
+        expect(flagValue(serverArgs(readLog().argv), '--max-decisions'), '3');
+
+        r = await run(
+          cli: 'claude',
+          args: <String>['--apply'],
+          env: <String, String>{'MARSHAL_MAX_DECISIONS': '4'},
+        );
+        expect(r.exitCode, 0, reason: output(r));
+        expect(flagValue(serverArgs(readLog().argv), '--max-decisions'), '4');
+
+        r = await run(
+          cli: 'claude',
+          args: <String>['--apply', '--max-decisions', '3'],
+          env: <String, String>{'MARSHAL_MAX_DECISIONS': '4'},
+        );
+        expect(r.exitCode, 0, reason: output(r));
+        expect(flagValue(serverArgs(readLog().argv), '--max-decisions'), '3');
+      },
+    );
+
+    // AC-1
+    test('AC-1 claude default: explicit empty args, no submit_decision '
+        'anywhere in argv', () async {
+      final ProcessResult r = await run(cli: 'claude');
+
+      expect(r.exitCode, 0, reason: output(r));
+      final List<String> argv = readLog().argv;
+      expect(serverArgs(argv), isEmpty);
+      expect(argv.join('\n'), isNot(contains('submit_decision')));
+      expect(argv.join('\n'), isNot(contains('--allow-decisions')));
+    });
+
+    // AC-1
+    test('AC-1 codex default: explicit empty args override, no isolated '
+        'CODEX_HOME', () async {
+      final ProcessResult r = await run(cli: 'codex');
+
+      expect(r.exitCode, 0, reason: output(r));
+      final List<String> argv = readLog().argv;
+      final List<String> overrides = <String>[
+        for (int i = 0; i < argv.length - 1; i++)
+          if (argv[i] == '-c') argv[i + 1],
+      ];
+      expect(
+        overrides.where(
+          (String o) => o.startsWith('mcp_servers.capture.args='),
+        ),
+        <String>['mcp_servers.capture.args=[]'],
+      );
+      expect(after(argv, '-s'), 'read-only');
+      expect(argv.last, '-');
+      expect(argv.join('\n'), isNot(contains('--allow-decisions')));
+      expect(stubEnv.readAsStringSync(), 'CODEX_HOME=UNSET\n');
+    });
+
+    // AC-2
+    test('AC-2 codex --apply: isolated CODEX_HOME in the state dir with only '
+        'the capture server and auth.json linked', () async {
+      final File auth = File('${home.path}/.codex/auth.json')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('{}');
+
+      final ProcessResult r = await run(
+        cli: 'codex',
+        args: <String>['--apply'],
+      );
+
+      expect(r.exitCode, 0, reason: output(r));
+      final List<String> argv = readLog().argv;
+      expect(after(argv, '-s'), 'read-only');
+      expect(argv.last, '-');
+      final String codexHome = stubEnv.readAsStringSync().trim().replaceFirst(
+        'CODEX_HOME=',
+        '',
+      );
+      expect(codexHome, startsWith('${state.path}/'));
+      expect(codexHome, isNot('${home.path}/.codex'));
+      final File cfg = File('${stubLog.path}.codexcfg');
+      expect(cfg.existsSync(), isTrue, reason: 'config.toml in CODEX_HOME');
+      final String toml = cfg.readAsStringSync();
+      expect(
+        RegExp(r'^\s*\[', multiLine: true)
+            .allMatches(toml)
+            .map(
+              (RegExpMatch m) =>
+                  toml.substring(m.start).split('\n').first.trim(),
+            )
+            .toList(),
+        <String>['[mcp_servers.capture]'],
+      );
+      expect(toml, contains(mcpBin.path));
+      final String argsLine = toml
+          .split('\n')
+          .firstWhere((String l) => l.trim().startsWith('args'));
+      final List<String> args = tomlList(argsLine);
+      expect(args, contains('--allow-decisions'));
+      expect(flagValue(args, '--max-decisions'), '10');
+      expect(flagValue(args, '--receipts'), startsWith(state.path));
+      expect(File('${stubLog.path}.auth').readAsStringSync().trim(), auth.path);
+    });
+
+    // AC-1
+    test(
+      'AC-1 opencode --apply exits 2 before any state and runs no CLI',
+      () async {
+        final ProcessResult r = await run(
+          cli: 'opencode',
+          args: <String>['--apply'],
+        );
+
+        expect(r.exitCode, 2, reason: output(r));
+        expect(r.stderr, contains('not supported for opencode'));
+        expect(stubLog.existsSync(), isFalse);
+        expect(state.existsSync(), isFalse);
+      },
+    );
+
+    // AC-3
+    group('AC-3 argument validation exits 2 and leaves no state dir', () {
+      final Map<String, (List<String>, Map<String, String>)> cases =
+          <String, (List<String>, Map<String, String>)>{
+            'missing value': (<String>['--apply', '--max-decisions'], {}),
+            'abc': (<String>['--apply', '--max-decisions', 'abc'], {}),
+            '0': (<String>['--apply', '--max-decisions', '0'], {}),
+            '101': (<String>['--apply', '--max-decisions', '101'], {}),
+            '1.5': (<String>['--apply', '--max-decisions', '1.5'], {}),
+            'unknown arg': (<String>['--appply'], {}),
+            'env abc': (<String>['--apply'], {'MARSHAL_MAX_DECISIONS': 'abc'}),
+            'env 0': (<String>['--apply'], {'MARSHAL_MAX_DECISIONS': '0'}),
+            'env 101': (<String>['--apply'], {'MARSHAL_MAX_DECISIONS': '101'}),
+          };
+      for (final MapEntry<String, (List<String>, Map<String, String>)> c
+          in cases.entries) {
+        test(c.key, () async {
+          final ProcessResult r = await run(
+            cli: 'claude',
+            args: c.value.$1,
+            env: c.value.$2,
+          );
+
+          expect(r.exitCode, 2, reason: output(r));
+          expect(stubLog.existsSync(), isFalse, reason: 'CLI must not run');
+          expect(state.existsSync(), isFalse, reason: 'no state dir');
+        });
+      }
+    });
+
+    // AC-3
+    test('AC-3 boundary caps 1 and 100 are accepted', () async {
+      for (final String n in <String>['1', '100']) {
+        final ProcessResult r = await run(
+          cli: 'claude',
+          args: <String>['--apply', '--max-decisions', n],
+        );
+        expect(r.exitCode, 0, reason: output(r));
+        expect(flagValue(serverArgs(readLog().argv), '--max-decisions'), n);
+      }
+    });
+  });
+
+  group('apply digest footer', () {
+    // AC-3
+    test(
+      'AC-3 footer comes from the receipts file, not the model output',
+      () async {
+        stub('claude', tail: '$writeReceipts\necho "$canned $modelUuid"');
+
+        final ProcessResult r = await run(
+          cli: 'claude',
+          args: <String>['--apply'],
+          env: <String, String>{
+            'STUB_RECEIPTS': '$u1 cap-a done\n$u2 cap-b skip\n',
+          },
+        );
+
+        expect(r.exitCode, 0, reason: output(r));
+        final String digest = await digestText();
+        expect(digest, contains(canned));
+        final int at = digest.indexOf('decisions submitted: 2 of cap 10');
+        expect(at, isNot(-1), reason: digest);
+        final String footer = digest.substring(at);
+        expect(footer, contains('$u1 cap-a done'));
+        expect(footer, contains('$u2 cap-b skip'));
+        expect(footer, isNot(contains(modelUuid)));
+      },
+    );
+
+    // AC-3
+    test('AC-3 zero receipts is a success and says 0 of cap N', () async {
+      final ProcessResult r = await run(
+        cli: 'claude',
+        args: <String>['--apply', '--max-decisions', '5'],
+      );
+
+      expect(r.exitCode, 0, reason: output(r));
+      expect(await digestText(), contains('decisions submitted: 0 of cap 5'));
+    });
+
+    // AC-3
+    test(
+      'AC-3 a receipts file left by an earlier run is not counted',
+      () async {
+        ProcessResult r = await run(
+          cli: 'claude',
+          args: <String>['--apply'],
+          env: <String, String>{'STUB_RECEIPTS': '$u1 cap-a done\n'},
+        );
+        expect(r.exitCode, 0, reason: output(r));
+        expect(
+          await digestText(),
+          contains('decisions submitted: 1 of cap 10'),
+        );
+
+        r = await run(cli: 'claude', args: <String>['--apply']);
+        expect(r.exitCode, 0, reason: output(r));
+        expect(
+          await digestText(),
+          contains('decisions submitted: 0 of cap 10'),
+        );
+      },
+    );
+
+    // AC-2
+    test(
+      'AC-2 a failing CLI still leaves the audit trail but exits non-zero',
+      () async {
+        final ProcessResult r = await run(
+          cli: 'claude',
+          args: <String>['--apply'],
+          env: <String, String>{
+            'STUB_EXIT': '1',
+            'STUB_RECEIPTS': '$u1 cap-a done\n',
+          },
+        );
+
+        expect(r.exitCode, isNot(anyOf(0, 127)), reason: output(r));
+        final String digest = await digestText();
+        expect(digest, contains('decisions submitted: 1 of cap 10'));
+        expect(digest, contains('$u1 cap-a done'));
+      },
+    );
+
+    // AC-1
+    test('AC-1 default run: digest is the CLI output, no footer', () async {
+      final ProcessResult r = await run(
+        cli: 'claude',
+        env: <String, String>{'STUB_RECEIPTS': '$u1 cap-a done\n'},
+      );
+
+      expect(r.exitCode, 0, reason: output(r));
+      expect(await digestText(), '$canned\n');
+    });
+  });
+
+  group('apply prompt block', () {
+    // AC-2
+    test(
+      'AC-2 the doc has a marshal:apply block with the decision contract',
+      () {
+        final String block = applyBlock();
+        expect(block, contains('submit_decision'));
+        expect(block, contains('decisionId'));
+        for (final String action in <String>[
+          'done',
+          'route_file',
+          'route_command',
+          'skip',
+        ]) {
+          expect(block, contains(action));
+        }
+        expect(block, contains('unless the rule table says otherwise'));
+        expect(block, contains(ruleData));
+      },
+    );
+
+    for (final String cli in <String>['claude', 'codex']) {
+      // AC-2
+      test('AC-2 $cli --apply: stdin carries the read-only prompt, then the '
+          'apply block with the CLI name as agent', () async {
+        final ProcessResult r = await run(cli: cli, args: <String>['--apply']);
+
+        expect(r.exitCode, 0, reason: output(r));
+        final String stdin = readLog().stdin;
+        expect(stdin, contains(ruleData));
+        expect(stdin, contains(ruleOutbound));
+        expect(stdin, contains('submit_decision'));
+        expect(stdin, contains('decisionId'));
+        expect(stdin, contains(RegExp('supersede', caseSensitive: false)));
+        expect(stdin, contains(RegExp('agent[^\n]*\\b$cli\\b')));
+        expect(stdin, isNot(contains('<!-- marshal:')));
+        expect(stdin, isNot(contains('{{')));
+      });
+    }
+
+    // AC-2
+    test(
+      'AC-2 apply stdin maps suggestedRoute.kind and honours auto:false',
+      () async {
+        final ProcessResult r = await run(
+          cli: 'claude',
+          args: <String>['--apply'],
+        );
+
+        expect(r.exitCode, 0, reason: output(r));
+        final String stdin = readLog().stdin;
+        expect(stdin, contains('suggestedRoute.kind'));
+        expect(stdin, contains('route_file'));
+        expect(stdin, contains('route_command'));
+        expect(stdin, contains(RegExp(r'auto\W{0,4}false')));
+      },
+    );
+
+    // AC-1
+    test('AC-1 default stdin has no apply block and never names '
+        'submit_decision', () async {
+      final ProcessResult r = await run(cli: 'claude');
+
+      expect(r.exitCode, 0, reason: output(r));
+      final String stdin = readLog().stdin;
+      expect(stdin, isNot(contains('submit_decision')));
+      expect(stdin, isNot(contains('decisionId')));
+      for (final String line in applyBlock().split('\n')) {
+        final String t = line.trim();
+        if (t.length < 15) continue;
+        expect(stdin, isNot(contains(t)), reason: 'apply text leaked: $t');
+      }
     });
   });
 }
