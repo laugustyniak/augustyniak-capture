@@ -28,17 +28,18 @@ void main() {
         tags: <String>['Backend'],
         projectId: 'p-1',
         routes: <RouteRecord>[
-          RouteRecord(
-            at: DateTime.utc(2026, 3, 2),
-            kind: RouteKind.agent,
-            target: 'codex',
-            outcome: RouteOutcome(
+          RouteRecord.fromJson(<String, dynamic>{
+            'at': DateTime.utc(2026, 3, 2).toIso8601String(),
+            'kind': 'agent',
+            'target': 'codex',
+            'outcome': RouteOutcome(
               briefId: 'b',
               state: CommandState.done,
               checkedAt: DateTime.utc(2026, 3, 3),
               prUrl: 'https://github.com/x/y/pull/1',
-            ),
-          ),
+            ).toJson(),
+            'decision': <String, dynamic>{'ruleId': 'R20', 'reason': 'agent'},
+          })!,
         ],
       ),
     );
@@ -124,7 +125,7 @@ void main() {
     expect(out.single['id'], 2);
   });
 
-  test('tools/list lists the three tools with input schemas', () async {
+  test('tools/list lists the four tools with input schemas', () async {
     final Map<String, dynamic> r = (await run(<String>[
       req(1, 'tools/list'),
     ])).single;
@@ -133,6 +134,7 @@ void main() {
       'search_captures',
       'get_capture',
       'list_project_captures',
+      'next_open_captures', // AC-7
     ]);
     for (final dynamic t in tools) {
       expect((t as Map)['inputSchema'], isA<Map>());
@@ -165,6 +167,22 @@ void main() {
       );
     },
   );
+
+  test('a route exposes its decision and still no file path', () async {
+    final Map<String, dynamic> p = payload(
+      (await run(<String>[
+        call(1, 'search_captures', <String, dynamic>{'query': 'EXPONENTIAL'}),
+      ])).single,
+    );
+    final Map<String, dynamic> route =
+        ((p['data'] as List).single['routes'] as List).single
+            as Map<String, dynamic>;
+    expect(route['decision'], <String, dynamic>{
+      'ruleId': 'R20',
+      'reason': 'agent',
+    });
+    expect(jsonEncode(p), isNot(contains('/secret/path')));
+  });
 
   test(
     'search matches title, tags; filters by project name and since',
@@ -448,6 +466,34 @@ void main() {
     expect(await since('2026-03-01'), hasLength(1));
     expect(await since('2026-03-02'), isEmpty);
   });
+
+  test('the read tools are the only ones listed by default', () async {
+    // AC-2 (#474)
+    final Map<String, dynamic> r = (await run(<String>[
+      req(1, 'tools/list'),
+    ])).single;
+    final List<dynamic> tools = (r['result'] as Map)['tools'] as List<dynamic>;
+    expect(tools.map((dynamic t) => (t as Map)['name']), <String>[
+      'search_captures',
+      'get_capture',
+      'list_project_captures',
+      'next_open_captures',
+    ]);
+  });
+
+  test('the version is described as canonical, not the stored payload', () async {
+    // AC-4 (#474): the token is sha256 of the app's own re-encoding.
+    final Map<String, dynamic> r = (await run(<String>[
+      req(1, 'tools/list'),
+    ])).single;
+    final Map<String, dynamic> next =
+        ((r['result'] as Map)['tools'] as List<dynamic>)
+            .cast<Map<String, dynamic>>()
+            .singleWhere(
+              (Map<String, dynamic> t) => t['name'] == 'next_open_captures',
+            );
+    expect(next['description'], isNot(contains('stored payload')));
+  });
 }
 
 class _Throwing extends CaptureTools {
@@ -462,6 +508,12 @@ class _Exploding implements CaptureSource {
   @override
   Future<List<Recording>> recordings() async =>
       throw StateError('boom at /secret/place');
+
+  // Does not exist on CaptureSource yet (#462): the compile error on this
+  // override is the expected RED reason for this file.
+  @override
+  Future<List<({Recording recording, String payload})>>
+  recordingsWithPayload() async => throw StateError('boom at /secret/place');
 
   @override
   Future<List<Project>> projects() async => <Project>[];
