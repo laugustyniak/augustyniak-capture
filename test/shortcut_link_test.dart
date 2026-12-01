@@ -249,5 +249,17 @@ void main() {
       expect(runner, contains('GDK_IS_WAYLAND_DISPLAY'));
       expect(deploy, contains('StartupNotify=true'));
     });
+
+    test('portal migration is restored synchronously on normal shutdown', () {
+      expect(runner, contains('setLegacyRecordingShortcutEnabled'));
+      expect(runner, contains('legacy_recording_shortcut_disabled'));
+      expect(
+        RegExp(
+          r'my_application_shutdown[\s\S]*?'
+          r'set_legacy_recording_shortcut_enabled\(self, TRUE\)',
+        ).hasMatch(runner),
+        isTrue,
+      );
+    });
   });
 }

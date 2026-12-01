@@ -793,7 +793,7 @@ class _RecordingsPageState extends State<RecordingsPage>
   /// which resolves some keys to the wrong physical key on the way to GTK — see
   /// [LinuxHotkeyRegistrar].
   static HotkeyRegistrar _buildHotkeyRegistrar() {
-    if (Platform.isLinux) return LinuxHotkeyRegistrar();
+    if (Platform.isLinux) return buildLinuxHotkeyRegistrar();
     return _isDesktop
         ? const SystemHotkeyRegistrar()
         : const NoopHotkeyRegistrar();
@@ -962,9 +962,10 @@ class _RecordingsPageState extends State<RecordingsPage>
     // Not awaited: a model call must never hold up start-up. Loads the log
     // first, so the launch run sees yesterday's rejections.
     unawaited(_startTriage());
-    // Explicit rather than relying on the notification `initialize` emits, so
-    // the hotkeys are guaranteed live once bootstrap returns.
-    await _applyShortcuts();
+    // Explicit rather than relying on the notification `initialize` emits.
+    // The Wayland portal may wait for a compositor permission dialog. A cold
+    // shortcut URL must still start recording as soon as the queue is loaded.
+    unawaited(_applyShortcuts());
     // Last of the loading steps the shortcut actions depend on: a shortcut URL
     // from a cold start, or one sent while this ran, acts on a loaded queue.
     // Not awaited: a held note action resolves only when its sheet closes.

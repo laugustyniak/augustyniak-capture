@@ -31,6 +31,7 @@ class SystemWindowPresenter implements WindowPresenter {
       try {
         final String? backend = await _nativeChannel.invokeMethod<String>(
           'presentWithActivation',
+          WindowActivation.token,
         );
         // GTK consumes the compositor-issued activation token on native
         // Wayland. X11 still needs the pager-source `_NET_ACTIVE_WINDOW`

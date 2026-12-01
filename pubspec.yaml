@@ -22,6 +22,8 @@ dependencies:
   # Desktop-only global shortcuts. Both degrade to no-ops on mobile because the
   # shell never builds their implementations there.
   hotkey_manager: ^0.2.3
+  # Native Wayland global shortcuts and compositor activation tokens.
+  dbus: ^0.7.14
   window_manager: ^0.5.2
   # Token encryption at rest: master key in the OS keyring, AES-GCM in Dart.
   # flutter_secure_storage needs libsecret-1-dev at build time on Linux.

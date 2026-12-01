@@ -120,4 +120,28 @@ esac
     );
     expect(RegExp('ai-augustyniak-capture-').allMatches(list()), hasLength(4));
   });
+
+  test('does not overwrite an existing Capture binding', () async {
+    final String path =
+        '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/'
+        'ai-augustyniak-capture-toggleRecording/';
+    keyFile(listKey, 'custom-keybindings').writeAsStringSync("['$path']\n");
+    final String schema = '$listKey.custom-keybinding:$path';
+    keyFile(schema, 'name').writeAsStringSync('My recording key\n');
+    keyFile(schema, 'command').writeAsStringSync(
+      'xdg-open ai.augustyniak.capture://shortcut/toggleRecording\n',
+    );
+    keyFile(schema, 'binding').writeAsStringSync('<Control><Alt>F9\n');
+
+    expect((await run()).exitCode, 0);
+
+    expect(
+      keyFile(schema, 'name').readAsStringSync().trim(),
+      'My recording key',
+    );
+    expect(
+      keyFile(schema, 'binding').readAsStringSync().trim(),
+      '<Control><Alt>F9',
+    );
+  });
 }

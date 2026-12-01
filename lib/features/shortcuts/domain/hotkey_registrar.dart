@@ -1,7 +1,9 @@
+import 'dart:async';
+
 import 'hotkey_binding.dart';
 import 'shortcut_action.dart';
 
-typedef ShortcutTrigger = void Function(ShortcutAction action);
+typedef ShortcutTrigger = FutureOr<void> Function(ShortcutAction action);
 
 /// Swappable seam over the OS-level hotkey table, mirroring `OcrService` and
 /// `VideoAudioExtractor`: the desktop implementation talks to the platform, the

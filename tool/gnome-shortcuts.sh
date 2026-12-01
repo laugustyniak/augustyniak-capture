@@ -12,9 +12,9 @@
 # with, when it is not running). The combinations are `ShortcutDefaults` —
 # Ctrl+Alt+A/R/N/V — and `test/gnome_shortcuts_test.dart` fails if they drift.
 #
-# Idempotent: each action owns one fixed dconf path, so a second run rewrites
-# the same four entries rather than adding four more. Every other custom
-# keybinding in the list is left exactly where it was.
+# Idempotent: each action owns one fixed dconf path. A second run keeps the
+# existing entry, including a user-customised accelerator, name or command,
+# and every other custom keybinding in the list stays exactly where it was.
 #
 # The application identifier is read from `linux/CMakeLists.txt`, never
 # restated here — `test/rebrand_test.dart` holds this script to that rule.
@@ -65,13 +65,16 @@ for entry in "${bindings[@]}"; do
   for known in ${paths[@]+"${paths[@]}"}; do
     [ "$known" = "$path" ] && found=1
   done
-  [ "$found" = 1 ] || paths+=("$path")
-
-  relocatable="$schema.custom-keybinding:$path"
-  gsettings set "$relocatable" name "$application_id $action"
-  gsettings set "$relocatable" command "xdg-open $application_id://shortcut/$action"
-  gsettings set "$relocatable" binding "<Control><Alt>$key"
-  echo "gnome-shortcuts: Ctrl+Alt+$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]') -> $action"
+  if [ "$found" = 0 ]; then
+    paths+=("$path")
+    relocatable="$schema.custom-keybinding:$path"
+    gsettings set "$relocatable" name "$application_id $action"
+    gsettings set "$relocatable" command "xdg-open $application_id://shortcut/$action"
+    gsettings set "$relocatable" binding "<Control><Alt>$key"
+    echo "gnome-shortcuts: Ctrl+Alt+$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]') -> $action"
+  else
+    echo "gnome-shortcuts: keeping existing $action binding"
+  fi
 done
 
 list="["
