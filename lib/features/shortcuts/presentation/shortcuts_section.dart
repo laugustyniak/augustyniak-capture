@@ -168,8 +168,9 @@ class _ShortcutRow extends StatelessWidget {
               if (systemManaged) ...<Widget>[
                 const SizedBox(height: 3),
                 Text(
-                  'GNOME manages the live recording key on Wayland. The '
-                  'cold-start key remains in GNOME Settings.',
+                  'The desktop portal manages the live recording key on '
+                  'Wayland. A separately installed desktop shortcut may '
+                  'handle cold start.',
                   style: TextStyle(color: Console.mutedSoft, fontSize: 9.5),
                 ),
               ],
@@ -179,7 +180,7 @@ class _ShortcutRow extends StatelessWidget {
         _BindingChip(
           binding: current,
           isRejected: isRejected,
-          label: systemManaged ? 'GNOME managed' : null,
+          label: systemManaged ? 'system managed' : null,
         ),
         IconButton(
           onPressed: onCapture,

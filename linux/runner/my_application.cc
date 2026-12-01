@@ -43,6 +43,19 @@ static GSettings* settings_for(const gchar* schema_id, const gchar* path) {
 }
 
 static gchar* legacy_recording_shortcut_trigger() {
+  g_autoptr(GSettings) media_keys = settings_for(kMediaKeysSchema, nullptr);
+  if (media_keys == nullptr) return nullptr;
+  g_auto(GStrv) paths =
+      g_settings_get_strv(media_keys, "custom-keybindings");
+  gboolean active = FALSE;
+  for (gchar** path = paths; path != nullptr && *path != nullptr; ++path) {
+    if (g_strcmp0(*path, kLegacyRecordingShortcutPath) == 0) {
+      active = TRUE;
+      break;
+    }
+  }
+  if (!active) return nullptr;
+
   g_autoptr(GSettings) shortcut =
       settings_for(kCustomKeybindingSchema, kLegacyRecordingShortcutPath);
   if (shortcut == nullptr) return nullptr;
@@ -200,12 +213,19 @@ static void ensure_window_on_connected_monitor(GtkWindow* window) {
   GdkDisplay* display = gdk_window_get_display(gdk_window);
   GdkRectangle frame;
   gdk_window_get_frame_extents(gdk_window, &frame);
+  const int frame_center_x = frame.x + frame.width / 2;
+  const int frame_center_y = frame.y + frame.height / 2;
   const int monitor_count = gdk_display_get_n_monitors(display);
   for (int index = 0; index < monitor_count; ++index) {
     GdkRectangle monitor_bounds;
     gdk_monitor_get_geometry(gdk_display_get_monitor(display, index),
                              &monitor_bounds);
-    if (gdk_rectangle_intersect(&frame, &monitor_bounds, nullptr)) return;
+    if (frame_center_x >= monitor_bounds.x &&
+        frame_center_x < monitor_bounds.x + monitor_bounds.width &&
+        frame_center_y >= monitor_bounds.y &&
+        frame_center_y < monitor_bounds.y + monitor_bounds.height) {
+      return;
+    }
   }
 
   GdkMonitor* monitor = gdk_display_get_primary_monitor(display);
