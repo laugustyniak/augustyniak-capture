@@ -3,8 +3,12 @@ import 'dart:io';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sqlite3/sqlite3.dart';
+import 'package:augustyniak_capture/core/database/app_database.dart';
 import 'package:augustyniak_capture/features/enrichment/domain/enrichment_context.dart';
 import 'package:augustyniak_capture/features/enrichment/domain/instruction_writer.dart';
+import 'package:augustyniak_capture/features/recordings/data/recordings_repository.dart';
+import 'package:augustyniak_capture/features/recordings/data/source_content_hasher.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_segment.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_type.dart';
 import 'package:augustyniak_capture/features/recordings/domain/recording.dart';
@@ -75,6 +79,25 @@ Future<void> _settleUntil(bool Function() condition) async {
 
 String _hash(String character) => List<String>.filled(64, character).join();
 
+class _SequencedRepository extends FakeRecordingsRepository {
+  _SequencedRepository(super.directory, {required super.seed});
+
+  final Completer<void> firstStarted = Completer<void>();
+  final Completer<void> releaseFirst = Completer<void>();
+  int writes = 0;
+
+  @override
+  Future<void> saveAll(List<Recording> recordings) async {
+    writes++;
+    if (writes == 1) {
+      firstStarted.complete();
+      await releaseFirst.future;
+      throw const FileSystemException('first save failed');
+    }
+    saved = List<Recording>.from(recordings);
+  }
+}
+
 void main() {
   late Directory appDir;
 
@@ -98,6 +121,7 @@ void main() {
         createdAt: DateTime.utc(2026, 1, 1),
         durationMs: 1000,
         sizeBytes: 1,
+        contentHash: _hash('a'),
         status: RecordingStatus.completed,
         transcript: 'Corrected first note.',
         segments: <CaptureSegment>[
@@ -108,6 +132,7 @@ void main() {
             createdAt: DateTime.utc(2026, 1, 1),
             durationMs: 1000,
             sizeBytes: 1,
+            contentHash: _hash('a'),
             text: 'First raw.',
           ),
           CaptureSegment(
@@ -117,6 +142,7 @@ void main() {
             createdAt: DateTime.utc(2026, 1, 1, 0, 1),
             durationMs: 2000,
             sizeBytes: 1,
+            contentHash: _hash('b'),
             text: 'Second raw.',
           ),
         ],
@@ -128,6 +154,7 @@ void main() {
         durationMs: 3000,
         sizeBytes: 1,
         status: RecordingStatus.completed,
+        contentHash: _hash('c'),
         transcript: 'Second note.',
       );
       final FakeRecordingsRepository repository = FakeRecordingsRepository(
@@ -171,6 +198,14 @@ void main() {
               File(segment.filePath).readAsBytesSync().single,
         ),
         <int>[1, 2, 3],
+      );
+      expect(
+        merged.segments.map((CaptureSegment segment) => segment.contentHash),
+        <String>[
+          await const SourceContentHasher().hash(older0),
+          await const SourceContentHasher().hash(older1),
+          await const SourceContentHasher().hash(newer),
+        ],
       );
       expect(
         controller.recordings.map((Recording item) => item.id),
@@ -272,6 +307,128 @@ void main() {
   });
 
   test(
+    'JSON publish failure leaves SQLite and source files on old row set',
+    () async {
+      AppDatabase.resetForTesting();
+      final Database database = sqlite3.openInMemory();
+      await AppDatabase.getInstance(overrideDb: database);
+      addTearDown(() {
+        AppDatabase.resetForTesting();
+      database.close();
+      });
+      final File first = File('${appDir.path}/first.m4a')
+        ..writeAsBytesSync(<int>[1]);
+      final File second = File('${appDir.path}/second.m4a')
+        ..writeAsBytesSync(<int>[2]);
+      final SourceContentHasher hasher = const SourceContentHasher();
+      final List<Recording> seed = <Recording>[
+        makeRecording(
+          id: 'a',
+          filePath: first.path,
+          transcript: 'A',
+        ).copyWith(contentHash: await hasher.hash(first)),
+        makeRecording(
+          id: 'b',
+          filePath: second.path,
+          transcript: 'B',
+        ).copyWith(contentHash: await hasher.hash(second)),
+      ];
+      final RecordingsRepository good = RecordingsRepository(
+        directoryProvider: () async => appDir,
+      );
+      await good.saveAll(seed);
+      final RecordingsRepository failing = RecordingsRepository(
+        directoryProvider: () async => appDir,
+        replaceIndex: (File temporary, String target) async {
+          throw const FileSystemException('rename refused');
+        },
+      );
+      final RecordingsController controller = RecordingsController(
+        repository: failing,
+        transcriptionService: const DisabledTranscriptionService(),
+        recorder: FakeRecorder(),
+        player: FakePlayer(),
+      );
+      addTearDown(controller.dispose);
+      await controller.initialize();
+
+      expect(await controller.mergeRecordings(<String>{'a', 'b'}), isNull);
+
+      final List<String> databaseIds = database
+          .select('SELECT id FROM recordings ORDER BY id')
+          .map((Row row) => row['id'] as String)
+          .toList();
+      expect(databaseIds, <String>['a', 'b']);
+      expect(
+        appDir
+            .listSync()
+            .whereType<File>()
+            .where((File file) => file.path.endsWith('.m4a'))
+            .map((File file) => file.path)
+            .toSet(),
+        <String>{first.path, second.path},
+      );
+    },
+  );
+
+  test('failed merge save preserves a concurrent queue update', () async {
+    final File first = File('${appDir.path}/first.m4a')
+      ..writeAsBytesSync(<int>[1]);
+    final File second = File('${appDir.path}/second.m4a')
+      ..writeAsBytesSync(<int>[2]);
+    final _SequencedRepository repository = _SequencedRepository(
+      appDir,
+      seed: <Recording>[
+        makeRecording(
+          id: 'a',
+          filePath: first.path,
+          transcript: 'A',
+        ).copyWith(contentHash: _hash('a')),
+        makeRecording(
+          id: 'b',
+          filePath: second.path,
+          transcript: 'B',
+        ).copyWith(contentHash: _hash('b')),
+      ],
+    );
+    final RecordingsController controller = RecordingsController(
+      repository: repository,
+      transcriptionService: const DisabledTranscriptionService(),
+      recorder: FakeRecorder(),
+      player: FakePlayer(),
+    );
+    addTearDown(controller.dispose);
+    await controller.initialize();
+
+    final Future<String?> merge = controller.mergeRecordings(<String>{
+      'a',
+      'b',
+    });
+    await repository.firstStarted.future;
+    final Future<void> concurrent = controller.applySyncedRecordings(
+      <Recording>[
+        makeRecording(id: 'synced', transcript: 'Arrived while saving.'),
+      ],
+    );
+    repository.releaseFirst.complete();
+
+    expect(await merge, isNull);
+    await concurrent;
+    expect(
+      controller.recordings.map((Recording item) => item.id),
+      containsAll(<String>['a', 'b', 'synced']),
+    );
+    expect(
+      repository.saved.map((Recording item) => item.id),
+      containsAll(<String>['a', 'b', 'synced']),
+    );
+    expect(
+      controller.recordings.any((Recording item) => item.isMerged),
+      isFalse,
+    );
+  });
+
+  test(
     'offline merge persists audio then retry orders text and rewrites',
     () async {
       final File pending = File('${appDir.path}/pending.m4a')
@@ -352,6 +509,89 @@ void main() {
       expect(merged.instruction?.text, 'Combined instruction');
     },
   );
+
+  test('retry inserts a missing middle segment between edited text', () async {
+    final File firstFile = File('${appDir.path}/a-0.m4a')
+      ..writeAsBytesSync(<int>[1]);
+    final File middleFile = File('${appDir.path}/a-1.m4a')
+      ..writeAsBytesSync(<int>[2]);
+    final File thirdFile = File('${appDir.path}/a-2.m4a')
+      ..writeAsBytesSync(<int>[3]);
+    final File otherFile = File('${appDir.path}/b.m4a')
+      ..writeAsBytesSync(<int>[4]);
+    final Recording partial = Recording(
+      id: 'a',
+      filePath: firstFile.path,
+      createdAt: DateTime.utc(2026, 1, 1),
+      durationMs: 1000,
+      sizeBytes: 1,
+      status: RecordingStatus.failed,
+      transcript: 'Edited first.\n\nEdited third.',
+      segments: <CaptureSegment>[
+        CaptureSegment(
+          index: 0,
+          filePath: firstFile.path,
+          type: CaptureType.audioRecording,
+          createdAt: DateTime.utc(2026, 1, 1),
+          durationMs: 1000,
+          sizeBytes: 1,
+          text: 'Raw first.',
+        ),
+        CaptureSegment(
+          index: 1,
+          filePath: middleFile.path,
+          type: CaptureType.audioRecording,
+          createdAt: DateTime.utc(2026, 1, 1, 0, 1),
+          durationMs: 1000,
+          sizeBytes: 1,
+          error: 'offline',
+        ),
+        CaptureSegment(
+          index: 2,
+          filePath: thirdFile.path,
+          type: CaptureType.audioRecording,
+          createdAt: DateTime.utc(2026, 1, 1, 0, 2),
+          durationMs: 1000,
+          sizeBytes: 1,
+          text: 'Raw third.',
+        ),
+      ],
+    );
+    final Recording other = Recording(
+      id: 'b',
+      filePath: otherFile.path,
+      createdAt: DateTime.utc(2026, 1, 2),
+      durationMs: 1000,
+      sizeBytes: 1,
+      status: RecordingStatus.completed,
+      transcript: 'Other note.',
+    );
+    final RecordingsController controller = RecordingsController(
+      repository: FakeRecordingsRepository(
+        appDir,
+        seed: <Recording>[other, partial],
+      ),
+      transcriptionService: const _Transcription('Recovered middle.'),
+      recorder: FakeRecorder(),
+      player: FakePlayer(),
+    )..autoInstruction = false;
+    addTearDown(controller.dispose);
+    await controller.initialize();
+
+    final String mergedId = (await controller.mergeRecordings(<String>{
+      'a',
+      'b',
+    }))!;
+    await controller.waitForProcessing();
+
+    final Recording merged = controller.recordings.firstWhere(
+      (Recording item) => item.id == mergedId,
+    );
+    expect(
+      merged.transcript,
+      'Edited first.\n\nRecovered middle.\n\nEdited third.\n\nOther note.',
+    );
+  });
 
   test('merged note with text first still plays its later audio', () async {
     final File textFile = File('${appDir.path}/note.txt')
