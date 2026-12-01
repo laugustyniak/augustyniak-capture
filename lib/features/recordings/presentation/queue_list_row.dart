@@ -34,6 +34,9 @@ class QueueListRow extends StatelessWidget {
     this.onToggleDone,
     this.isMarkingDone = false,
     this.agentJobs,
+    this.mergeSelected = false,
+    this.onToggleMergeSelection,
+    this.mergeSelectionEnabled = true,
   });
 
   final Recording recording;
@@ -57,6 +60,12 @@ class QueueListRow extends StatelessWidget {
 
   /// Null hides the AGENT pill.
   final NativeAgentJobs? agentJobs;
+
+  /// Selects this capture for a non-destructive merge. Null keeps the row
+  /// usable in hosts that do not offer multi-selection.
+  final bool mergeSelected;
+  final ValueChanged<bool>? onToggleMergeSelection;
+  final bool mergeSelectionEnabled;
 
   /// Rendered instead of the summary while the model reads the capture, so a
   /// row that is about to change says so instead of showing a stale line.
@@ -103,6 +112,22 @@ class QueueListRow extends StatelessWidget {
           ),
           child: Row(
             children: <Widget>[
+              if (onToggleMergeSelection != null) ...<Widget>[
+                Semantics(
+                  container: true,
+                  label: 'Select ${displayNameFor(recording)} to merge',
+                  checked: mergeSelected,
+                  excludeSemantics: true,
+                  child: Checkbox(
+                    value: mergeSelected,
+                    onChanged: mergeSelectionEnabled
+                        ? (bool? value) =>
+                            onToggleMergeSelection!(value ?? false)
+                        : null,
+                  ),
+                ),
+                SizedBox(width: narrow ? 2 : 6),
+              ],
               Expanded(
                 // The row's own semantics cover its content only, so the
                 // check beside it stays a separate control for a screen

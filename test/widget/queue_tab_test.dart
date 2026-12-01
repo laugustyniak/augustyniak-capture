@@ -221,6 +221,112 @@ void main() {
     expect(find.text('0 captures'), findsOneWidget);
   });
 
+  testWidgets('capture rows select notes and merge two once', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final RecordingsController controller = await buildRecordingsController(
+      appDir,
+      seed: <Recording>[
+        makeRecording(id: 'first', title: 'First note', transcript: 'one'),
+        makeRecording(id: 'second', title: 'Second note', transcript: 'two'),
+      ],
+    );
+    final Completer<String?> mergeResult = Completer<String?>();
+    List<String>? mergedIds;
+    bool failMerge = false;
+    await tester.pumpWidget(
+      hostTab(
+        () => QueueTab(
+          controller: controller,
+          mergeRecordings: (Iterable<String> ids) {
+            mergedIds = ids.toList();
+            if (failMerge) return Future<String?>.value();
+            return mergeResult.future;
+          },
+        ),
+        listenable: controller,
+      ),
+    );
+    await tester.pump();
+
+    expect(find.bySemanticsLabel('Select First note to merge'), findsOneWidget);
+    expect(find.bySemanticsLabel('Select Second note to merge'), findsOneWidget);
+    expect(find.text('MERGE 2'), findsNothing);
+
+    await tester.tap(find.bySemanticsLabel('Select First note to merge'));
+    await tester.pump();
+    expect(find.text('1 selected'), findsOneWidget);
+    expect(find.text('MERGE 1'), findsOneWidget);
+    expect(
+      tester.widget<TextButton>(find.widgetWithText(TextButton, 'MERGE 1'))
+          .onPressed,
+      isNull,
+    );
+
+    await tester.tap(find.bySemanticsLabel('Select Second note to merge'));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(TextButton, 'MERGE 2'));
+    await tester.pump();
+
+    expect(mergedIds, <String>['first', 'second']);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(
+      tester.widget<TextButton>(find.widgetWithText(TextButton, 'MERGING'))
+          .onPressed,
+      isNull,
+    );
+
+    mergeResult.complete('first');
+    await tester.pump();
+    expect(find.textContaining('selected'), findsNothing);
+    expect(find.textContaining('MERGE'), findsNothing);
+
+    failMerge = true;
+    await tester.tap(find.bySemanticsLabel('Select First note to merge'));
+    await tester.tap(find.bySemanticsLabel('Select Second note to merge'));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(TextButton, 'MERGE 2'));
+    await tester.pump();
+
+    expect(find.text('2 selected'), findsNothing);
+    expect(
+      find.text('The selected captures could not be merged.'),
+      findsOneWidget,
+    );
+    expect(find.widgetWithText(TextButton, 'MERGE 2'), findsOneWidget);
+  });
+
+  testWidgets('merge checkboxes stay visible in every queue layout', (
+    WidgetTester tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final RecordingsController controller = await buildRecordingsController(
+      appDir,
+      seed: <Recording>[
+        makeRecording(id: 'note', title: 'Visible note', transcript: 'text'),
+      ],
+    );
+
+    for (final double width in <double>[400, 800, 1400]) {
+      tester.view.physicalSize = Size(width, 900);
+      await pumpQueue(tester, controller);
+      expect(
+        find.byType(Checkbox),
+        findsWidgets,
+        reason: 'missing checkbox widget at width $width',
+      );
+      expect(
+        find.bySemanticsLabel('Select Visible note to merge'),
+        findsOneWidget,
+        reason: 'missing merge selection at width $width',
+      );
+    }
+  });
+
   testWidgets('sync status shows skipped stages when cloud is not configured', (
     WidgetTester tester,
   ) async {

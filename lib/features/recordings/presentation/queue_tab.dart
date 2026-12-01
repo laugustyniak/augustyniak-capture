@@ -25,6 +25,7 @@ import '../../sync/presentation/e2ee_passphrase_dialog.dart';
 import '../domain/agent_artifact.dart';
 import '../domain/capture_category.dart';
 import '../domain/capture_priority.dart';
+import '../domain/capture_segment.dart';
 import '../data/plugin_commitment_exporter.dart';
 import '../domain/capture_type.dart';
 import '../domain/commitment.dart';
@@ -106,6 +107,7 @@ class QueueTab extends StatefulWidget {
     this.detailMetaWidth = AppSettings.defaultDetailMetaWidth,
     this.onDetailMetaWidthChanged,
     this.pageMaxWidth = AppSettings.defaultPageMaxWidth,
+    this.mergeRecordings,
   });
 
   /// Whether cloud sync seals rows and files before they leave. Null where
@@ -145,6 +147,10 @@ class QueueTab extends StatefulWidget {
   final ValueChanged<QueueDensity>? onDensityChanged;
 
   final RecordingsController controller;
+
+  /// Override for hosts that own the merge transaction. The app delegates to
+  /// [RecordingsController.mergeRecordings].
+  final Future<String?> Function(Iterable<String> ids)? mergeRecordings;
   final DailyConnectionsService? dailyConnectionsService;
 
   /// Hands one commitment to the user's calendar. The plugin-backed share or
@@ -282,6 +288,51 @@ class _QueueTabState extends State<QueueTab> {
   /// the selection onto whatever item slid into that slot.
   String? focusedId;
 
+  /// Ordinary focus opens one capture. This separate set is the material for
+  /// a new, non-destructive combined capture.
+  final Set<String> selectedForMerge = <String>{};
+  bool _isMerging = false;
+  String? _mergeError;
+
+  void _toggleMergeSelection(String id, bool selected) {
+    if (_isMerging) return;
+    setState(() {
+      _mergeError = null;
+      if (selected) {
+        selectedForMerge.add(id);
+      } else {
+        selectedForMerge.remove(id);
+      }
+    });
+  }
+
+  Future<void> _mergeSelected() async {
+    if (_isMerging || selectedForMerge.length < 2) return;
+    final List<String> ids = selectedForMerge.toList(growable: false);
+    setState(() {
+      _isMerging = true;
+      _mergeError = null;
+    });
+    try {
+      final String? mergedId = await (widget.mergeRecordings ??
+          widget.controller.mergeRecordings)(ids);
+      if (!mounted) return;
+      if (mergedId == null) {
+        setState(() {
+          _mergeError = widget.controller.error ??
+              'The selected captures could not be merged.';
+        });
+        return;
+      }
+      selectedForMerge.clear();
+      _selectUnfiltered(mergedId);
+    } catch (error) {
+      if (mounted) setState(() => _mergeError = error.toString());
+    } finally {
+      if (mounted) setState(() => _isMerging = false);
+    }
+  }
+
   /// Bring [capture] into view the way the layout opens one: selected beside
   /// the list on a wide screen (every filter cleared, so it cannot be hidden),
   /// its own page on a phone, the focus view in between. [edit] opens it in
@@ -312,10 +363,8 @@ class _QueueTabState extends State<QueueTab> {
     });
   }
 
-  /// Keeps the user where they recorded from when a voice note is saved: the
-  /// list, with the new row on top showing its own processing bar. It opens
-  /// nothing — no detail page on a phone, and in master–detail the selection
-  /// stays on what it was, so the processing hero does not take the panel.
+  /// Selects the voice note that Save just persisted. A phone stays on the
+  /// list, while master-detail reveals the capture's live processing state.
   /// Filters are cleared only when they would hide the new row (#435).
   void _focusAddedCapture() {
     final added = widget.controller.addedCapture.value;
@@ -324,8 +373,6 @@ class _QueueTabState extends State<QueueTab> {
         .where((Recording item) => item.id == added.id)
         .firstOrNull;
     if (capture == null) return;
-    final double width =
-        context.size?.width ?? MediaQuery.sizeOf(context).width;
     final List<Project> projects =
         widget.projects?.projects ?? const <Project>[];
     final String? effectiveProjectFilterId =
@@ -336,14 +383,7 @@ class _QueueTabState extends State<QueueTab> {
       capture,
     ], effectiveProjectFilterId).isEmpty;
     setState(() {
-      // With no explicit selection the panel falls back to the first row,
-      // which is about to be the new capture: pin the one it showed instead.
-      if (width >= Console.masterDetailBreakpoint && focusedId == null) {
-        focusedId = _visible
-            .where((Recording item) => item.id != capture.id)
-            .firstOrNull
-            ?.id;
-      }
+      focusedId = capture.id;
       if (hidden) {
         reviewFilter = ReviewFilter.all;
         selectedFilter = RecordingFilter.all;
@@ -1018,6 +1058,8 @@ class _QueueTabState extends State<QueueTab> {
                           e2ee: widget.e2ee,
                         ),
                       ),
+                    if (selectedForMerge.isNotEmpty || _mergeError != null)
+                      _buildMergeSelectionBar(compact),
                     if (masterDetail && visible.isNotEmpty)
                       Expanded(
                         child: _buildMasterDetail(
@@ -1081,9 +1123,9 @@ class _QueueTabState extends State<QueueTab> {
                                           ),
                                           curve: Curves.easeOutCubic,
                                           alignment: Alignment.topCenter,
-                                          child: recording.id == editingId
-                                              ? _buildEditor(recording)
-                                              : _buildCard(recording),
+                                          child: _buildMergeSelectableCard(
+                                            recording,
+                                          ),
                                         ),
                                       );
                                     },
@@ -1244,6 +1286,93 @@ class _QueueTabState extends State<QueueTab> {
     }).toList();
   }
 
+  Widget _buildMergeSelectionBar(bool compact) {
+    final int count = selectedForMerge.length;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(compact ? 12 : 20, 8, compact ? 12 : 20, 0),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: Console.surfaceRaised,
+          border: Border.all(color: Console.border),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  _mergeError ?? '$count selected',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: ConsoleText.body.copyWith(
+                    color: _mergeError == null ? Console.muted : Console.red,
+                  ),
+                ),
+              ),
+              TextButton(
+                onPressed: count >= 2 && !_isMerging ? _mergeSelected : null,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    if (_isMerging) ...<Widget>[
+                      SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Console.accent,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    Text(_isMerging ? 'MERGING' : 'MERGE $count'),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: 'Clear merge selection',
+                onPressed: _isMerging
+                    ? null
+                    : () => setState(() {
+                        selectedForMerge.clear();
+                        _mergeError = null;
+                      }),
+                icon: const Icon(Icons.close, size: 18),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMergeSelectableCard(Recording recording) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Semantics(
+          container: true,
+          label: 'Select ${displayNameFor(recording)} to merge',
+          checked: selectedForMerge.contains(recording.id),
+          excludeSemantics: true,
+          child: Checkbox(
+            value: selectedForMerge.contains(recording.id),
+            onChanged: _isMerging
+                ? null
+                : (bool? value) =>
+                    _toggleMergeSelection(recording.id, value ?? false),
+          ),
+        ),
+        Expanded(
+          child: recording.id == editingId
+              ? _buildEditor(recording)
+              : _buildCard(recording),
+        ),
+      ],
+    );
+  }
+
   Widget _buildCard(Recording recording) {
     final RecordingsController controller = widget.controller;
     return RecordingCard(
@@ -1358,6 +1487,10 @@ class _QueueTabState extends State<QueueTab> {
                     isEnriching: controller.isEnriching(item.id),
                     density: widget.density,
                     projectName: _projectName(item.projectId),
+                    mergeSelected: selectedForMerge.contains(item.id),
+                    mergeSelectionEnabled: !_isMerging,
+                    onToggleMergeSelection: (bool selected) =>
+                        _toggleMergeSelection(item.id, selected),
                     onToggleDone: () => _toggleProcessed(item),
                     isMarkingDone: markingDoneIds.contains(item.id),
                     onTap: () {
@@ -1479,6 +1612,10 @@ class _QueueTabState extends State<QueueTab> {
                       density: widget.density,
                       projectName: _projectName(item.projectId),
                       narrow: true,
+                      mergeSelected: selectedForMerge.contains(item.id),
+                      mergeSelectionEnabled: !_isMerging,
+                      onToggleMergeSelection: (bool selected) =>
+                          _toggleMergeSelection(item.id, selected),
                       onToggleDone: () => _toggleProcessed(item),
                       isMarkingDone: markingDoneIds.contains(item.id),
                       onTap: () => _openDetailPage(item),
@@ -1962,7 +2099,9 @@ bool _matchesReview(ReviewFilter filter, Recording item, DateTime now) =>
 /// Single definition of the capture type axis, matching [_matches] and [_matchesReview].
 bool _matchesType(CaptureTypeFilter filter, Recording item) => switch (filter) {
   CaptureTypeFilter.all => true,
-  CaptureTypeFilter.audio => item.type.isPlayableAudio,
+  CaptureTypeFilter.audio => item.segments.any(
+      (CaptureSegment segment) => segment.type.isPlayableAudio,
+    ),
   CaptureTypeFilter.image => item.type == CaptureType.image,
   CaptureTypeFilter.text => item.type == CaptureType.text,
   CaptureTypeFilter.video => item.type == CaptureType.video,
