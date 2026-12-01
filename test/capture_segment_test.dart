@@ -34,6 +34,43 @@ void main() {
       expect(restored.error, isNull);
     });
 
+    test('round-trips merged source grouping through JSON', () {
+      final CaptureSegment grouped = CaptureSegment(
+        index: 1,
+        filePath: '/tmp/recordings/merged-1.m4a',
+        type: CaptureType.audioRecording,
+        createdAt: at,
+        mergeSourceGroup: 2,
+        mergeSourceTranscript: 'Edited source note.',
+        mergeSourceAmbiguous: true,
+        mergePendingAtCreation: true,
+      );
+
+      final CaptureSegment restored = CaptureSegment.fromJson(
+        grouped.toJson(),
+      );
+
+      expect(restored.mergeSourceGroup, 2);
+      expect(restored.mergeSourceTranscript, 'Edited source note.');
+      expect(restored.mergeSourceAmbiguous, isTrue);
+      expect(restored.mergePendingAtCreation, isTrue);
+    });
+
+    test('legacy JSON defaults merged source grouping to absent', () {
+      final CaptureSegment restored = CaptureSegment.fromJson(
+        sample().toJson()
+          ..remove('mergeSourceGroup')
+          ..remove('mergeSourceTranscript')
+          ..remove('mergeSourceAmbiguous')
+          ..remove('mergePendingAtCreation'),
+      );
+
+      expect(restored.mergeSourceGroup, isNull);
+      expect(restored.mergeSourceTranscript, isNull);
+      expect(restored.mergeSourceAmbiguous, isFalse);
+      expect(restored.mergePendingAtCreation, isFalse);
+    });
+
     test('is pending exactly while it has no text', () {
       expect(sample().isPending, isTrue);
       expect(sample(text: '').isPending, isFalse);

@@ -23,6 +23,10 @@ class CaptureSegment {
     this.contentHash,
     this.text,
     this.error,
+    this.mergeSourceGroup,
+    this.mergeSourceTranscript,
+    this.mergeSourceAmbiguous = false,
+    this.mergePendingAtCreation = false,
   });
 
   /// Position in the capture, and the suffix of the file name for anything
@@ -44,6 +48,20 @@ class CaptureSegment {
   /// Why the last attempt at this segment failed. Independent of the capture's
   /// `error`, which reports whichever segment failed most recently.
   final String? error;
+
+  /// Metadata that keeps a merged capture's source-note boundaries explicit.
+  /// It is absent on ordinary captures.
+  final int? mergeSourceGroup;
+
+  /// The hand-edited aggregate of the source note, stored once on its first
+  /// copied segment when it cannot be mapped back to individual fragments.
+  final String? mergeSourceTranscript;
+  final bool mergeSourceAmbiguous;
+
+  /// Whether this fragment still needed processing when the merge was made.
+  /// A later result is labeled because its exact place inside an edited source
+  /// note cannot be reconstructed safely.
+  final bool mergePendingAtCreation;
 
   bool get isPending => text == null;
 
@@ -67,6 +85,10 @@ class CaptureSegment {
       contentHash: contentHash ?? this.contentHash,
       text: clearText ? null : (text ?? this.text),
       error: clearError ? null : (error ?? this.error),
+      mergeSourceGroup: mergeSourceGroup,
+      mergeSourceTranscript: mergeSourceTranscript,
+      mergeSourceAmbiguous: mergeSourceAmbiguous,
+      mergePendingAtCreation: mergePendingAtCreation,
     );
   }
 
@@ -81,6 +103,11 @@ class CaptureSegment {
     'contentHash': contentHash,
     'text': text,
     'error': error,
+    if (mergeSourceGroup != null) 'mergeSourceGroup': mergeSourceGroup,
+    if (mergeSourceTranscript != null)
+      'mergeSourceTranscript': mergeSourceTranscript,
+    if (mergeSourceAmbiguous) 'mergeSourceAmbiguous': true,
+    if (mergePendingAtCreation) 'mergePendingAtCreation': true,
   };
 
   factory CaptureSegment.fromJson(Map<String, dynamic> json) {
@@ -100,6 +127,15 @@ class CaptureSegment {
           : null,
       text: json['text'] is String ? json['text'] as String : null,
       error: json['error'] is String ? json['error'] as String : null,
+      mergeSourceGroup: json['mergeSourceGroup'] is int
+          ? json['mergeSourceGroup'] as int
+          : null,
+      mergeSourceTranscript: json['mergeSourceTranscript'] is String
+          ? json['mergeSourceTranscript'] as String
+          : null,
+      mergeSourceAmbiguous: json['mergeSourceAmbiguous'] as bool? ?? false,
+      mergePendingAtCreation:
+          json['mergePendingAtCreation'] as bool? ?? false,
     );
   }
 
