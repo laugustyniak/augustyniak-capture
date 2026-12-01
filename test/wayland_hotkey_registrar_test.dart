@@ -11,6 +11,7 @@ class _FakePortal implements GlobalShortcutsPortal {
   Object? error;
   int closes = 0;
   int binds = 0;
+  bool activateDuringBind = false;
   List<PortalShortcut> shortcuts = const <PortalShortcut>[];
   List<Set<String>> acceptedResponses = <Set<String>>[];
   Future<void> Function(String id, String? token)? onActivated;
@@ -24,6 +25,9 @@ class _FakePortal implements GlobalShortcutsPortal {
     this.onActivated = onActivated;
     binds++;
     if (error case final Object failure) throw failure;
+    if (activateDuringBind) {
+      await onActivated(ShortcutAction.toggleRecording.name, 'token-$binds');
+    }
     if (acceptedResponses.isNotEmpty) return acceptedResponses.removeAt(0);
     return accepted;
   }
@@ -60,6 +64,15 @@ HotkeyBinding _binding(
   modifiers: const <HotkeyModifier>{HotkeyModifier.control, HotkeyModifier.alt},
 );
 
+WaylandHotkeyRegistrar _registrar(
+  _FakePortal portal,
+  _FakeLegacyShortcut legacy,
+) => WaylandHotkeyRegistrar(
+  portal: portal,
+  legacyShortcut: legacy,
+  delay: (_) async {},
+);
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -91,10 +104,7 @@ void main() {
     final _FakePortal portal = _FakePortal()
       ..accepted = <String>{ShortcutAction.toggleRecording.name};
     final _FakeLegacyShortcut legacy = _FakeLegacyShortcut();
-    final WaylandHotkeyRegistrar registrar = WaylandHotkeyRegistrar(
-      portal: portal,
-      legacyShortcut: legacy,
-    );
+    final WaylandHotkeyRegistrar registrar = _registrar(portal, legacy);
 
     final Set<ShortcutAction> rejected = await registrar
         .apply(<ShortcutAction, HotkeyBinding>{
@@ -109,40 +119,17 @@ void main() {
         }, (_) async {});
 
     expect(legacy.disables, 1);
-    expect(portal.binds, 2);
+    expect(portal.binds, 4);
     expect(rejected, isEmpty);
     expect(portal.shortcuts, hasLength(1));
     expect(portal.shortcuts.single.id, 'toggleRecording');
     expect(portal.shortcuts.single.preferredTrigger, 'CTRL+ALT+r');
   });
 
-  test('portal keeps the existing GNOME recording accelerator', () async {
-    final _FakePortal portal = _FakePortal()
-      ..accepted = <String>{ShortcutAction.toggleRecording.name};
-    final _FakeLegacyShortcut legacy = _FakeLegacyShortcut()
-      ..trigger = 'CTRL+ALT+F9';
-    final WaylandHotkeyRegistrar registrar = WaylandHotkeyRegistrar(
-      portal: portal,
-      legacyShortcut: legacy,
-    );
-
-    await registrar.apply(<ShortcutAction, HotkeyBinding>{
-      ShortcutAction.toggleRecording: _binding(
-        PhysicalKeyboardKey.keyR,
-        LogicalKeyboardKey.keyR,
-      ),
-    }, (_) async {});
-
-    expect(portal.shortcuts.single.preferredTrigger, 'CTRL+ALT+F9');
-  });
-
   test('portal denial leaves the cold-start shortcut untouched', () async {
     final _FakePortal portal = _FakePortal();
     final _FakeLegacyShortcut legacy = _FakeLegacyShortcut();
-    final WaylandHotkeyRegistrar registrar = WaylandHotkeyRegistrar(
-      portal: portal,
-      legacyShortcut: legacy,
-    );
+    final WaylandHotkeyRegistrar registrar = _registrar(portal, legacy);
     final Map<ShortcutAction, HotkeyBinding> bindings =
         <ShortcutAction, HotkeyBinding>{
           ShortcutAction.toggleRecording: _binding(
@@ -158,15 +145,28 @@ void main() {
     expect(legacy.disables, 0);
   });
 
+  test('portal preference uses the machine-readable cold-start key', () async {
+    final _FakePortal portal = _FakePortal()
+      ..accepted = <String>{ShortcutAction.toggleRecording.name};
+    final _FakeLegacyShortcut legacy = _FakeLegacyShortcut()
+      ..trigger = 'CTRL+ALT+F9';
+
+    await _registrar(portal, legacy).apply(<ShortcutAction, HotkeyBinding>{
+      ShortcutAction.toggleRecording: _binding(
+        PhysicalKeyboardKey.keyR,
+        LogicalKeyboardKey.keyR,
+      ),
+    }, (_) async {});
+
+    expect(portal.shortcuts.single.preferredTrigger, 'CTRL+ALT+F9');
+  });
+
   test('failed migration releases the portal and reports refusal', () async {
     final _FakePortal portal = _FakePortal()
       ..accepted = <String>{ShortcutAction.toggleRecording.name};
     final _FakeLegacyShortcut legacy = _FakeLegacyShortcut()
       ..disableResult = false;
-    final WaylandHotkeyRegistrar registrar = WaylandHotkeyRegistrar(
-      portal: portal,
-      legacyShortcut: legacy,
-    );
+    final WaylandHotkeyRegistrar registrar = _registrar(portal, legacy);
     final Map<ShortcutAction, HotkeyBinding> bindings =
         <ShortcutAction, HotkeyBinding>{
           ShortcutAction.toggleRecording: _binding(
@@ -186,13 +186,12 @@ void main() {
     final _FakePortal portal = _FakePortal()
       ..acceptedResponses = <Set<String>>[
         <String>{ShortcutAction.toggleRecording.name},
+        <String>{ShortcutAction.toggleRecording.name},
+        <String>{ShortcutAction.toggleRecording.name},
         <String>{},
       ];
     final _FakeLegacyShortcut legacy = _FakeLegacyShortcut();
-    final WaylandHotkeyRegistrar registrar = WaylandHotkeyRegistrar(
-      portal: portal,
-      legacyShortcut: legacy,
-    );
+    final WaylandHotkeyRegistrar registrar = _registrar(portal, legacy);
     final Map<ShortcutAction, HotkeyBinding> bindings =
         <ShortcutAction, HotkeyBinding>{
           ShortcutAction.toggleRecording: _binding(
@@ -205,10 +204,34 @@ void main() {
       await registrar.apply(bindings, (_) async {}),
       bindings.keys.toSet(),
     );
-    expect(portal.binds, 2);
+    expect(portal.binds, 4);
     // Initial unregister plus rollback after the second bind was inactive.
     expect(legacy.restores, 2);
   });
+
+  test(
+    'the permission bind cannot duplicate the legacy recording action',
+    () async {
+      final _FakePortal portal = _FakePortal()
+        ..accepted = <String>{ShortcutAction.toggleRecording.name}
+        ..activateDuringBind = true;
+      final List<ShortcutAction> triggered = <ShortcutAction>[];
+      final WaylandHotkeyRegistrar registrar = _registrar(
+        portal,
+        _FakeLegacyShortcut(),
+      );
+
+      await registrar.apply(<ShortcutAction, HotkeyBinding>{
+        ShortcutAction.toggleRecording: _binding(
+          PhysicalKeyboardKey.keyR,
+          LogicalKeyboardKey.keyR,
+        ),
+      }, triggered.add);
+
+      expect(portal.binds, 4);
+      expect(triggered, <ShortcutAction>[ShortcutAction.toggleRecording]);
+    },
+  );
 
   test(
     'normal unregister restores cold start before releasing portal',
@@ -217,10 +240,7 @@ void main() {
       final _OrderedPortal portal = _OrderedPortal(order)
         ..accepted = <String>{ShortcutAction.toggleRecording.name};
       final _OrderedLegacyShortcut legacy = _OrderedLegacyShortcut(order);
-      final WaylandHotkeyRegistrar registrar = WaylandHotkeyRegistrar(
-        portal: portal,
-        legacyShortcut: legacy,
-      );
+      final WaylandHotkeyRegistrar registrar = _registrar(portal, legacy);
       await registrar.apply(<ShortcutAction, HotkeyBinding>{
         ShortcutAction.toggleRecording: _binding(
           PhysicalKeyboardKey.keyR,
@@ -238,9 +258,9 @@ void main() {
   test('activation token exists only while the action is dispatched', () async {
     final _FakePortal portal = _FakePortal()
       ..accepted = <String>{ShortcutAction.toggleRecording.name};
-    final WaylandHotkeyRegistrar registrar = WaylandHotkeyRegistrar(
-      portal: portal,
-      legacyShortcut: _FakeLegacyShortcut(),
+    final WaylandHotkeyRegistrar registrar = _registrar(
+      portal,
+      _FakeLegacyShortcut(),
     );
     final List<String?> seen = <String?>[];
     await registrar.apply(

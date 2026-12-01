@@ -151,9 +151,10 @@ tool/deploy.sh --run
 The installer is additive and preserves existing Capture accelerators. During
 the running session only the recording entry is temporarily removed after the
 portal has returned a non-empty granted trigger. Capture then recreates the
-portal session to make GNOME grab the freed key; denial, conflict or an inactive
-second binding restores the URL entry. Normal shutdown restores it synchronously
-so the same key can cold-start Capture again.
+portal session on a short bounded backoff so GNOME has released the old grab;
+denial, conflict or an inactive final binding restores the URL entry. Normal
+shutdown restores it synchronously, and a pipe watchdog does the same if the app
+process crashes, so the same key can cold-start Capture again.
 
 **`tool/deploy-all.sh` (and the `/deploy` project command that runs it) does
 every target in turn**: this host, every attached Android device, and, from

@@ -2,6 +2,7 @@
 
 #include <flutter_linux/flutter_linux.h>
 #include <glib/gstdio.h>
+#include <cerrno>
 #include <unistd.h>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
@@ -17,6 +18,7 @@ struct _MyApplication {
   char** dart_entrypoint_arguments;
   gchar* pending_startup_id;
   gboolean legacy_recording_shortcut_disabled;
+  gint legacy_shortcut_watchdog_fd;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -67,10 +69,9 @@ static gchar* legacy_recording_shortcut_trigger() {
   return g_string_free(g_steal_pointer(&trigger), FALSE);
 }
 
-static gboolean set_legacy_recording_shortcut_enabled(MyApplication* self,
-                                                       gboolean enabled) {
-  if (enabled && !self->legacy_recording_shortcut_disabled) return TRUE;
-
+static gboolean update_legacy_recording_shortcut(gboolean enabled,
+                                                  gboolean* mutated) {
+  *mutated = FALSE;
   g_autoptr(GSettings) media_keys = settings_for(kMediaKeysSchema, nullptr);
   if (media_keys == nullptr) return FALSE;
   g_auto(GStrv) paths =
@@ -94,7 +95,6 @@ static gboolean set_legacy_recording_shortcut_enabled(MyApplication* self,
       return FALSE;
     }
   } else if (contains_path) {
-    self->legacy_recording_shortcut_disabled = FALSE;
     return TRUE;
   }
 
@@ -115,8 +115,82 @@ static gboolean set_legacy_recording_shortcut_enabled(MyApplication* self,
       const_cast<const gchar* const*>(
           reinterpret_cast<gchar**>(updated->pdata)));
   g_settings_sync();
-  if (changed) self->legacy_recording_shortcut_disabled = !enabled;
+  if (changed) *mutated = TRUE;
   return changed;
+}
+
+static void close_legacy_shortcut_watchdog(MyApplication* self) {
+  if (self->legacy_shortcut_watchdog_fd < 0) return;
+  close(self->legacy_shortcut_watchdog_fd);
+  self->legacy_shortcut_watchdog_fd = -1;
+}
+
+static void cancel_legacy_shortcut_watchdog(MyApplication* self) {
+  if (self->legacy_shortcut_watchdog_fd < 0) return;
+  const gchar cancel = 'C';
+  ssize_t written;
+  do {
+    written = write(self->legacy_shortcut_watchdog_fd, &cancel, 1);
+  } while (written < 0 && errno == EINTR);
+  close_legacy_shortcut_watchdog(self);
+}
+
+static gboolean start_legacy_shortcut_watchdog(MyApplication* self) {
+  if (self->legacy_shortcut_watchdog_fd >= 0) return TRUE;
+  g_autofree gchar* executable = g_file_read_link("/proc/self/exe", nullptr);
+  if (executable == nullptr) return FALSE;
+  gchar* arguments[] = {
+      executable,
+      const_cast<gchar*>("--restore-legacy-recording-shortcut-on-eof"),
+      nullptr,
+  };
+  g_autoptr(GError) error = nullptr;
+  if (!g_spawn_async_with_pipes(
+          nullptr, arguments, nullptr, G_SPAWN_DEFAULT, nullptr, nullptr,
+          nullptr, &self->legacy_shortcut_watchdog_fd, nullptr, nullptr,
+          &error)) {
+    self->legacy_shortcut_watchdog_fd = -1;
+    return FALSE;
+  }
+  return TRUE;
+}
+
+static gboolean set_legacy_recording_shortcut_enabled(MyApplication* self,
+                                                       gboolean enabled) {
+  if (enabled && !self->legacy_recording_shortcut_disabled) return TRUE;
+  if (!enabled && !start_legacy_shortcut_watchdog(self)) return FALSE;
+
+  gboolean mutated = FALSE;
+  const gboolean changed =
+      update_legacy_recording_shortcut(enabled, &mutated);
+  if (!changed) {
+    if (!enabled) cancel_legacy_shortcut_watchdog(self);
+    return FALSE;
+  }
+  if (enabled) {
+    self->legacy_recording_shortcut_disabled = FALSE;
+  } else if (mutated) {
+    self->legacy_recording_shortcut_disabled = TRUE;
+  }
+  if (enabled || !mutated) cancel_legacy_shortcut_watchdog(self);
+  return TRUE;
+}
+
+int run_legacy_recording_shortcut_watchdog() {
+  gchar buffer[16];
+  gboolean cancelled = FALSE;
+  while (TRUE) {
+    const ssize_t count = read(STDIN_FILENO, buffer, sizeof(buffer));
+    if (count > 0) {
+      cancelled = TRUE;
+      continue;
+    }
+    if (count < 0 && errno == EINTR) continue;
+    break;
+  }
+  if (cancelled) return 0;
+  gboolean mutated = FALSE;
+  return update_legacy_recording_shortcut(TRUE, &mutated) ? 0 : 1;
 }
 
 static void ensure_window_on_connected_monitor(GtkWindow* window) {
@@ -491,6 +565,7 @@ static void my_application_shutdown(GApplication* application) {
 // Implements GObject::dispose.
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
+  close_legacy_shortcut_watchdog(self);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
   g_clear_pointer(&self->pending_startup_id, g_free);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
@@ -506,7 +581,9 @@ static void my_application_class_init(MyApplicationClass* klass) {
   G_OBJECT_CLASS(klass)->dispose = my_application_dispose;
 }
 
-static void my_application_init(MyApplication* self) {}
+static void my_application_init(MyApplication* self) {
+  self->legacy_shortcut_watchdog_fd = -1;
+}
 
 MyApplication* my_application_new() {
   // Set the program name to the application ID, which helps various systems
