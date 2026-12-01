@@ -217,8 +217,11 @@ class ShortcutsCoordinator {
             // Unconditional, including the microphone-denied path: the Queue tab
             // is where both the running `SAVE mm:ss` timer and the error banner
             // are drawn, so it is the answer either way.
-            await _windowPresenter.present();
             await _revealQueue?.call();
+            // Switch the shell before asking the compositor to foreground it.
+            // Otherwise a hotkey pressed from another app can visibly raise
+            // the previous tab and only paint the recording screen afterwards.
+            await _windowPresenter.present();
           }
         case ShortcutAction.newTextNote:
           await _composeTextNote();
@@ -268,8 +271,8 @@ class ShortcutsCoordinator {
           // `toggleRecording` follows: the running SAVE control lives on the
           // Queue tab. A cancelled selection raises nothing.
           if (id != null && _recordings.isRecording) {
-            await _windowPresenter.present();
             await _revealQueue?.call();
+            await _windowPresenter.present();
           }
       }
     } catch (exception) {

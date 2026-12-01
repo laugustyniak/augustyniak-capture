@@ -1,6 +1,6 @@
 import 'dart:io';
-import 'dart:ui' show Rect, Size;
 
+import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../domain/window_presenter.dart';
@@ -11,7 +11,13 @@ import '../domain/window_presenter.dart';
 /// leaves a minimised window minimised, and a shown window still sits behind
 /// whatever the user was typing in until `focus()` pulls it forward.
 class SystemWindowPresenter implements WindowPresenter {
-  SystemWindowPresenter();
+  SystemWindowPresenter({
+    MethodChannel nativeChannel = const MethodChannel(
+      'ai.augustyniak.capture/window',
+    ),
+  }) : _nativeChannel = nativeChannel;
+
+  final MethodChannel _nativeChannel;
 
   /// The bounds the window had before it became a palette, and the only record
   /// of them. Non-null exactly while an overlay is open, which is also what
@@ -21,6 +27,21 @@ class SystemWindowPresenter implements WindowPresenter {
 
   @override
   Future<void> present() async {
+    if (Platform.isLinux) {
+      try {
+        final String? backend = await _nativeChannel.invokeMethod<String>(
+          'presentWithActivation',
+        );
+        // GTK consumes the compositor-issued activation token on native
+        // Wayland. X11 still needs the pager-source `_NET_ACTIVE_WINDOW`
+        // request below, including in an XWayland desktop session.
+        if (backend == 'wayland') return;
+      } on MissingPluginException {
+        // A dev build with an older runner still gets the generic fallback.
+      } on PlatformException {
+        // The window plugin below remains the best available fallback.
+      }
+    }
     // Unconditional, not gated on `isMinimized()`: that check reads
     // `GDK_WINDOW_STATE_ICONIFIED` off the GDK window and was observed
     // returning false for a window the window manager had genuinely flagged

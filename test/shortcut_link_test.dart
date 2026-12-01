@@ -219,6 +219,7 @@ void main() {
     final String runner = File(
       'linux/runner/my_application.cc',
     ).readAsStringSync();
+    final String deploy = File('tool/deploy.sh').readAsStringSync();
 
     test('a shortcut URL sent to a running instance does not activate it', () {
       // `activate` ends in `gtk_window_present`, which would raise the window
@@ -237,6 +238,16 @@ void main() {
       // It reaches Dart as an entrypoint argument; leaving it in the command
       // line as well would replay it through app_links and toggle twice.
       expect(runner, contains('strip_shortcut_arguments'));
+    });
+
+    test('a warm Wayland shortcut preserves its activation token', () {
+      expect(runner, contains('my_application_before_emit'));
+      expect(runner, contains('"desktop-startup-id"'));
+      expect(runner, contains('"activation-token"'));
+      expect(runner, contains('gtk_window_set_startup_id'));
+      expect(runner, contains('"presentWithActivation"'));
+      expect(runner, contains('GDK_IS_WAYLAND_DISPLAY'));
+      expect(deploy, contains('StartupNotify=true'));
     });
   });
 }

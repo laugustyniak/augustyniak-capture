@@ -683,8 +683,14 @@ class _RecordingsPageState extends State<RecordingsPage>
       // that stopping leaves the user on the Queue — where the capture they
       // just made is now sitting — rather than on Models or Config.
       revealQueue: () async {
-        if (!mounted || navigationIndex == queueIndex) return;
-        setState(() => navigationIndex = queueIndex);
+        if (!mounted) return;
+        // Compact capture details and modal sheets sit above the shell's
+        // recording overlay. Dismiss them even when Queue is already selected,
+        // or the microphone starts behind the route the user was reading.
+        Navigator.of(context).popUntil((Route<dynamic> route) => route.isFirst);
+        if (navigationIndex != queueIndex) {
+          setState(() => navigationIndex = queueIndex);
+        }
       },
       // A session started from a hotkey is otherwise invisible: the dial, the
       // countdown and the alarm choice all live on one tab, and a shortcut that
