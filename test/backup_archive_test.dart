@@ -578,6 +578,22 @@ void main() {
     );
   });
 
+  test('restore keeps a merged capture when its first source already exists', () async {
+    final String hash = sha256.convert(utf8.encode('audio-merged')).toString();
+    await seed(source, <Recording>[twoSegmentCapture('merged', contentHash: hash).copyWith(isMerged: true)]);
+    await File(p.join(source.path, 'merged-1.txt')).writeAsString('second note');
+    await archiveFor(source).exportTo(zipPath());
+    await seed(target, <Recording>[capture('original', contentHash: hash)]);
+    await File(p.join(target.path, 'original.m4a')).writeAsString('audio-merged');
+
+    await archiveFor(target).importFrom(zipPath());
+
+    final List<Recording> restored = await repositoryFor(target).loadAll();
+    expect(restored.map((item) => item.id), containsAll(<String>['original', 'merged']));
+    expect(restored.singleWhere((item) => item.id == 'merged').isMerged, isTrue);
+    expect(await File(p.join(target.path, 'merged-1.txt')).readAsString(), 'second note');
+  });
+
   test('matching hashes inside one archive remain two captures', () async {
     // The same bytes under two ids, so the hash is the real one for both.
     final String hash = sha256.convert(utf8.encode('same bytes')).toString();
