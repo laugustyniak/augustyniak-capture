@@ -9,11 +9,13 @@ import 'enrichment_context.dart';
 /// unconfigured install still captures and only the instruction is missing.
 abstract interface class InstructionWriter {
   /// The instruction. Throws when the endpoint fails or [text] is over
-  /// [InstructionLimits.maxChars].
+  /// [InstructionLimits.maxChars] for an individual dictation. A merged
+  /// capture sends its full transcript and the configured model sets the limit.
   Future<String> writeInstruction(
     String text, {
     EnrichmentContext context = EnrichmentContext.none,
     String glossary = '',
+    bool merged = false,
   });
 }
 
@@ -45,6 +47,7 @@ class DisabledInstructionWriter implements InstructionWriter {
     String text, {
     EnrichmentContext context = EnrichmentContext.none,
     String glossary = '',
+    bool merged = false,
   }) async => throw const InstructionNotConfiguredException();
 }
 

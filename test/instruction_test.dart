@@ -89,6 +89,7 @@ class _FakeWriter implements InstructionWriter {
     String text, {
     EnrichmentContext context = EnrichmentContext.none,
     String glossary = '',
+    bool merged = false,
   }) async {
     calls++;
     lastGlossary = glossary;
@@ -105,6 +106,7 @@ class _GatedWriter implements InstructionWriter {
     String text, {
     EnrichmentContext context = EnrichmentContext.none,
     String glossary = '',
+    bool merged = false,
   }) async {
     started.complete();
     await release.future;
@@ -245,6 +247,21 @@ void main() {
         contains('Claude Code'),
       );
       expect((messages.last as Map<String, dynamic>)['content'], _raw);
+    });
+
+    test('a combined rewrite sends all notes in a single model request', () async {
+      final source = 'first note\n\n${'word ' * 5000}last note';
+      final sent = <String>[];
+      final service = HttpChatEnrichmentService(
+        endpoint: Uri.parse('https://api.example.com/v1/chat/completions'),
+        client: MockClient((http.Request request) async {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          sent.add((body['messages'] as List).last['content'] as String);
+          return http.Response(_chat('one instruction'), 200);
+        }),
+      );
+      await service.writeInstruction(source, merged: true);
+      expect(sent, <String>[source]);
     });
 
     test('refuses an over-long transcript before any call', () async {

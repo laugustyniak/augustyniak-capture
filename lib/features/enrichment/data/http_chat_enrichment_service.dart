@@ -305,9 +305,10 @@ class HttpChatEnrichmentService
     String text, {
     EnrichmentContext context = EnrichmentContext.none,
     String glossary = '',
+    bool merged = false,
   }) async {
     final String trimmed = text.trim();
-    if (trimmed.length > InstructionLimits.maxChars) {
+    if (!merged && trimmed.length > InstructionLimits.maxChars) {
       throw InstructionTooLongException(trimmed.length);
     }
     final String system = buildInstructionSystemPrompt(

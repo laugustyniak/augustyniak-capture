@@ -689,6 +689,12 @@ class RecordingsController extends ChangeNotifier {
         (CaptureSegment segment) => segment.type != CaptureType.text,
       );
 
+  static bool canWriteInstruction(Recording item) => item.isMerged
+      ? item.status == RecordingStatus.completed &&
+          (item.transcript ?? '').trim().isNotEmpty &&
+          item.segments.every((segment) => !segment.isPending && segment.error == null)
+      : canCleanUp(item);
+
   /// Ask for a clean-up proposal for [id], from its transcript as it is now.
   ///
   /// Holds the usage scope like [retryEnrichment], so the cost lands against
@@ -835,7 +841,7 @@ class RecordingsController extends ChangeNotifier {
     final int index = _recordings.indexWhere((Recording i) => i.id == id);
     if (index < 0) return;
     final Recording item = _recordings[index];
-    if (!canCleanUp(item) || !_instructingIds.add(id)) return;
+    if (!canWriteInstruction(item) || !_instructingIds.add(id)) return;
     final String source = item.transcript!;
     _instructionErrors.remove(id);
     if (!_disposed) notifyListeners();
@@ -848,6 +854,7 @@ class RecordingsController extends ChangeNotifier {
           source,
           context: context,
           glossary: asrGlossary,
+          merged: item.isMerged,
         );
       } finally {
         _endUsageJob();
@@ -3283,7 +3290,8 @@ class RecordingsController extends ChangeNotifier {
       recordingId: id,
     );
     unawaited(_gamificationController?.onCaptureCreated(_recordings.length));
-    final Recording saved = _recordings.first;
+    final Recording? saved = _recordings.where((item) => item.id == id).firstOrNull;
+    if (saved == null) return null;
     if (saved.segments.any((CaptureSegment segment) => segment.isPending)) {
       await _enqueueProcessing(id);
     } else {

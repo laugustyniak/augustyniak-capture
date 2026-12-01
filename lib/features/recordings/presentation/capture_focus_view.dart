@@ -239,7 +239,7 @@ class _FocusBody extends StatelessWidget {
                     recording: recording,
                     writing: controller.isWritingInstruction(recording.id),
                     error: controller.instructionError(recording.id),
-                    onRewrite: RecordingsController.canCleanUp(recording)
+                    onRewrite: RecordingsController.canWriteInstruction(recording)
                         ? () => controller.writeInstruction(recording.id)
                         : null,
                     instructionBody: (String text) => Container(
@@ -1456,7 +1456,7 @@ class _CaptureDetailPanelState extends State<CaptureDetailPanel> {
         recording: recording,
         writing: controller.isWritingInstruction(recording.id),
         error: controller.instructionError(recording.id),
-        onRewrite: RecordingsController.canCleanUp(recording)
+        onRewrite: RecordingsController.canWriteInstruction(recording)
             ? () => controller.writeInstruction(recording.id)
             : null,
         instructionBody: (String text) => SimpleMarkdown(
