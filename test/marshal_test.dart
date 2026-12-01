@@ -809,6 +809,16 @@ for a in "$@"; do [ "$prev" = -o ] && out="$a"; prev="$a"; done
             'env abc': (<String>['--apply'], {'MARSHAL_MAX_DECISIONS': 'abc'}),
             'env 0': (<String>['--apply'], {'MARSHAL_MAX_DECISIONS': '0'}),
             'env 101': (<String>['--apply'], {'MARSHAL_MAX_DECISIONS': '101'}),
+            // `[ -gt 100 ]` errors on a number bash cannot hold, which an
+            // `if` reads as false: the value must be refused by length.
+            'huge flag': (<String>[
+              '--apply',
+              '--max-decisions',
+              '99999999999999999999',
+            ], {}),
+            'huge env': (<String>[
+              '--apply',
+            ], {'MARSHAL_MAX_DECISIONS': '99999999999999999999'}),
           };
       for (final MapEntry<String, (List<String>, Map<String, String>)> c
           in cases.entries) {
@@ -825,6 +835,25 @@ for a in "$@"; do [ "$prev" = -o ] && out="$a"; prev="$a"; done
         });
       }
     });
+
+    // AC-3
+    for (final String c in <String>['\n', '\t']) {
+      test('AC-3 MARSHAL_MCP_BIN with ${c == '\n' ? 'a newline' : 'a tab'} '
+          'is refused with exit 2 before any CLI runs', () async {
+        final File bin = File('${temp.path}/fake${c}mcp')
+          ..writeAsStringSync('#!/bin/sh\nexit 0\n');
+        makeExecutable(bin);
+
+        final ProcessResult r = await run(
+          cli: 'codex',
+          args: <String>['--apply'],
+          env: <String, String>{'MARSHAL_MCP_BIN': bin.path},
+        );
+
+        expect(r.exitCode, 2, reason: output(r));
+        expect(stubLog.existsSync(), isFalse, reason: 'CLI must not run');
+      });
+    }
 
     // AC-3
     test('AC-3 boundary caps 1 and 100 are accepted', () async {
@@ -920,6 +949,24 @@ for a in "$@"; do [ "$prev" = -o ] && out="$a"; prev="$a"; done
         expect(digest, contains('$u1 cap-a done'));
       },
     );
+
+    // AC-2
+    test('AC-2 empty model output in apply mode exits 1 but keeps the '
+        'digest with the footer', () async {
+      stub('claude', tail: '$writeReceipts\n:');
+
+      final ProcessResult r = await run(
+        cli: 'claude',
+        args: <String>['--apply'],
+        env: <String, String>{'STUB_RECEIPTS': '$u1 cap-a done\n'},
+      );
+
+      expect(r.exitCode, 1, reason: output(r));
+      expect(output(r), contains('no output'));
+      final String digest = await digestText();
+      expect(digest, contains('decisions submitted: 1 of cap 10'));
+      expect(digest, contains('$u1 cap-a done'));
+    });
 
     // AC-1
     test('AC-1 default run: digest is the CLI output, no footer', () async {

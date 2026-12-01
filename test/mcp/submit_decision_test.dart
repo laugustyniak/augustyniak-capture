@@ -528,6 +528,30 @@ void main() {
       expect(lines(), hasLength(1));
     });
 
+    test('a receipt append that fails still counts the decision against the '
+        'cap', () async {
+      // AC-3: fail closed. The decision file landed, so the slot stays spent
+      // in this process even though the receipts file cannot say so.
+      receipts.writeAsStringSync('');
+      Process.runSync('chmod', <String>['444', receipts.path]);
+      addTearDown(
+        () => Process.runSync('chmod', <String>['644', receipts.path]),
+      );
+      final CaptureTools t = capped(1);
+
+      await t.call('submit_decision', args(id: 'cap-a'));
+      expect(files(), hasLength(1), reason: 'first write landed');
+      expect(lines(), isEmpty, reason: 'receipts file is unwritable');
+
+      final Map<String, dynamic> second = await t.call(
+        'submit_decision',
+        args(id: 'cap-b'),
+      );
+
+      expect(refusedAsCap(second), isTrue, reason: '$second');
+      expect(files(), hasLength(1), reason: 'the cap held');
+    });
+
     test('no cap configured: many calls succeed and nothing is written to a '
         'receipts file', () async {
       // AC-2
