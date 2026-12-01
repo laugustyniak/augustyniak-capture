@@ -46,6 +46,8 @@ class CaptureTools {
   final int? maxDecisions;
   final String? receiptsFile;
   int _inFlight = 0;
+  // Decisions that landed but whose receipt could not be written: still spent.
+  int _unrecorded = 0;
   final void Function(String) _log;
 
   static const int _defaultLimit = 20;
@@ -439,7 +441,7 @@ class CaptureTools {
         _log('submit_decision: $e');
         throw _ToolFailure('Could not read the decision budget.');
       }
-      if (landed + _inFlight >= cap) {
+      if (landed + _unrecorded + _inFlight >= cap) {
         throw _ToolFailure(
           'Decision cap reached ($cap per run); no further decisions.',
         );
@@ -456,7 +458,8 @@ class CaptureTools {
             flush: true,
           );
         } on FileSystemException catch (e) {
-          // The decision landed; the budget is under-counted, say so.
+          // The decision landed: keep its slot spent in this process.
+          _unrecorded++;
           _log('submit_decision: receipt not written: $e');
         }
       }
