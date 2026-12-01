@@ -3622,9 +3622,7 @@ class RecordingsController extends ChangeNotifier {
       (Recording item) => item.copyWith(
         routes: <RouteRecord>[
           ...item.routes,
-          by == null
-              ? _stamped(item, record)
-              : _agentStamped(item, record, by),
+          by == null ? _stamped(item, record) : _agentStamped(item, record, by),
         ],
         isProcessedByUser: true,
         processedAt: record.at,
