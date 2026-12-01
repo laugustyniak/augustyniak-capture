@@ -591,8 +591,13 @@ void main() {
       expect(router.calls, 1);
 
       hrepo.failOnRelease = true;
+      final Future<void> userFails = expectLater(
+        user,
+        throwsA(isA<FileSystemException>()),
+        reason: 'a user route whose save fails throws out of route()',
+      );
       hrepo.gate!.complete();
-      await user;
+      await userFails;
       hrepo.gate = null;
       hrepo.failOnRelease = false;
       expect(byId(c, 'r1').isProcessedByUser, isFalse, reason: 'rolled back');
