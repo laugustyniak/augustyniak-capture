@@ -31,11 +31,15 @@ while [ $# -gt 0 ]; do
   esac
 done
 case "$max_decisions" in
-  ''|*[!0-9]*) echo "marshal: max decisions must be an integer 1..100" >&2; exit 2 ;;
+  ''|*[!0-9]*|????*) echo "marshal: max decisions must be an integer 1..100" >&2; exit 2 ;;
 esac
 if [ "$max_decisions" -lt 1 ] || [ "$max_decisions" -gt 100 ]; then
   echo "marshal: max decisions must be an integer 1..100" >&2; exit 2
 fi
+
+case "${MARSHAL_MCP_BIN:-}" in
+  *[[:cntrl:]]*) echo "marshal: MARSHAL_MCP_BIN must not contain control characters" >&2; exit 2 ;;
+esac
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
@@ -191,6 +195,8 @@ esac
 # never from model output, and is kept even when the CLI failed.
 if [ "$apply" = 1 ]; then
   [ -f "$tmp" ] || : > "$tmp"
+  empty=0
+  [ -s "$tmp" ] || empty=1
   {
     printf '\ndecisions submitted: %s of cap %s\n' "$(grep -c . "$receipts" || true)" "$max_decisions"
     cat "$receipts"
@@ -198,6 +204,11 @@ if [ "$apply" = 1 ]; then
   if [ "$ok" != 1 ]; then
     mv "$tmp" "$out"
     echo "marshal: $cli failed; digest with receipts at $out" >&2
+    exit 1
+  fi
+  if [ "$empty" = 1 ]; then
+    mv "$tmp" "$out"
+    echo "marshal: $cli produced no output; digest with receipts at $out" >&2
     exit 1
   fi
 fi
