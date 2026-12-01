@@ -101,6 +101,7 @@ class WaylandHotkeyRegistrar implements HotkeyRegistrar {
     final Set<ShortcutAction> rejected = <ShortcutAction>{};
     final List<PortalShortcut> shortcuts = <PortalShortcut>[];
     final Map<String, ShortcutAction> byId = <String, ShortcutAction>{};
+    bool migrateLegacyRecordingShortcut = false;
     for (final MapEntry<ShortcutAction, HotkeyBinding> entry
         in bindings.entries) {
       // GNOME's existing URL bindings continue to own every other action.
@@ -117,8 +118,18 @@ class WaylandHotkeyRegistrar implements HotkeyRegistrar {
       try {
         // GSettings `binding` is a machine-readable GTK accelerator. Seed the
         // portal with the actual cold-start key when the user customised it.
-        trigger = await _legacyShortcut.preferredTrigger() ?? trigger;
-      } catch (_) {}
+        final String? legacyTrigger = await _legacyShortcut.preferredTrigger();
+        if (legacyTrigger != null) {
+          trigger = legacyTrigger;
+          migrateLegacyRecordingShortcut = true;
+        }
+      } catch (_) {
+        // Unknown is not absent. If the native inspection channel failed, a
+        // legacy grab may still be active; asking the portal for the same key
+        // risks duplicate dispatch, so leave it untouched and report refusal.
+        rejected.add(entry.key);
+        continue;
+      }
       byId[entry.key.name] = entry.key;
       shortcuts.add(
         PortalShortcut(
@@ -134,7 +145,7 @@ class WaylandHotkeyRegistrar implements HotkeyRegistrar {
     // allowed to emit Activated as soon as the request succeeds.
     _byId = byId;
     bool legacyDisabled = false;
-    bool dispatchEnabled = false;
+    bool dispatchEnabled = !migrateLegacyRecordingShortcut;
     Future<void> onActivated(String id, String? token) => dispatchEnabled
         ? _activate(generation, id, token)
         : Future<void>.value();
@@ -144,7 +155,8 @@ class WaylandHotkeyRegistrar implements HotkeyRegistrar {
       // The old GNOME custom binding owns the same Ctrl+Alt+R. Remove only
       // that one after the portal has granted the compositor binding. Restore
       // it when this process releases the portal so cold start keeps working.
-      if (accepted.contains(ShortcutAction.toggleRecording.name)) {
+      if (migrateLegacyRecordingShortcut &&
+          accepted.contains(ShortcutAction.toggleRecording.name)) {
         legacyDisabled = await _legacyShortcut.disable();
         if (legacyDisabled) {
           // Mutter cannot grab an accelerator that the legacy media-keys

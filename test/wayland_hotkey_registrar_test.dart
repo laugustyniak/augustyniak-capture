@@ -38,12 +38,16 @@ class _FakePortal implements GlobalShortcutsPortal {
 
 class _FakeLegacyShortcut implements LegacyRecordingShortcut {
   bool disableResult = true;
-  String? trigger;
+  String? trigger = 'CTRL+ALT+r';
+  Object? preferredError;
   int disables = 0;
   int restores = 0;
 
   @override
-  Future<String?> preferredTrigger() async => trigger;
+  Future<String?> preferredTrigger() async {
+    if (preferredError case final Object error) throw error;
+    return trigger;
+  }
 
   @override
   Future<bool> disable() async {
@@ -142,6 +146,48 @@ void main() {
       await registrar.apply(bindings, (_) async {}),
       bindings.keys.toSet(),
     );
+    expect(legacy.disables, 0);
+  });
+
+  test('valid portal grant needs no migration without active legacy', () async {
+    final _FakePortal portal = _FakePortal()
+      ..accepted = <String>{ShortcutAction.toggleRecording.name}
+      ..activateDuringBind = true;
+    final _FakeLegacyShortcut legacy = _FakeLegacyShortcut()..trigger = null;
+    final List<ShortcutAction> triggered = <ShortcutAction>[];
+
+    final Set<ShortcutAction> rejected = await _registrar(portal, legacy)
+        .apply(<ShortcutAction, HotkeyBinding>{
+          ShortcutAction.toggleRecording: _binding(
+            PhysicalKeyboardKey.keyR,
+            LogicalKeyboardKey.keyR,
+          ),
+        }, triggered.add);
+
+    expect(rejected, isEmpty);
+    expect(portal.binds, 1);
+    expect(legacy.disables, 0);
+    expect(triggered, <ShortcutAction>[ShortcutAction.toggleRecording]);
+  });
+
+  test('legacy inspection failure leaves its binding untouched', () async {
+    final _FakePortal portal = _FakePortal()
+      ..accepted = <String>{ShortcutAction.toggleRecording.name};
+    final _FakeLegacyShortcut legacy = _FakeLegacyShortcut()
+      ..preferredError = StateError('channel unavailable');
+    final Map<ShortcutAction, HotkeyBinding> bindings =
+        <ShortcutAction, HotkeyBinding>{
+          ShortcutAction.toggleRecording: _binding(
+            PhysicalKeyboardKey.keyR,
+            LogicalKeyboardKey.keyR,
+          ),
+        };
+
+    expect(
+      await _registrar(portal, legacy).apply(bindings, (_) async {}),
+      bindings.keys.toSet(),
+    );
+    expect(portal.binds, 0);
     expect(legacy.disables, 0);
   });
 

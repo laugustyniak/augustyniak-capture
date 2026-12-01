@@ -264,5 +264,11 @@ void main() {
       expect(runner, contains('run_legacy_recording_shortcut_watchdog'));
       expect(runner, contains('STDIN_FILENO'));
     });
+
+    test('a mostly detached window is recentered by its frame centre', () {
+      expect(runner, contains('frame_center_x'));
+      expect(runner, contains('frame_center_y'));
+      expect(runner, isNot(contains('gdk_rectangle_intersect(&frame')));
+    });
   });
 }
