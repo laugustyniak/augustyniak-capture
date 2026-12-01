@@ -216,6 +216,77 @@ class RecordingsPage extends StatefulWidget {
   State<RecordingsPage> createState() => _RecordingsPageState();
 }
 
+/// Presents a hotkey-started recording above the Navigator without changing
+/// its route stack.
+///
+/// The shell's ordinary recording layer lives inside its home route. A modal
+/// sheet or compact detail route therefore paints above it. Inserting this
+/// entry into the root overlay keeps those routes alive — including their
+/// unsaved form state — while still making the live microphone state the
+/// topmost screen. The entry removes itself when the controller stops.
+class RecordingOverlayPresenter {
+  OverlayEntry? _entry;
+  RecordingsController? _controller;
+  FocusNode? _previousFocus;
+
+  void show(
+    BuildContext context, {
+    required RecordingsController controller,
+    List<Project> projects = const <Project>[],
+  }) {
+    if (_entry != null ||
+        !controller.isRecording ||
+        ModalRoute.of(context)?.isCurrent != false) {
+      return;
+    }
+    final OverlayState? overlay =
+        Navigator.maybeOf(context, rootNavigator: true)?.overlay;
+    if (overlay == null) return;
+
+    _controller = controller;
+    controller.addListener(_hideWhenStopped);
+    final OverlayEntry entry = OverlayEntry(
+      builder: (BuildContext context) => AnimatedBuilder(
+        animation: controller,
+        builder: (BuildContext context, Widget? child) => Positioned.fill(
+          child: ConsolePaletteScope(
+            builder: (BuildContext context) => Material(
+              color: Console.background,
+              child: RecordingView(
+                controller: controller,
+                projects: projects,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    _entry = entry;
+    overlay.insert(entry);
+    _previousFocus = FocusManager.instance.primaryFocus;
+    _previousFocus?.unfocus();
+  }
+
+  void _hideWhenStopped() {
+    if (_controller?.isRecording ?? false) return;
+    dismiss();
+  }
+
+  void dismiss() {
+    _controller?.removeListener(_hideWhenStopped);
+    _controller = null;
+    final OverlayEntry? entry = _entry;
+    _entry = null;
+    entry?.remove();
+    entry?.dispose();
+    final FocusNode? previousFocus = _previousFocus;
+    _previousFocus = null;
+    if (previousFocus?.context != null) previousFocus!.requestFocus();
+  }
+
+  void dispose() => dismiss();
+}
+
 class _RecordingsPageState extends State<RecordingsPage>
     with WidgetsBindingObserver {
   // Indices used in code; Timer, Projects, Logs and Config are selected only by
@@ -294,6 +365,8 @@ class _RecordingsPageState extends State<RecordingsPage>
   late final ShortcutsCoordinator shortcuts;
   late final ShortcutLinkDispatcher shortcutLinks;
   late final ClipboardWatcherService clipboardWatcher;
+  final RecordingOverlayPresenter _recordingOverlay =
+      RecordingOverlayPresenter();
 
   /// Held rather than passed straight into the coordinator: the clipboard
   /// palette drives the same window through `enterOverlay`/`exitOverlay`, and
@@ -678,19 +751,19 @@ class _RecordingsPageState extends State<RecordingsPage>
         if (!mounted) return;
         await _showClipboardHistory(context);
       },
-      // The capture screen overlays whichever tab is showing, so a
-      // hotkey-started recording is visible immediately. This still runs, so
-      // that stopping leaves the user on the Queue — where the capture they
-      // just made is now sitting — rather than on Models or Config.
+      // The root overlay makes the live capture visible above a compact detail
+      // or modal without removing that route and its unsaved state. The Queue
+      // still becomes the base tab, so after Save the new capture is visible.
       revealQueue: () async {
         if (!mounted) return;
-        // Compact capture details and modal sheets sit above the shell's
-        // recording overlay. Dismiss them even when Queue is already selected,
-        // or the microphone starts behind the route the user was reading.
-        Navigator.of(context).popUntil((Route<dynamic> route) => route.isFirst);
         if (navigationIndex != queueIndex) {
           setState(() => navigationIndex = queueIndex);
         }
+        _recordingOverlay.show(
+          context,
+          controller: controller,
+          projects: projects.projects,
+        );
       },
       // A session started from a hotkey is otherwise invisible: the dial, the
       // countdown and the alarm choice all live on one tab, and a shortcut that
@@ -1344,6 +1417,7 @@ class _RecordingsPageState extends State<RecordingsPage>
     unawaited(shortcutLinks.dispose());
     unawaited(shortcuts.dispose());
     clipboardWatcher.dispose();
+    _recordingOverlay.dispose();
     controller.dispose();
     projects.dispose();
     timer.dispose();
