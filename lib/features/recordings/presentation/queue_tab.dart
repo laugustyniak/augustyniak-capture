@@ -355,6 +355,7 @@ class _QueueTabState extends State<QueueTab> {
       reviewFilter = ReviewFilter.all;
       selectedFilter = RecordingFilter.all;
       selectedTypeFilter = CaptureTypeFilter.all;
+      priorityFilter = PriorityFilter.all;
       projectFilterId = null;
       searchQuery = '';
       searchController.clear();
@@ -385,18 +386,48 @@ class _QueueTabState extends State<QueueTab> {
     setState(() {
       focusedId = capture.id;
       if (hidden) {
-        reviewFilter = ReviewFilter.all;
-        selectedFilter = RecordingFilter.all;
-        selectedTypeFilter = CaptureTypeFilter.all;
-        projectFilterId = null;
-        searchQuery = '';
-        searchController.clear();
+        if (!matchesPriority(priorityFilter, capture)) {
+          priorityFilter = PriorityFilter.all;
+        }
+        if (_filter(<Recording>[capture], effectiveProjectFilterId).isEmpty) {
+          reviewFilter = ReviewFilter.all;
+          selectedFilter = RecordingFilter.all;
+          selectedTypeFilter = CaptureTypeFilter.all;
+          projectFilterId = null;
+          searchQuery = '';
+          searchController.clear();
+        }
       }
     });
-    if (queueSort != QueueSort.newest) return;
+    _revealFocusedCapture(capture.id);
+  }
+
+  /// Scrolls [id] into the viewport without changing the user's sort. A card
+  /// deep in a lazy list does not have a context yet, so the first frame jumps
+  /// to its estimated position and the second aligns the now-built widget.
+  void _revealFocusedCapture(String id) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_masterScroll.hasClients) return;
-      _masterScroll.jumpTo(_masterScroll.position.minScrollExtent);
+      final BuildContext? selected = _selectedRowKey.currentContext;
+      if (selected != null && selected.mounted) {
+        Scrollable.ensureVisible(selected, alignment: .5);
+        return;
+      }
+      final int index = _visible.indexWhere((Recording item) => item.id == id);
+      if (index < 0) return;
+      final ScrollPosition position = _masterScroll.position;
+      final double fraction = _visible.length == 1
+          ? 0
+          : index / (_visible.length - 1);
+      _masterScroll.jumpTo(
+        position.minScrollExtent +
+            (position.maxScrollExtent - position.minScrollExtent) * fraction,
+      );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final BuildContext? built = _selectedRowKey.currentContext;
+        if (!mounted || built == null || !built.mounted) return;
+        Scrollable.ensureVisible(built, alignment: .5);
+      });
     });
   }
 
@@ -1071,32 +1102,33 @@ class _QueueTabState extends State<QueueTab> {
                     else if (compact && visible.isNotEmpty)
                       Expanded(child: _buildPhoneList(visible))
                     else
-                    Expanded(
-                      child: RefreshIndicator(
-                        onRefresh: () => _handleSync(context, controller),
-                        color: Console.accent,
-                        backgroundColor: Console.surface,
-                        // **`.builder`, not `children:`.** A keyed child list
-                        // builds every element the moment the list does, and
-                        // this list is rebuilt on every `notifyListeners()` —
-                        // which the pipeline emits per status transition, per
-                        // poster, per enrichment. With `children:` a queue of
-                        // four hundred captures paid for four hundred
-                        // `RecordingCard` subtrees to move one status pill. The
-                        // builder pays for the viewport.
-                        child: visible.isEmpty
-                            ? ListView(
-                                padding: _listPadding(compact),
-                                children: <Widget>[
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 4,
+                      Expanded(
+                        child: RefreshIndicator(
+                          onRefresh: () => _handleSync(context, controller),
+                          color: Console.accent,
+                          backgroundColor: Console.surface,
+                          // **`.builder`, not `children:`.** A keyed child list
+                          // builds every element the moment the list does, and
+                          // this list is rebuilt on every `notifyListeners()` —
+                          // which the pipeline emits per status transition, per
+                          // poster, per enrichment. With `children:` a queue of
+                          // four hundred captures paid for four hundred
+                          // `RecordingCard` subtrees to move one status pill. The
+                          // builder pays for the viewport.
+                          child: visible.isEmpty
+                              ? ListView(
+                                  padding: _listPadding(compact),
+                                  children: <Widget>[
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 4,
+                                      ),
+                                      child: _emptyPanel(all),
                                     ),
-                                    child: _emptyPanel(all),
-                                  ),
-                                ],
-                              )
-                                : ListView.builder(
+                                  ],
+                                )
+                              : ListView.builder(
+                                    controller: _masterScroll,
                                     padding: _listPadding(compact),
                                     itemCount: visible.length,
                                     itemBuilder: (
@@ -1118,6 +1150,11 @@ class _QueueTabState extends State<QueueTab> {
                                         // has to stay under the finger that opened
                                         // it.
                                         child: AnimatedSize(
+                                          key: recording.id == focusedId
+                                              ? _selectedRowKey
+                                              : ValueKey<String>(
+                                                  'card-${recording.id}',
+                                                ),
                                           duration: const Duration(
                                             milliseconds: 220,
                                           ),
@@ -1130,8 +1167,8 @@ class _QueueTabState extends State<QueueTab> {
                                       );
                                     },
                                   ),
+                        ),
                       ),
-                    ),
                   ],
                 ),
               ),
@@ -1478,29 +1515,29 @@ class _QueueTabState extends State<QueueTab> {
                   return _swipeToDone(
                     item,
                     QueueListRow(
-                    key: isSelected
-                        ? _selectedRowKey
-                        : ValueKey<String>(item.id),
-                    recording: item,
-                    agentJobs: controller.agentJobs,
-                    selected: isSelected,
-                    isEnriching: controller.isEnriching(item.id),
-                    density: widget.density,
-                    projectName: _projectName(item.projectId),
-                    mergeSelected: selectedForMerge.contains(item.id),
-                    mergeSelectionEnabled: !_isMerging,
-                    onToggleMergeSelection: (bool selected) =>
-                        _toggleMergeSelection(item.id, selected),
-                    onToggleDone: () => _toggleProcessed(item),
-                    isMarkingDone: markingDoneIds.contains(item.id),
-                    onTap: () {
-                      setState(() => focusedId = item.id);
-                      // A click lands focus on the row's ink, which is outside
-                      // nothing the shortcut layer owns; hand it back so j/k
-                      // keep working after a mouse pick.
-                      listFocus.requestFocus();
-                    },
-                ),
+                      key: isSelected
+                          ? _selectedRowKey
+                          : ValueKey<String>(item.id),
+                      recording: item,
+                      agentJobs: controller.agentJobs,
+                      selected: isSelected,
+                      isEnriching: controller.isEnriching(item.id),
+                      density: widget.density,
+                      projectName: _projectName(item.projectId),
+                      mergeSelected: selectedForMerge.contains(item.id),
+                      mergeSelectionEnabled: !_isMerging,
+                      onToggleMergeSelection: (bool selected) =>
+                          _toggleMergeSelection(item.id, selected),
+                      onToggleDone: () => _toggleProcessed(item),
+                      isMarkingDone: markingDoneIds.contains(item.id),
+                      onTap: () {
+                        setState(() => focusedId = item.id);
+                        // A click lands focus on the row's ink, which is outside
+                        // nothing the shortcut layer owns; hand it back so j/k
+                        // keep working after a mouse pick.
+                        listFocus.requestFocus();
+                      },
+                    ),
                   );
                 },
               ),
@@ -1604,22 +1641,22 @@ class _QueueTabState extends State<QueueTab> {
                     return _swipeToDone(
                       item,
                       QueueListRow(
-                      key: ValueKey<String>(item.id),
-                      recording: item,
-                      agentJobs: controller.agentJobs,
-                      selected: item.id == focusedId,
-                      isEnriching: controller.isEnriching(item.id),
-                      density: widget.density,
-                      projectName: _projectName(item.projectId),
-                      narrow: true,
-                      mergeSelected: selectedForMerge.contains(item.id),
-                      mergeSelectionEnabled: !_isMerging,
-                      onToggleMergeSelection: (bool selected) =>
-                          _toggleMergeSelection(item.id, selected),
-                      onToggleDone: () => _toggleProcessed(item),
-                      isMarkingDone: markingDoneIds.contains(item.id),
-                      onTap: () => _openDetailPage(item),
-                    ),
+                        key: ValueKey<String>(item.id),
+                        recording: item,
+                        agentJobs: controller.agentJobs,
+                        selected: item.id == focusedId,
+                        isEnriching: controller.isEnriching(item.id),
+                        density: widget.density,
+                        projectName: _projectName(item.projectId),
+                        narrow: true,
+                        mergeSelected: selectedForMerge.contains(item.id),
+                        mergeSelectionEnabled: !_isMerging,
+                        onToggleMergeSelection: (bool selected) =>
+                            _toggleMergeSelection(item.id, selected),
+                        onToggleDone: () => _toggleProcessed(item),
+                        isMarkingDone: markingDoneIds.contains(item.id),
+                        onTap: () => _openDetailPage(item),
+                      ),
                     );
                   },
                 ),

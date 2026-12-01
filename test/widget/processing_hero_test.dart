@@ -2,12 +2,16 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:augustyniak_capture/app/ui_kit.dart';
+import 'package:augustyniak_capture/features/recordings/domain/capture_priority.dart';
 import 'package:augustyniak_capture/features/recordings/domain/recording.dart';
 import 'package:augustyniak_capture/features/recordings/presentation/capture_focus_view.dart';
 import 'package:augustyniak_capture/features/recordings/presentation/card_parts.dart';
 import 'package:augustyniak_capture/features/recordings/presentation/processing_hero.dart';
 import 'package:augustyniak_capture/features/recordings/presentation/queue_list_row.dart';
+import 'package:augustyniak_capture/features/recordings/presentation/queue_priority.dart';
 import 'package:augustyniak_capture/features/recordings/presentation/queue_tab.dart';
+import 'package:augustyniak_capture/features/recordings/presentation/queue_toolbar.dart';
+import 'package:augustyniak_capture/features/recordings/presentation/recording_card.dart';
 import 'package:augustyniak_capture/features/recordings/presentation/recordings_controller.dart';
 import 'package:augustyniak_capture/features/settings/domain/animation_speed.dart';
 import 'package:augustyniak_capture/features/settings/domain/audio_config.dart';
@@ -223,7 +227,11 @@ void main() {
       repository: FakeRecordingsRepository(
         appDir,
         seed: <Recording>[
-          makeRecording(id: 'old', title: 'Older capture', transcript: 'x'),
+          makeRecording(
+            id: 'old',
+            title: 'Older capture',
+            transcript: 'x',
+          ).copyWith(priority: CapturePriority.p0),
           makeRecording(
             id: 'done',
             title: 'Done capture',
@@ -243,6 +251,10 @@ void main() {
       hostTab(() => QueueTab(controller: controller), listenable: controller),
     );
     await tester.pump();
+    await tester.tap(find.byType(QueuePriorityMenu));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('P0 1'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Older capture').first);
     await tester.pump();
     String shownId() => tester
@@ -275,6 +287,67 @@ void main() {
       find.descendant(of: row, matching: find.byType(ScanLine)),
       findsOneWidget,
     );
+    gate.release.complete('hello');
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+  });
+
+  testWidgets('a saved voice note stays visible in a priority-sorted card list', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(800, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final _GatedTranscription gate = _GatedTranscription();
+    final RecordingsController controller = RecordingsController(
+      repository: FakeRecordingsRepository(
+        appDir,
+        seed: <Recording>[
+          for (int i = 0; i < 24; i++)
+            makeRecording(
+              id: 'ranked-$i',
+              title: 'Ranked capture $i',
+              transcript: 'x',
+            ).copyWith(priority: CapturePriority.p0),
+        ],
+      ),
+      transcriptionService: gate,
+      recorder: _WritingRecorder(),
+      player: FakePlayer(),
+      audioConfig: const AudioConfig(sampleRate: 16000, bitRate: 64000),
+    );
+    addTearDown(controller.dispose);
+    await controller.initialize();
+    await tester.pumpWidget(
+      hostTab(() => QueueTab(controller: controller), listenable: controller),
+    );
+    await tester.pump();
+    await tester.tap(find.byType(QueuePriorityMenu));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(QueuePriorityMenu.sortLabel));
+    await tester.pumpAndSettle();
+
+    await tester.runAsync(() async {
+      await controller.startRecording();
+      await controller.stopRecording();
+      await gate.waitStarted();
+    });
+    await tester.pump();
+    await tester.pump();
+
+    final String added = controller.recordings.first.id;
+    final Finder card = find.byWidgetPredicate(
+      (Widget widget) =>
+          widget is RecordingCard && widget.recording.id == added,
+    );
+    expect(card, findsOneWidget);
+    expect(card.hitTestable(), findsOneWidget);
+    expect(tester.widget<RecordingCard>(card).focused, isTrue);
+    expect(
+      tester.widget<QueuePriorityMenu>(find.byType(QueuePriorityMenu)).sort,
+      QueueSort.priority,
+    );
+
     gate.release.complete('hello');
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await tester.pump();
