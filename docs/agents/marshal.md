@@ -131,7 +131,7 @@ close can be found by its `decisionId` in the app's history. In apply mode the
 digest and footer are written even if the CLI fails (the run still exits 1).
 
 - claude: `--allowedTools` adds only `mcp__capture__submit_decision`; the server args carry the flags.
-- codex: `-s read-only` stays. The runner builds `~/.cache/capture-marshal/codex-home/` with a symlink to `~/.codex/auth.json` and a `config.toml` holding only `[mcp_servers.capture]`, and runs codex with `CODEX_HOME` set to it, so no other server loads.
+- codex: `-s read-only` stays. The runner builds `~/.cache/capture-marshal/codex-home/` with a symlink to `~/.codex/auth.json` and a `config.toml` holding only `[mcp_servers.capture]`, and runs codex with `CODEX_HOME` set to it, so no other server loads. That home has no project trust, so the server sets `default_tools_approval_mode = "approve"`; without it every MCP call is refused under `exec`.
 - Default runs pass an explicit empty server `args`, so a user config cannot enable decisions there.
 
 Read-only is enforced by tool restriction, not only by the prompt:

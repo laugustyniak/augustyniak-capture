@@ -169,7 +169,9 @@ case "$cli" in
       mkdir -p "$codex_home"
       chmod 700 "$codex_home"
       ln -sfn "${CODEX_HOME:-$HOME/.codex}/auth.json" "$codex_home/auth.json"
-      printf '[mcp_servers.capture]\ncommand = %s\nargs = [%s]\n' \
+      # No project trust in this home, so codex would ask to approve each
+      # MCP call, and exec refuses every ask. Only the capture server loads.
+      printf '[mcp_servers.capture]\ncommand = %s\nargs = [%s]\ndefault_tools_approval_mode = "approve"\n' \
         "$(toml_str "$mcp_bin")" "$toml_args" > "$codex_home/config.toml"
       export CODEX_HOME="$codex_home"
     fi
