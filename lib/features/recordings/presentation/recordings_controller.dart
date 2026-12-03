@@ -179,6 +179,10 @@ class RecordingsController extends ChangeNotifier {
     // How long a finished live take's processing waits for the provider's
     // result before falling back to the batch processor on the WAV.
     Duration liveResultTimeout = const Duration(seconds: 20),
+    // Test seam: opens the live take's WAV, so a failing disk can be injected.
+    @visibleForTesting
+    Future<WavStreamWriter> Function(File file, {required int sampleRate})?
+    liveWavOpener,
     // How long a hand edit waits before it is pushed, so a burst of field
     // edits is one sync run rather than one per blur.
     Duration editSyncDelay = const Duration(seconds: 2),
@@ -187,6 +191,7 @@ class RecordingsController extends ChangeNotifier {
            liveTranscription ??
            (() => const DisabledLiveTranscriptionService()),
        _liveResultTimeout = liveResultTimeout,
+       _liveWavOpener = liveWavOpener ?? _openLiveWav,
        _editSyncDelay = editSyncDelay,
        _repository = repository,
        _commandClient = commandClient,
@@ -438,6 +443,13 @@ class RecordingsController extends ChangeNotifier {
 
   final LiveTranscriptionService Function() _liveTranscription;
   final Duration _liveResultTimeout;
+  final Future<WavStreamWriter> Function(File file, {required int sampleRate})
+  _liveWavOpener;
+
+  static Future<WavStreamWriter> _openLiveWav(
+    File file, {
+    required int sampleRate,
+  }) => WavStreamWriter.open(file, sampleRate: sampleRate);
 
   /// What the capture screen shows while a live take runs; null when the take
   /// in progress is not live. Its own notifier for the reason [elapsedTicker]
@@ -2117,8 +2129,13 @@ class RecordingsController extends ChangeNotifier {
     WavStreamWriter? writer;
     _LiveTake? take;
     try {
-      writer = await WavStreamWriter.open(file, sampleRate: service.sampleRate);
-      take = _LiveTake(session: session, writer: writer, file: file);
+      writer = await _liveWavOpener(file, sampleRate: service.sampleRate);
+      take = _LiveTake(
+        session: session,
+        writer: writer,
+        file: file,
+        sampleRate: service.sampleRate,
+      );
       final Stream<Uint8List> stream = await _recorder
           .startStream(
             RecordConfig(
@@ -2405,6 +2422,19 @@ class RecordingsController extends ChangeNotifier {
       if (take != null) {
         await _closeLiveTakeAudio(take);
         stoppedPath = take.file.path;
+        if (take.writer.failed) {
+          // The session kept hearing the take, so a complete live transcript is
+          // still the only full record of it and is used as usual.
+          final int seconds =
+              take.writer.bytesWritten ~/ (take.sampleRate * 2);
+          _logSink.log(
+            'The audio file was truncated at ~$seconds s — a disk write '
+            'failed and the rest of the take was not saved. Only the live '
+            'transcript, if complete, covers the whole take.',
+            level: LogLevel.error,
+            recordingId: _activeId,
+          );
+        }
       }
       // Stopped here rather than in the teardown below so `durationMs` is the
       // length of the audio, not of the audio plus the two `stat` calls that
@@ -6267,7 +6297,14 @@ class RecordingsController extends ChangeNotifier {
 /// Everything one live take owns. A new instance per take, so a late callback
 /// from a finished take can only ever touch its own state.
 class _LiveTake {
-  _LiveTake({required this.session, required this.writer, required this.file});
+  _LiveTake({
+    required this.session,
+    required this.writer,
+    required this.file,
+    required this.sampleRate,
+  });
+
+  final int sampleRate;
 
   final LiveTranscriptionSession session;
   final WavStreamWriter writer;

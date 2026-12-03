@@ -8,6 +8,7 @@ import 'package:augustyniak_capture/features/logs/domain/log_event.dart';
 import 'package:augustyniak_capture/features/processing/domain/processor.dart';
 import 'package:augustyniak_capture/features/processing/domain/processor_registry.dart';
 import 'package:augustyniak_capture/features/recordings/data/recordings_repository.dart';
+import 'package:augustyniak_capture/features/recordings/data/wav_stream_writer.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_category.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_segment.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_type.dart';
@@ -142,6 +143,43 @@ class _Service implements LiveTranscriptionService {
   }
 }
 
+/// A file that refuses audio chunks (3200 bytes) after [okWrites] of them;
+/// the header and its size patch always go through.
+class _FailingRaf implements RandomAccessFile {
+  _FailingRaf(this._real, this.okWrites);
+  final RandomAccessFile _real;
+  int okWrites;
+  int attempts = 0;
+
+  @override
+  Future<RandomAccessFile> writeFrom(
+    List<int> buffer, [
+    int start = 0,
+    int? end,
+  ]) {
+    if (buffer.length != 3200) return _real.writeFrom(buffer, start, end);
+    attempts++;
+    if (okWrites-- <= 0) {
+      return Future<RandomAccessFile>.error(
+        const FileSystemException('disk full'),
+      );
+    }
+    return _real.writeFrom(buffer, start, end);
+  }
+
+  @override
+  Future<RandomAccessFile> flush() => _real.flush();
+  @override
+  Future<RandomAccessFile> setPosition(int position) =>
+      _real.setPosition(position);
+  @override
+  Future<RandomAccessFile> truncate(int length) => _real.truncate(length);
+  @override
+  Future<void> close() => _real.close();
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 class _BatchProcessor implements Processor {
   int calls = 0;
   @override
@@ -223,6 +261,7 @@ void main() {
     LiveTranscriptionService? live,
     Duration liveResultTimeout = const Duration(seconds: 5),
     _Repo? repository,
+    Future<WavStreamWriter> Function(File, {required int sampleRate})? opener,
   }) {
     return RecordingsController(
       repository: repository ?? repo,
@@ -232,6 +271,7 @@ void main() {
       enrichmentService: enrichment,
       liveTranscription: live == null ? null : () => live,
       liveResultTimeout: liveResultTimeout,
+      liveWavOpener: opener,
       processorRegistry: ProcessorRegistry(<CaptureType, Processor>{
         CaptureType.audioRecording: batch,
       }),
@@ -271,6 +311,49 @@ void main() {
         expect(enrichment.calls, 1);
         expect(enrichment.lastText, 'live text');
         expect(session.finishCalled, isTrue);
+        c.dispose();
+      },
+    );
+
+    test(
+      'a failed WAV write truncates the file, keeps live text and logs it',
+      () async {
+        late _FailingRaf raf;
+        final RecordingsController c = build(
+          live: service,
+          opener: (File file, {required int sampleRate}) async {
+            raf = _FailingRaf(await file.open(mode: FileMode.write), 2);
+            // Two good chunks; the third write fails.
+            await raf.writeFrom(Uint8List(WavStreamWriter.headerBytes));
+            return WavStreamWriter.forTesting(file, raf);
+          },
+        );
+        await c.initialize();
+        await c.startRecording();
+        for (int i = 0; i < 4; i++) {
+          recorder.pcm.add(_pcm(3200));
+        }
+        await _until(() => session.chunks == 4);
+        await c.stopRecording();
+        session.result.complete('live text');
+        await c.waitForProcessing();
+
+        final Recording item = c.recordings.single;
+        expect(
+          File(item.filePath).lengthSync(),
+          44 + 2 * 3200,
+          reason: 'a contiguous prefix: nothing after the hole',
+        );
+        expect(raf.attempts, 3, reason: '2 chunks, 1 failure, no more');
+        expect(item.transcript, 'live text');
+        expect(batch.calls, 0);
+        expect(
+          logs.lines.any(
+            (l) =>
+                l.level == LogLevel.error && l.message.contains('truncated at'),
+          ),
+          isTrue,
+        );
         c.dispose();
       },
     );

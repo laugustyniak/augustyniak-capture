@@ -127,6 +127,24 @@ void main() {
     await writer.close();
     expect(header(file).getUint32(40, Endian.little), 10);
   });
+
+  test('after a failed write nothing more is appended: a valid prefix', () async {
+    final RandomAccessFile real = await file.open(mode: FileMode.write);
+    await real.writeFrom(Uint8List(WavStreamWriter.headerBytes));
+    final _FlakyRaf flaky = _FlakyRaf(real);
+    final WavStreamWriter writer = WavStreamWriter.forTesting(file, flaky);
+    await writer.write(pcm(10, 1));
+    flaky.failNext = true;
+    await expectLater(writer.write(pcm(6, 2)), throwsA(isA<IOException>()));
+    // The next chunk would land after a hole: it is dropped, not written.
+    await writer.write(pcm(8, 3));
+    expect(writer.failed, isTrue);
+    await writer.close();
+    expect(writer.bytesWritten, 10);
+    expect(file.lengthSync(), 54, reason: 'header + the 10 counted bytes');
+    expect(file.readAsBytesSync().sublist(44), pcm(10, 1));
+    expect(header(file).getUint32(40, Endian.little), 10);
+  });
 }
 
 /// Delegates to a real file but can refuse the next write.

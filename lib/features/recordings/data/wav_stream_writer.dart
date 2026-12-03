@@ -28,6 +28,12 @@ class WavStreamWriter {
   Future<void> _tail = Future<void>.value();
   int _dataBytes = 0;
   bool _closed = false;
+  bool _failed = false;
+
+  /// A write failed. From then on chunks are dropped, because audio appended
+  /// after a hole would leave a file whose header sizes describe bytes that
+  /// are not contiguous: what is on disk stays a valid prefix of the take.
+  bool get failed => _failed;
 
   File get file => _file;
 
@@ -73,12 +79,19 @@ class WavStreamWriter {
 
   /// Appends [chunk] and flushes. Calls are serialised, so unawaited writes
   /// from a stream listener land in order. A write after [close] is dropped.
-  /// The returned future carries an IO failure: await it or catch it.
+  /// The returned future carries an IO failure: await it or catch it. Only the
+  /// first failure is reported; later chunks are dropped silently ([failed]).
   Future<void> write(Uint8List chunk) {
-    if (_closed) return Future<void>.value();
+    if (_closed || _failed) return Future<void>.value();
     final Future<void> next = _tail.then((_) async {
-      await _raf.writeFrom(chunk);
-      await _raf.flush();
+      if (_failed) return;
+      try {
+        await _raf.writeFrom(chunk);
+        await _raf.flush();
+      } catch (_) {
+        _failed = true;
+        rethrow;
+      }
       // Counted only once it is on disk: the sizes patched into the header at
       // close must describe bytes that exist.
       _dataBytes += chunk.length;
@@ -93,6 +106,12 @@ class WavStreamWriter {
     _closed = true;
     await _tail;
     try {
+      // A write that failed half way may have left bytes past the counted end.
+      if (_failed) {
+        try {
+          await _raf.truncate(headerBytes + _dataBytes);
+        } catch (_) {}
+      }
       final ByteData sizes = ByteData(4);
       sizes.setUint32(0, headerBytes - 8 + _dataBytes, Endian.little);
       await _raf.setPosition(4);
