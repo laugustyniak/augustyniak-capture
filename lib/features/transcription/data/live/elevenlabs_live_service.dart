@@ -41,11 +41,13 @@ class ElevenLabsLiveService extends LiveWsService {
       'model_id': (model?.trim().isNotEmpty ?? false)
           ? model!.trim()
           : 'scribe_v2_realtime',
-      'audio_format': 'pcm_$sampleRate',
       if (language?.trim().isNotEmpty ?? false)
         'language_code': language!.trim(),
-      'commit_strategy': 'manual',
       ...endpoint.queryParameters,
+      // Last: the audio format and the commit strategy are what this service
+      // sends and drives, so an endpoint URL cannot override them.
+      'audio_format': 'pcm_$sampleRate',
+      'commit_strategy': 'manual',
     },
   );
 

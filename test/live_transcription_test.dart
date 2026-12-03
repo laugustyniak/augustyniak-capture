@@ -195,6 +195,18 @@ void main() {
           },
         };
 
+    test('an endpoint cannot override the audio parameters', () {
+      final Uri uri = DeepgramLiveService(
+        endpoint: Uri.parse(
+          'wss://x.test/v1/listen?sample_rate=8000&encoding=mulaw&channels=2',
+        ),
+        finishTimeout: const Duration(seconds: 5),
+      ).buildUri();
+      expect(uri.queryParameters['sample_rate'], '16000');
+      expect(uri.queryParameters['encoding'], 'linear16');
+      expect(uri.queryParameters['channels'], '1');
+    });
+
     test('sends the token header and the query parameters', () async {
       open(service());
       await server.connected;
@@ -705,6 +717,17 @@ void main() {
           language: language,
           finishTimeout: const Duration(seconds: 5),
         );
+
+    test('an endpoint cannot override the audio parameters', () {
+      final Uri uri = ElevenLabsLiveService(
+        endpoint: Uri.parse(
+          'wss://x.test/v1/stt?audio_format=pcm_8000&commit_strategy=vad',
+        ),
+        finishTimeout: const Duration(seconds: 5),
+      ).buildUri();
+      expect(uri.queryParameters['audio_format'], 'pcm_16000');
+      expect(uri.queryParameters['commit_strategy'], 'manual');
+    });
 
     test('sends the xi-api-key header and the query parameters', () async {
       open(service());

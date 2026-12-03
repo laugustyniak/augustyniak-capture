@@ -36,13 +36,15 @@ class DeepgramLiveService extends LiveWsService {
     queryParameters: <String, String>{
       'model': (model?.trim().isNotEmpty ?? false) ? model!.trim() : 'nova-3',
       if (language?.trim().isNotEmpty ?? false) 'language': language!.trim(),
-      'encoding': 'linear16',
-      'sample_rate': '$sampleRate',
-      'channels': '1',
       'interim_results': 'true',
       'punctuate': 'true',
       'smart_format': 'true',
       ...endpoint.queryParameters,
+      // Last: these describe the bytes this service actually sends, so an
+      // endpoint URL cannot override them.
+      'encoding': 'linear16',
+      'sample_rate': '$sampleRate',
+      'channels': '1',
     },
   );
 
