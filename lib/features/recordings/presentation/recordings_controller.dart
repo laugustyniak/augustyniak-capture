@@ -78,11 +78,14 @@ import '../domain/media_opener.dart';
 import '../domain/capture_session.dart';
 import '../domain/note_vault.dart';
 import '../domain/recording.dart';
+import '../domain/camera_capture.dart';
 import '../domain/screenshot_taker.dart';
 import '../domain/upload_grouping.dart';
 import '../domain/recording_revision.dart';
 import '../domain/recording_tag.dart';
 import '../domain/route_record.dart';
+import '../domain/agent_decision.dart';
+import '../domain/recording_version.dart';
 import '../domain/suggested_route.dart';
 import '../../switchboard/domain/capture_facts.dart';
 import '../../switchboard/domain/capture_policy.dart';
@@ -132,6 +135,7 @@ class RecordingsController extends ChangeNotifier {
     ProcessorRegistry? processorRegistry,
     MediaPicker? mediaPicker,
     ScreenshotTaker screenshotTaker = const UnavailableScreenshotTaker(),
+    CameraCapture cameraCapture = const UnavailableCameraCapture(),
     AudioRecorder? recorder,
     AudioPlayer? player,
     GamificationController? gamificationController,
@@ -244,6 +248,7 @@ class RecordingsController extends ChangeNotifier {
        _mediaPicker = mediaPicker ?? const FilePickerMediaPicker(),
        _importer = MediaImporter(repository),
        _screenshotTaker = screenshotTaker,
+       _cameraCapture = cameraCapture,
        _recorder = recorder ?? AudioRecorder(),
        _player = player ?? AudioPlayer(),
        _gamificationController = gamificationController {
@@ -395,6 +400,7 @@ class RecordingsController extends ChangeNotifier {
   final MediaPicker _mediaPicker;
   final MediaImporter _importer;
   final ScreenshotTaker _screenshotTaker;
+  final CameraCapture _cameraCapture;
   late final ProcessorRegistry _registry;
 
   // All swappable at runtime from the Models/Config tabs. A swap only affects
@@ -470,6 +476,9 @@ class RecordingsController extends ChangeNotifier {
   Timer? _timer;
   List<Recording> _recordings = <Recording>[];
   bool _isRecording = false;
+  bool _isStartingRecording = false;
+  bool _cameraCaptureActive = false;
+  static const String _cameraOpenError = 'Close the camera first.';
   bool _isRecordingPaused = false;
   bool _isBusy = false;
   String? _activeFilePath;
@@ -1941,18 +1950,23 @@ class RecordingsController extends ChangeNotifier {
     );
   }
 
-  /// Set across the whole of [startRecording], which awaits several things
-  /// before `_isRecording` is true: a second call in that window (a hotkey
-  /// repeat, a double tap) would otherwise open a second recorder and session.
-  bool _isStarting = false;
-
   Future<void> startRecording({String? appendTo}) async {
-    if (_isStarting) return;
-    _isStarting = true;
+    // The camera page owns the microphone while it is open; two takers on one
+    // input fail in ways the user cannot act on, so say it instead.
+    if (_cameraCaptureActive) {
+      _error = _cameraOpenError;
+      notifyListeners();
+      return;
+    }
+    if (_isStartingRecording) return;
+    // Set before the first await: `_isRecording` only flips after the
+    // recorder has opened, and a camera capture started in that gap would
+    // otherwise find nothing to refuse.
+    _isStartingRecording = true;
     try {
       await _startRecording(appendTo: appendTo);
     } finally {
-      _isStarting = false;
+      _isStartingRecording = false;
     }
   }
 
@@ -3362,6 +3376,152 @@ class RecordingsController extends ChangeNotifier {
     return captured;
   }
 
+  /// Whether [capturePhoto] and [captureVideo] have a camera behind them.
+  bool get canCaptureCamera => _cameraCapture.isAvailable;
+
+  /// Take a photo as a new image capture, queued for OCR.
+  ///
+  /// Returns the new capture's id, or null when nothing was captured.
+  Future<String?> capturePhoto() => _captureFromCamera(
+    type: CaptureType.image,
+    mimeType: 'image/jpeg',
+    label: 'Photo',
+    take: _cameraCapture.takePhoto,
+  );
+
+  /// Record a video with sound as a new video capture, queued for the video
+  /// processor, which transcribes its audio track. [fromVoice] marks a voice
+  /// note recorded with the camera on; the capture is the same either way.
+  ///
+  /// Returns the new capture's id, or null when nothing was captured.
+  Future<String?> captureVideo({bool fromVoice = false}) => _captureFromCamera(
+    type: CaptureType.video,
+    mimeType: 'video/mp4',
+    label: fromVoice ? 'Voice note with camera' : 'Video',
+    take: _cameraCapture.startVideo,
+  );
+
+  /// The five capture steps, as [captureScreenshot] runs them, with the camera
+  /// as step 1: it writes straight to `<id>.<ext>` in the recordings directory,
+  /// the file is verified present and non-empty, the row is built `saved`,
+  /// persisted, and only then queued. A cancelled take — no file, or an empty
+  /// one — changes nothing and the empty file is removed.
+  Future<String?> _captureFromCamera({
+    required CaptureType type,
+    required String mimeType,
+    required String label,
+    required Future<String?> Function(File destination) take,
+  }) async {
+    if (!_initialized) {
+      if (!_indexUnreadable) {
+        _error = 'Captures are still loading — try again.';
+        notifyListeners();
+      }
+      return null;
+    }
+    if (_isRecording || _isStartingRecording) {
+      _error = 'Stop the current recording first.';
+      notifyListeners();
+      return null;
+    }
+    if (_isBusy) return null;
+    _isBusy = true;
+    _cameraCaptureActive = true;
+    _error = null;
+    notifyListeners();
+
+    String? captured;
+    File? destination;
+    // True once the camera handed back a finished take. Before that, whatever
+    // sits at [destination] is a half-written file; after it, the file is the
+    // user's capture and stays for `recoverOrphans` even if indexing fails.
+    bool taken = false;
+    try {
+      final String id = const Uuid().v4();
+      destination = await _repository.createSourceFile(
+        id,
+        RecordingsRepository.extensionFor(type, sourceMimeType: mimeType),
+      );
+      await take(destination);
+      taken = true;
+
+      final int sizeBytes = await destination.exists()
+          ? await destination.length()
+          : 0;
+      if (sizeBytes == 0) {
+        await _removeEmptyScreenshot(destination);
+        _logSink.log('$label cancelled.');
+        return null;
+      }
+
+      final Recording saved = Recording(
+        id: id,
+        filePath: destination.path,
+        createdAt: DateTime.now(),
+        durationMs: 0,
+        sizeBytes: sizeBytes,
+        status: RecordingStatus.saved,
+        type: type,
+        sourceMimeType: mimeType,
+        projectId: activeProjectId,
+        projectAuto: activeProjectId != null,
+      );
+
+      // Critical invariant: index only after the source is verified.
+      _recordings = <Recording>[saved, ..._recordings];
+      await _persistAll();
+      captured = id;
+      unawaited(_computeContentHash(id));
+      unawaited(_gamificationController?.onCaptureCreated(_recordings.length));
+      _logSink.log('$label saved · $sizeBytes B', recordingId: id);
+
+      await _enqueueProcessing(id);
+    } on CameraPermissionDeniedException catch (exception) {
+      _error = exception.message;
+      _logSink.log('Camera access refused.', level: LogLevel.error);
+      if (destination != null) await _deletePartialTake(destination);
+    } catch (exception) {
+      if (captured == null) {
+        if (destination != null) {
+          if (taken) {
+            await _removeEmptyScreenshot(destination);
+          } else {
+            await _deletePartialTake(destination);
+          }
+        }
+        _error = exception.toString();
+        _logSink.log('$label failed: $exception', level: LogLevel.error);
+      } else {
+        // On disk and in the queue, `saved`; only queuing it failed.
+        _error =
+            '$label saved, but it could not be queued for '
+            'processing: $exception';
+        _logSink.log(
+          '$label saved but not queued for processing: $exception',
+          level: LogLevel.error,
+          recordingId: captured,
+        );
+      }
+    } finally {
+      _isBusy = false;
+      _cameraCaptureActive = false;
+      // Set by the guard in `startRecording` while this capture was open.
+      if (_error == _cameraOpenError) _error = null;
+      notifyListeners();
+    }
+    return captured;
+  }
+
+  /// Deletes a take the camera never finished, whatever its size: a truncated
+  /// video is non-empty, and `recoverOrphans` would index it as a capture.
+  Future<void> _deletePartialTake(File file) async {
+    try {
+      if (await file.exists()) await file.delete();
+    } catch (_) {
+      // Best-effort, like [_removeEmptyScreenshot].
+    }
+  }
+
   /// Deletes [file] only when it holds nothing. A non-empty file is a
   /// screenshot that landed — if indexing it failed, it stays on disk for
   /// `recoverOrphans()` rather than being destroyed here.
@@ -3731,7 +3891,16 @@ class RecordingsController extends ChangeNotifier {
   /// accumulated: an occurrence finished late does not leave the next one
   /// already overdue. Calendar days rather than a fixed `Duration`, so a
   /// daily item keeps its hour across a DST change.
-  Future<void> _completeOccurrence(Recording recording, int every) async {
+  ///
+  /// An agent's `done` passes the [route] that says so and the [closure] it
+  /// is logged under; the user's DONE passes neither.
+  Future<void> _completeOccurrence(
+    Recording recording,
+    int every, {
+    RouteRecord? route,
+    ClosureKind? closure,
+    bool requireWritable = false,
+  }) async {
     final DateTime now = DateTime.now();
     final DateTime next = DateTime(
       now.year,
@@ -3742,11 +3911,21 @@ class RecordingsController extends ChangeNotifier {
     );
     await _update(
       recording.id,
-      (Recording item) => item.copyWith(resurfaceAt: next),
+      (Recording item) => item.copyWith(
+        resurfaceAt: next,
+        routes: route == null
+            ? item.routes
+            : <RouteRecord>[...item.routes, route],
+      ),
       source: RevisionSource.user,
+      requireWritable: requireWritable,
     );
     // After the persist, like every closure: the log may only lag the index.
-    await _history.recordOccurrence(recording, _closureKindFor(recording), now);
+    await _history.recordOccurrence(
+      recording,
+      closure ?? _closureKindFor(recording),
+      now,
+    );
     _logSink.log(
       'Occurrence done · returns ${next.toIso8601String()}.',
       recordingId: recording.id,
@@ -3817,10 +3996,44 @@ class RecordingsController extends ChangeNotifier {
   /// the consequence of having done it, which is what lets the queue drain
   /// as a side effect of the work instead of as a separate pass over it.
   Future<void> route(String id) async {
+    await _deliverAndClose(id);
+  }
+
+  /// The core of [route], reusable by [applyAgentDecision]. Returns the
+  /// delivery error text, or null once the capture is routed and closed.
+  ///
+  /// The user path ([by] null) sets `_error`, logs and notifies, exactly as
+  /// [route] always did. The agent path touches none of the controller's
+  /// user-facing state: nobody pressed anything, so there is nobody to show
+  /// an error to. Its failure goes back to the caller as the return value.
+  Future<String?> _deliverAndClose(String id, {AgentDecision? by}) async {
     final Recording recording = _recordings.firstWhere(
       (Recording item) => item.id == id,
     );
 
+    // One in-progress guard shared with handoff and send: a second delivery
+    // of the same capture while one is awaiting its router or its save would
+    // deliver twice. The agent path checked this before getting here, so only
+    // a user tap reaches the silent no-op - the holder closes the row.
+    if (!_handoffsInProgress.add(id)) {
+      _logSink.log(
+        'Route ignored: a delivery of this capture is already in progress.',
+        recordingId: id,
+      );
+      return null;
+    }
+    try {
+      return await _deliverGuarded(id, recording, by);
+    } finally {
+      _handoffsInProgress.remove(id);
+    }
+  }
+
+  Future<String?> _deliverGuarded(
+    String id,
+    Recording recording,
+    AgentDecision? by,
+  ) async {
     final RouteRecord record;
     try {
       // Through the same flattener the handoff sheet uses. Inlining a second
@@ -3828,27 +4041,181 @@ class RecordingsController extends ChangeNotifier {
       // that must agree, and no reason they would notice when they stop.
       record = await _captureRouter.route(_routedCapture(recording));
     } catch (exception) {
-      _error = exception.toString();
       _logSink.log(
         'Routing failed: $exception',
         level: LogLevel.error,
         recordingId: id,
       );
-      notifyListeners();
-      return;
+      if (by == null) {
+        _error = exception.toString();
+        notifyListeners();
+      }
+      return exception.toString();
     }
 
-    _error = null;
+    // The delivery awaited; a re-initialize may have found the index torn
+    // meanwhile. Throw so the drainer keeps the file; the retry re-delivers.
+    if (by != null) _requireWritable();
+
+    if (by != null && !_recordings.any((Recording item) => item.id == id)) {
+      // `_update` would silently do nothing for a missing row. The delivery
+      // really happened, so say so rather than report a clean apply.
+      _logSink.log(
+        'Agent decision ${by.decisionId}: capture deleted during delivery '
+        '(already delivered to ${record.target}).',
+        level: LogLevel.warn,
+        recordingId: id,
+      );
+      return 'deleted during delivery';
+    }
+
+    if (by == null) _error = null;
     await _update(
       id,
       (Recording item) => item.copyWith(
-        routes: <RouteRecord>[...item.routes, _stamped(item, record)],
+        routes: <RouteRecord>[
+          ...item.routes,
+          by == null ? _stamped(item, record) : _agentStamped(item, record, by),
+        ],
         isProcessedByUser: true,
         processedAt: record.at,
       ),
       closure: ClosureKind.route,
+      requireWritable: by != null,
     );
     _logSink.log('Routed to ${record.target}.', recordingId: id);
+    return null;
+  }
+
+  /// Applies a decision an external agent filed over MCP. The only writer of
+  /// agent decisions: everything goes through [_update], never a second path.
+  ///
+  /// Returns `applied` only after a persist that actually landed. When that
+  /// cannot be promised - not initialized, index unreadable (`_persistAll`
+  /// would return silently), or the repository throws - it throws, so the
+  /// drainer keeps the file and retries. A delivery that fails or is not
+  /// possible is a `rejected` outcome instead: retrying would not change it.
+  ///
+  /// If delivery succeeds and the persist then fails, the retry delivers
+  /// again. That window is accepted and documented.
+  Future<DecisionOutcome> applyAgentDecision(AgentDecision d) async {
+    if (!_initialized) {
+      throw StateError('Recordings are not loaded yet.');
+    }
+    _requireWritable();
+    // Before the closed and stale checks: a user route in flight has closed
+    // the row in memory without saving it, and an agent must not read that.
+    // Transient, so throw (the drainer keeps the file) rather than reject.
+    if (d.action != AgentDecisionAction.skip &&
+        _handoffsInProgress.contains(d.captureId)) {
+      throw StateError('A delivery of this capture is in progress.');
+    }
+    final int index = _recordings.indexWhere(
+      (Recording item) => item.id == d.captureId,
+    );
+    if (index < 0) return const DecisionOutcome.rejected('capture not found');
+    final Recording recording = _recordings[index];
+
+    // Replay is idempotent by decision id, even if the user reopened it.
+    final bool seen = recording.routes.any(
+      (RouteRecord r) => r.decision?.decisionId == d.decisionId,
+    );
+    if (seen || recording.isProcessedByUser) {
+      return const DecisionOutcome.alreadyClosed();
+    }
+    if (d.version != recordingVersion(recording)) {
+      return const DecisionOutcome.rejected('stale version');
+    }
+    if (recording.isScheduledAt(DateTime.now())) {
+      return const DecisionOutcome.rejected('scheduled for later');
+    }
+
+    switch (d.action) {
+      case AgentDecisionAction.skip:
+        _logSink.log(
+          'Agent skipped (${d.agent}): ${d.reason}',
+          recordingId: recording.id,
+        );
+        return const DecisionOutcome.applied();
+      case AgentDecisionAction.done:
+        final RouteRecord route = RouteRecord(
+          at: DateTime.now(),
+          kind: RouteKind.external,
+          target: d.agent,
+          decision: _agentDecision('agent', d),
+        );
+        final int? every = recording.repeatEveryDays;
+        if (every != null) {
+          await _completeOccurrence(
+            recording,
+            every,
+            route: route,
+            closure: ClosureKind.agent,
+            requireWritable: true,
+          );
+        } else {
+          await _update(
+            recording.id,
+            (Recording item) => item.copyWith(
+              routes: <RouteRecord>[...item.routes, route],
+              isProcessedByUser: true,
+              processedAt: route.at,
+            ),
+            closure: ClosureKind.agent,
+            requireWritable: true,
+          );
+        }
+        _logSink.log(
+          'Closed by ${d.agent}: ${d.reason}',
+          recordingId: recording.id,
+        );
+        return const DecisionOutcome.applied();
+      case AgentDecisionAction.routeFile:
+      case AgentDecisionAction.routeCommand:
+        final RouteKind want = d.action == AgentDecisionAction.routeFile
+            ? RouteKind.file
+            : RouteKind.command;
+        if (_captureRouter.resolvedKind(_routedCapture(recording)) != want) {
+          return const DecisionOutcome.rejected('kind unavailable');
+        }
+        final String? error = await _deliverAndClose(recording.id, by: d);
+        return error == null
+            ? const DecisionOutcome.applied()
+            : DecisionOutcome.rejected(error);
+    }
+  }
+
+  void _requireWritable() {
+    if (_indexUnreadable) {
+      throw StateError('The recordings index is unreadable; not writing.');
+    }
+  }
+
+  RouteDecision _agentDecision(String ruleId, AgentDecision d) => RouteDecision(
+    ruleId: ruleId,
+    reason: d.reason,
+    decidedBy: 'agent:${d.agent}',
+    did: d.did,
+    decisionId: d.decisionId,
+  );
+
+  /// [record] carrying an agent's decision. The Switchboard rule is borrowed
+  /// only when the agent did exactly what it proposed (the [_stamped] test);
+  /// every other case is the agent's own call and says so.
+  RouteRecord _agentStamped(
+    Recording item,
+    RouteRecord record,
+    AgentDecision d,
+  ) {
+    final SuggestedRoute? suggestion = item.suggestedRoute;
+    final bool followed =
+        suggestion != null &&
+        suggestion.auto &&
+        suggestion.ruleId != null &&
+        suggestion.kind.name == record.kind.name;
+    return record.withDecision(
+      _agentDecision(followed ? suggestion.ruleId! : 'agent', d),
+    );
   }
 
   /// The destinations a suggestion for [recording] may name: what [route] would
@@ -6104,6 +6471,7 @@ class RecordingsController extends ChangeNotifier {
       RouteKind.agent ||
       RouteKind.command ||
       RouteKind.assistant => ClosureKind.handoff,
+      RouteKind.external => ClosureKind.agent,
     };
   }
 
@@ -6190,6 +6558,7 @@ class RecordingsController extends ChangeNotifier {
     Recording Function(Recording) transform, {
     RevisionSource source = RevisionSource.processor,
     ClosureKind closure = ClosureKind.review,
+    bool requireWritable = false,
   }) async {
     // Captured before the map so the diff below compares the same item across
     // the transform. Every mutation in this class funnels through here, which
@@ -6210,7 +6579,7 @@ class RecordingsController extends ChangeNotifier {
     // Persist even after dispose: the drain can be mid-job when the shell tears
     // the page down, and the status it just computed still belongs on disk.
     try {
-      await _persistAll();
+      await _persistAll(requireWritable: requireWritable);
     } catch (_) {
       // A failed write is not a completed mutation. Restore the in-memory
       // snapshot so a rebuild cannot show state that never reached disk.
@@ -6259,11 +6628,19 @@ class RecordingsController extends ChangeNotifier {
   /// [expectShrink] announces a deliberate deletion to the repository's
   /// shrinking-index guard. Set *after* the wait below, so an older, longer
   /// list finishing its write cannot reset the expectation we just declared.
-  Future<void> _persistAll({bool expectShrink = false}) async {
+  ///
+  /// [requireWritable] (the agent path only) turns the silent refusal into a
+  /// [StateError], checked again after the wait, so the caller's rollback runs
+  /// and nobody reports an apply that never landed.
+  Future<void> _persistAll({
+    bool expectShrink = false,
+    bool requireWritable = false,
+  }) async {
     // The one place a refusal is worth more than a write. Every mutation in
     // this class funnels through here, so this single guard is what makes the
     // "unreadable index is never overwritten" promise unbypassable.
     if (_indexUnreadable) {
+      if (requireWritable) _requireWritable();
       _logSink.log(
         'Write refused — the recordings index could not be read; '
         'existing history is left untouched.',
@@ -6274,6 +6651,7 @@ class RecordingsController extends ChangeNotifier {
     while (_saveInFlight != null) {
       await _saveInFlight;
     }
+    if (requireWritable) _requireWritable();
     if (expectShrink) _repository.expectRowCount(_recordings.length);
     final Future<void> mine = _repository.saveAll(_recordings);
     _saveInFlight = mine;
