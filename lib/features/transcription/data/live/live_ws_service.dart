@@ -130,11 +130,13 @@ abstract class LiveWsService implements LiveTranscriptionService {
 class LiveWsSession implements LiveTranscriptionSession {
   LiveWsSession(this._service) : _state = LiveSessionState(_service.joiner) {
     _maxBufferedBytes = _service.sampleRate * 2 * _service.maxBufferedSeconds;
-    _connected = _connect();
+    // Before `_connect`, whose synchronous part can already call `_die`, which
+    // must find the timer to cancel it.
     final Duration? interval = _service.keepAliveInterval;
     if (interval != null) {
       _keepAlive = Timer.periodic(interval, (_) => _onKeepAlive());
     }
+    _connected = _connect();
   }
 
   final LiveWsService _service;
@@ -164,11 +166,11 @@ class LiveWsSession implements LiveTranscriptionSession {
   Stream<LiveTranscript> get updates => _updates.stream;
 
   Future<bool> _connect() async {
-    final Future<WebSocket> attempt = WebSocket.connect(
-      _service.buildUri().toString(),
-      headers: _service.headers(),
-    );
     try {
+      final Future<WebSocket> attempt = WebSocket.connect(
+        _service.buildUri().toString(),
+        headers: _service.headers(),
+      );
       final WebSocket socket;
       try {
         socket = await attempt.timeout(_service.connectTimeout);

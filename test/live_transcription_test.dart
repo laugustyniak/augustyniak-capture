@@ -88,6 +88,19 @@ Uint8List _pcm(int bytes, [int fill = 1]) =>
 Map<String, dynamic> _json(String text) =>
     jsonDecode(text) as Map<String, dynamic>;
 
+/// An adapter whose request cannot even be built.
+class _ThrowingUriService extends OpenAiLiveService {
+  _ThrowingUriService() : super(endpoint: Uri.parse('wss://example.invalid/'));
+
+  @override
+  Uri buildUri() => throw StateError('no uri');
+
+  @override
+  Duration? get keepAliveInterval => const Duration(milliseconds: 20);
+  @override
+  Object? get keepAliveMessage => 'ping';
+}
+
 void main() {
   late _Server server;
   late List<LiveTranscriptionSession> sessions;
@@ -109,6 +122,31 @@ void main() {
     sessions.add(session);
     return session;
   }
+
+  group('a request that cannot be built', () {
+    test('is a failed session, not an unhandled async error', () async {
+      final List<Object> uncaught = <Object>[];
+      final List<LiveTranscript> seen = <LiveTranscript>[];
+      Object? finishError;
+      await runZonedGuarded(() async {
+        final LiveTranscriptionSession session = _ThrowingUriService().start();
+        session.updates.listen(seen.add);
+        try {
+          await session.finish();
+        } catch (e) {
+          finishError = e;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+      }, (Object e, StackTrace _) => uncaught.add(e));
+      expect(uncaught, isEmpty);
+      expect(finishError, isA<LiveTranscriptionIncomplete>());
+      expect(
+        (finishError! as LiveTranscriptionIncomplete).reason,
+        'connection failed',
+        reason: 'the sync throw is a failed connect, not a missing signal',
+      );
+    });
+  });
 
   group('the disabled seam', () {
     test('is unavailable and refuses to start', () {
