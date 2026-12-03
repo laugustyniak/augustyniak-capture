@@ -63,7 +63,12 @@ class _Logs implements LogSink {
 }
 
 class _Recorder implements AudioRecorder {
-  final StreamController<Uint8List> pcm = StreamController<Uint8List>();
+  /// While set, cancelling the PCM subscription does not finish: the take's
+  /// teardown is then still in flight, as it is on a slow platform stream.
+  Completer<void>? cancelGate;
+  late final StreamController<Uint8List> pcm = StreamController<Uint8List>(
+    onCancel: () => cancelGate?.future,
+  );
   int startCalls = 0;
   int streamCalls = 0;
   Object? streamError;
@@ -178,6 +183,19 @@ class _FailingRaf implements RandomAccessFile {
   Future<void> close() => _real.close();
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// `startStream` answers only when the test lets it.
+class _GatedRecorder extends _Recorder {
+  final Completer<void> _gate = Completer<void>();
+  void release() => _gate.complete();
+
+  @override
+  Future<Stream<Uint8List>> startStream(RecordConfig config) async {
+    streamCalls++;
+    await _gate.future;
+    return pcm.stream;
+  }
 }
 
 class _BatchProcessor implements Processor {
@@ -358,6 +376,49 @@ void main() {
       },
     );
 
+    test('disposing while the live result is awaited cancels the session', () async {
+      final RecordingsController c = build(live: service);
+      await recordLiveTake(c);
+      await _until(
+        () => c.recordings.single.status == RecordingStatus.transcribing,
+      );
+      c.dispose();
+      expect(session.cancelled, isTrue);
+    });
+
+    test('a second start while the first is still starting is ignored', () async {
+      final _GatedRecorder gated = _GatedRecorder();
+      recorder = gated;
+      final RecordingsController c = build(live: service);
+      await c.initialize();
+      final Future<void> first = c.startRecording();
+      await _until(() => gated.streamCalls == 1);
+      final Future<void> second = c.startRecording();
+      gated.release();
+      await Future.wait(<Future<void>>[first, second]);
+
+      expect(service.starts, 1);
+      expect(gated.streamCalls, 1);
+      expect(c.isRecording, isTrue);
+      await c.stopRecording();
+      c.dispose();
+    });
+
+    test('a late session update after dispose does not touch the ticker', () async {
+      recorder.cancelGate = Completer<void>();
+      final RecordingsController c = build(live: service);
+      await c.initialize();
+      await c.startRecording();
+      final List<Object> uncaught = <Object>[];
+      await runZonedGuarded(() async {
+        c.dispose();
+        session.emit(const LiveTranscript(committed: 'late'));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }, (Object e, StackTrace _) => uncaught.add(e));
+      expect(uncaught, isEmpty);
+      recorder.cancelGate!.complete();
+    });
+
     test('empty live text falls back to the batch processor', () async {
       final RecordingsController c = build(live: service);
       await recordLiveTake(c);
@@ -406,6 +467,7 @@ void main() {
       expect(batch.calls, 1);
       expect(c.recordings.single.status, RecordingStatus.completed);
       expect(c.recordings.single.transcript, 'batch text');
+      expect(session.cancelled, isTrue, reason: 'no idle socket is left open');
       c.dispose();
     });
 
@@ -614,6 +676,7 @@ void main() {
           () => c.recordings.single.status == RecordingStatus.transcribing,
         );
         await c.deleteRecording(id);
+        expect(session.cancelled, isTrue, reason: 'the session is let go');
         session.result.complete('late text');
         await c.waitForProcessing();
 

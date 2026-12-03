@@ -464,7 +464,7 @@ class RecordingsController extends ChangeNotifier {
   /// A finished live take's text, by capture id, awaited by [_processOne]. A
   /// restart loses it and the item falls back to the batch processor by itself.
   /// Null in a value means the session could not vouch for its text.
-  final Map<String, Future<String?>> _liveResults = <String, Future<String?>>{};
+  final Map<String, _LiveResult> _liveResults = <String, _LiveResult>{};
   bool _loggedLiveAppend = false;
   StreamSubscription<Amplitude>? _amplitudeSub;
   Timer? _timer;
@@ -1941,7 +1941,22 @@ class RecordingsController extends ChangeNotifier {
     );
   }
 
+  /// Set across the whole of [startRecording], which awaits several things
+  /// before `_isRecording` is true: a second call in that window (a hotkey
+  /// repeat, a double tap) would otherwise open a second recorder and session.
+  bool _isStarting = false;
+
   Future<void> startRecording({String? appendTo}) async {
+    if (_isStarting) return;
+    _isStarting = true;
+    try {
+      await _startRecording(appendTo: appendTo);
+    } finally {
+      _isStarting = false;
+    }
+  }
+
+  Future<void> _startRecording({String? appendTo}) async {
     // Before the first load the list is empty, not right: persisting now would
     // overwrite recordings.json with just this capture (see addTextNote).
     if (!_initialized) {
@@ -2540,16 +2555,20 @@ class RecordingsController extends ChangeNotifier {
       // answers null and `_processOne` runs the processor on the WAV.
       if (take != null) {
         take.handedOff = true;
-        _liveResults[saved.id] = take.session.finish().then<String?>(
-          (String text) => text,
-          onError: (Object exception) {
-            _logSink.log(
-              'Live transcript unusable — transcribing after stop: $exception',
-              level: LogLevel.warn,
-              recordingId: saved.id,
-            );
-            return null;
-          },
+        _liveResults[saved.id] = _LiveResult(
+          take.session,
+          take.session.finish().then<String?>(
+            (String text) => text,
+            onError: (Object exception) {
+              _logSink.log(
+                'Live transcript unusable — transcribing after stop: '
+                '$exception',
+                level: LogLevel.warn,
+                recordingId: saved.id,
+              );
+              return null;
+            },
+          ),
         );
       }
 
@@ -2782,7 +2801,7 @@ class RecordingsController extends ChangeNotifier {
     String id, {
     required Future<void> Function(Recording item) dispose,
   }) async {
-    _liveResults.remove(id);
+    _dropLiveResult(id);
     if (_indexUnreadable) {
       _error =
           'Deletion is disabled — the recordings index could not be read, so '
@@ -5224,15 +5243,31 @@ class RecordingsController extends ChangeNotifier {
     }
   }
 
+  /// Forgets [id]'s pending live result and closes its session.
+  void _dropLiveResult(String id) {
+    final _LiveResult? pending = _liveResults.remove(id);
+    if (pending != null) unawaited(pending.cancel());
+  }
+
   /// The live text for [id], consumed once, or null to run the processor.
   Future<String?> _takeLiveText(String id) async {
-    final Future<String?>? pending = _liveResults.remove(id);
+    // Left in the map while awaited, so a delete or a dispose during the wait
+    // can still reach the session and close its socket.
+    final _LiveResult? pending = _liveResults[id];
     if (pending == null) return null;
     String? text;
     try {
-      text = await pending.timeout(_liveResultTimeout, onTimeout: () => null);
+      text = await pending.text.timeout(
+        _liveResultTimeout,
+        onTimeout: () {
+          unawaited(pending.cancel());
+          return null;
+        },
+      );
     } catch (_) {
       text = null;
+    } finally {
+      _liveResults.remove(id);
     }
     if (text == null || text.trim().isEmpty) {
       _logSink.log(
@@ -6263,7 +6298,14 @@ class RecordingsController extends ChangeNotifier {
     _levelTicker.dispose();
     final _LiveTake? liveTake = _liveTake;
     _liveTake = null;
+    // Synchronously: `_abandonLiveTake` cancels this after awaiting the audio
+    // stream's teardown, and an update landing in that gap would hit the
+    // notifier disposed on the next line.
+    unawaited(liveTake?.updatesSub?.cancel());
     if (liveTake != null) unawaited(_abandonLiveTake(liveTake));
+    for (final _LiveResult pending in _liveResults.values) {
+      unawaited(pending.cancel());
+    }
     _liveResults.clear();
     _liveTicker.dispose();
     _playerCompleteSub?.cancel();
@@ -6291,6 +6333,21 @@ class RecordingsController extends ChangeNotifier {
     // notification outlives the app that posted it.
     if (_isRecording) _endCaptureSession();
     super.dispose();
+  }
+}
+
+/// A finished take's pending live text, with the session that will produce it
+/// so that dropping the result can also close the socket.
+class _LiveResult {
+  _LiveResult(this.session, this.text);
+
+  final LiveTranscriptionSession session;
+  final Future<String?> text;
+
+  Future<void> cancel() async {
+    try {
+      await session.cancel();
+    } catch (_) {}
   }
 }
 
