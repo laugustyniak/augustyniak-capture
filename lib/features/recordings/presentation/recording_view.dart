@@ -495,17 +495,30 @@ class _LiveTranscriptPanel extends StatelessWidget {
                 if (empty && !live.failed)
                   Text('listening…', style: ConsoleText.micro)
                 else if (!empty)
-                  Text.rich(
-                    TextSpan(
-                      children: <InlineSpan>[
-                        TextSpan(text: live.committed, style: base),
-                        if (live.committed.isNotEmpty && live.partial.isNotEmpty)
-                          TextSpan(text: ' ', style: base),
+                  // Bounded, and anchored at the end: a long take must not push
+                  // the controls off screen, and what the user wants to see is
+                  // the words just spoken.
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: MediaQuery.sizeOf(context).height * 0.25,
+                    ),
+                    child: SingleChildScrollView(
+                      key: const ValueKey<String>('live-transcript'),
+                      reverse: true,
+                      child: Text.rich(
                         TextSpan(
-                          text: live.partial,
-                          style: base.copyWith(color: Console.dim),
+                          children: <InlineSpan>[
+                            TextSpan(text: live.committed, style: base),
+                            if (live.committed.isNotEmpty &&
+                                live.partial.isNotEmpty)
+                              TextSpan(text: ' ', style: base),
+                            TextSpan(
+                              text: live.partial,
+                              style: base.copyWith(color: Console.dim),
+                            ),
+                          ],
                         ),
-                      ],
+                      ),
                     ),
                   ),
               ],

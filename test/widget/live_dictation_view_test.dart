@@ -171,4 +171,35 @@ void main() {
 
     await leave(tester, controller);
   });
+
+  testWidgets('a long transcript is bounded and keeps its tail in view', (
+    WidgetTester tester,
+  ) async {
+    final _Session session = _Session();
+    final RecordingsController controller = await startLive(tester, session);
+
+    final String long = '${List<String>.filled(500, 'słowo').join(' ')} KONIEC';
+    await push(tester, session, LiveTranscript(committed: long));
+
+    final Finder scroll = find.byKey(const ValueKey<String>('live-transcript'));
+    final Rect viewport = tester.getRect(scroll);
+    final double screen = tester.view.physicalSize.height /
+        tester.view.devicePixelRatio;
+    expect(viewport.height, lessThanOrEqualTo(screen * 0.3));
+
+    final Finder text = find.descendant(
+      of: scroll,
+      matching: find.byType(RichText),
+    );
+    final Rect body = tester.getRect(text);
+    expect(body.height, greaterThan(viewport.height), reason: 'it overflows');
+    expect(
+      body.bottom,
+      closeTo(viewport.bottom, 0.5),
+      reason: 'the newest words sit at the bottom edge of the viewport',
+    );
+    expect(tester.takeException(), isNull);
+
+    await leave(tester, controller);
+  });
 }
