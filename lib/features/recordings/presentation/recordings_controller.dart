@@ -2210,6 +2210,11 @@ class RecordingsController extends ChangeNotifier {
     } catch (_) {
       if (take != null) {
         await _abandonLiveTake(take);
+        // A `startStream` that timed out may still be mid-start; the m4a
+        // fallback's `start()` would then race it. Best effort and bounded.
+        try {
+          await _recorder.stop().timeout(_recorderTimeout);
+        } catch (_) {}
       } else {
         unawaited(session.cancel().catchError((Object _) {}));
         try {

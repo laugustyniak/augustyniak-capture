@@ -198,6 +198,23 @@ class _GatedRecorder extends _Recorder {
   }
 }
 
+/// Records the order of `start`/`stop` calls around a gated `startStream`.
+class _OrderedGatedRecorder extends _GatedRecorder {
+  final List<String> calls = <String>[];
+
+  @override
+  Future<void> start(RecordConfig config, {required String path}) {
+    calls.add('start');
+    return super.start(config, path: path);
+  }
+
+  @override
+  Future<String?> stop() {
+    calls.add('stop');
+    return super.stop();
+  }
+}
+
 class _BatchProcessor implements Processor {
   int calls = 0;
   @override
@@ -277,6 +294,7 @@ void main() {
 
   RecordingsController build({
     LiveTranscriptionService? live,
+    Duration recorderTimeout = const Duration(seconds: 8),
     Duration liveResultTimeout = const Duration(seconds: 5),
     _Repo? repository,
     Future<WavStreamWriter> Function(File, {required int sampleRate})? opener,
@@ -289,6 +307,7 @@ void main() {
       enrichmentService: enrichment,
       liveTranscription: live == null ? null : () => live,
       liveResultTimeout: liveResultTimeout,
+      recorderTimeout: recorderTimeout,
       liveWavOpener: opener,
       processorRegistry: ProcessorRegistry(<CaptureType, Processor>{
         CaptureType.audioRecording: batch,
@@ -606,6 +625,36 @@ void main() {
         expect(c.recordings.single.status, RecordingStatus.completed);
         expect(batch.calls, 1);
         expect(session.finishCalled, isFalse);
+        c.dispose();
+      },
+    );
+
+    test(
+      'a startStream that times out is stopped before the m4a fallback starts',
+      () async {
+        final _OrderedGatedRecorder gated = _OrderedGatedRecorder();
+        recorder = gated;
+        final RecordingsController c = build(
+          live: service,
+          recorderTimeout: const Duration(milliseconds: 50),
+        );
+        await c.initialize();
+        await c.startRecording();
+
+        expect(c.isRecording, isTrue);
+        expect(gated.calls.take(2), <String>['stop', 'start']);
+        expect(p.extension(File(gated.path!).path), '.m4a');
+
+        // The wedged start finally answers: nobody may be listening to it.
+        gated.release();
+        await _until(() => gated.streamCalls == 1);
+        await Future<void>.delayed(Duration.zero);
+        expect(gated.pcm.hasListener, isFalse);
+
+        await c.stopRecording();
+        await c.waitForProcessing();
+        expect(p.extension(c.recordings.single.filePath), '.m4a');
+        expect(batch.calls, 1);
         c.dispose();
       },
     );
