@@ -53,6 +53,14 @@ Errors that reach the agent are fixed, generic messages (`Capture store unavaila
 
 ## Decisions (`--allow-decisions`)
 
+| Flag | Meaning |
+| --- | --- |
+| `--allow-decisions` | list and allow `submit_decision` |
+| `--receipts <file>` | per-run budget file: one `<decisionId> <captureId> <action>` line per landed decision |
+| `--max-decisions N` | cap per run, positive integer. `--receipts` and `--max-decisions` go together and only with `--allow-decisions`, otherwise exit 64 |
+
+The cap lives in `CaptureTools`: a slot is reserved synchronously (receipt lines plus in-flight calls), a call at the cap is a tool error mentioning the cap, a failed write releases the slot and appends nothing. A restarted server reads the same file, so the budget is per run. `tool/marshal.sh --apply` owns the file (in its state dir, never under `decisions/`, whose non-uuid names the drainer rejects).
+
 `submit_decision` writes `decisions/<uuid>.json` (`AgentDecision`, `recordings/domain/agent_decision.dart`, shared by server and app so the schema cannot drift) as `.tmp` then rename, in `dirname(--db)/decisions`. A symlinked `decisions/` is refused. The server never opens the database to write and does not check that the id exists; the app does. `next_open_captures` hides a capture with a pending file even without the flag.
 
 The app's `DecisionDrainer` (`recordings/data/decision_drainer.dart`, shaped like `InboxDrainer`) drains `<application-support>/decisions` after load, on resume and every 30 s on desktop, and calls `RecordingsController.applyAgentDecision`. The directory is writable by any local process, so every file is untrusted: the name must be a uuid equal to `decisionId`, at most 64 KB, not a symlink, and a valid `AgentDecision`; anything else, and any decision the controller rejects, moves to `decisions/rejected/<name>` with `<uuid>.reason.txt`, never read again. A file is deleted only after `applied` or `alreadyClosed`; an apply that throws (not initialized, unreadable index, a write that did not land) keeps it for the next pass.
