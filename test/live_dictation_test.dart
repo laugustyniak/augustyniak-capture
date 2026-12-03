@@ -334,6 +334,43 @@ void main() {
     );
 
     test(
+      'a truncated WAV with no usable live text ends completed but flagged',
+      () async {
+        final RecordingsController c = build(
+          live: service,
+          opener: (File file, {required int sampleRate}) async {
+            final _FailingRaf raf = _FailingRaf(
+              await file.open(mode: FileMode.write),
+              2,
+            );
+            await raf.writeFrom(Uint8List(WavStreamWriter.headerBytes));
+            return WavStreamWriter.forTesting(file, raf);
+          },
+        );
+        await c.initialize();
+        await c.startRecording();
+        for (int i = 0; i < 4; i++) {
+          recorder.pcm.add(_pcm(3200));
+        }
+        await _until(() => session.chunks == 4);
+        await c.stopRecording();
+        session.result.completeError(const LiveTranscriptionIncomplete());
+        await c.waitForProcessing();
+
+        final Recording item = c.recordings.single;
+        expect(batch.calls, 1);
+        expect(item.transcript, 'batch text', reason: 'the prefix is kept');
+        expect(item.status, RecordingStatus.completed);
+        expect(
+          item.error,
+          'Audio truncated at ~0 s (disk write failed); the transcript '
+          'covers only the saved part.',
+        );
+        c.dispose();
+      },
+    );
+
+    test(
       'a failed WAV write truncates the file, keeps live text and logs it',
       () async {
         late _FailingRaf raf;
@@ -365,6 +402,7 @@ void main() {
         expect(raf.attempts, 3, reason: '2 chunks, 1 failure, no more');
         expect(item.transcript, 'live text');
         expect(batch.calls, 0);
+        expect(item.error, isNull);
         expect(
           logs.lines.any(
             (l) =>

@@ -471,6 +471,11 @@ class RecordingsController extends ChangeNotifier {
   /// restart loses it and the item falls back to the batch processor by itself.
   /// Null in a value means the session could not vouch for its text.
   final Map<String, _LiveResult> _liveResults = <String, _LiveResult>{};
+
+  /// Captures whose WAV was cut short by a failed disk write and whose text
+  /// then came from the batch processor: the transcript covers only the saved
+  /// prefix. Value is the seconds that were saved; read once, at completion.
+  final Map<String, int> _truncatedBatch = <String, int>{};
   bool _loggedLiveAppend = false;
   StreamSubscription<Amplitude>? _amplitudeSub;
   Timer? _timer;
@@ -2391,6 +2396,7 @@ class RecordingsController extends ChangeNotifier {
     notifyListeners();
 
     final _LiveTake? take = _liveTake;
+    int? truncatedSeconds;
     try {
       String? stoppedPath;
       // Held rather than dropped: if the salvage below finds nothing, this is
@@ -2452,12 +2458,11 @@ class RecordingsController extends ChangeNotifier {
         await _closeLiveTakeAudio(take);
         stoppedPath = take.file.path;
         if (take.writer.failed) {
+          truncatedSeconds = take.writer.bytesWritten ~/ (take.sampleRate * 2);
           // The session kept hearing the take, so a complete live transcript is
           // still the only full record of it and is used as usual.
-          final int seconds =
-              take.writer.bytesWritten ~/ (take.sampleRate * 2);
           _logSink.log(
-            'The audio file was truncated at ~$seconds s — a disk write '
+            'The audio file was truncated at ~$truncatedSeconds s — a disk write '
             'failed and the rest of the take was not saved. Only the live '
             'transcript, if complete, covers the whole take.',
             level: LogLevel.error,
@@ -2570,6 +2575,7 @@ class RecordingsController extends ChangeNotifier {
       if (take != null) {
         take.handedOff = true;
         _liveResults[saved.id] = _LiveResult(
+          truncatedSeconds,
           take.session,
           take.session.finish().then<String?>(
             (String text) => text,
@@ -5519,12 +5525,23 @@ class RecordingsController extends ChangeNotifier {
           return;
         }
 
+        // Completed, not failed: the prefix transcript is real text and a retry
+        // would only transcribe the same prefix again. The card and the focus
+        // view show `error` whatever the status, so the cut is not silent.
+        final int? truncated = _truncatedBatch.remove(id);
         await _update(
           id,
-          (Recording item) => item.copyWith(
-            status: RecordingStatus.completed,
-            clearError: true,
-          ),
+          (Recording item) => truncated == null
+              ? item.copyWith(
+                  status: RecordingStatus.completed,
+                  clearError: true,
+                )
+              : item.copyWith(
+                  status: RecordingStatus.completed,
+                  error:
+                      'Audio truncated at ~$truncated s (disk write failed); '
+                      'the transcript covers only the saved part.',
+                ),
         );
         // Re-read *after* the write, never across it: `_update` awaits the
         // persist, and a delete landing in that window shrinks the list — an
@@ -5637,6 +5654,8 @@ class RecordingsController extends ChangeNotifier {
       _liveResults.remove(id);
     }
     if (text == null || text.trim().isEmpty) {
+      final int? saved = pending.truncatedSeconds;
+      if (saved != null) _truncatedBatch[id] = saved;
       _logSink.log(
         'No usable live transcript — transcribing the recording.',
         recordingId: id,
@@ -6717,8 +6736,10 @@ class RecordingsController extends ChangeNotifier {
 /// A finished take's pending live text, with the session that will produce it
 /// so that dropping the result can also close the socket.
 class _LiveResult {
-  _LiveResult(this.session, this.text);
+  _LiveResult(this.truncatedSeconds, this.session, this.text);
 
+  /// Seconds saved when the WAV write failed; null for a complete file.
+  final int? truncatedSeconds;
   final LiveTranscriptionSession session;
   final Future<String?> text;
 
