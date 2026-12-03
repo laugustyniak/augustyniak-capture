@@ -30,6 +30,8 @@ class ElevenLabsLiveService extends LiveWsService {
     'session_started',
     'partial_transcript',
     'committed_transcript',
+    // Only sent when timestamps are requested, which this adapter never does;
+    // it would repeat the commit just before it, so it is ignored.
     'committed_transcript_with_timestamps',
   };
 
@@ -82,7 +84,6 @@ class ElevenLabsLiveService extends LiveWsService {
       case 'partial_transcript':
         state.partial = text;
       case 'committed_transcript':
-      case 'committed_transcript_with_timestamps':
         state.commit(text);
         state.partial = '';
         // Clamped: an answer nobody asked for must not cancel a commit that is
@@ -123,8 +124,6 @@ class ElevenLabsLiveService extends LiveWsService {
   @override
   bool isTerminal(Map<String, dynamic> message, LiveSessionState state) {
     final String type = message['message_type']?.toString() ?? '';
-    return (type == 'committed_transcript' ||
-            type == 'committed_transcript_with_timestamps') &&
-        _count(state, 'pending') <= 0;
+    return type == 'committed_transcript' && _count(state, 'pending') <= 0;
   }
 }

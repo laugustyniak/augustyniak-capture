@@ -230,18 +230,28 @@ class LiveWsSession implements LiveTranscriptionSession {
   }
 
   void _onData(dynamic data) {
+    if (_dead || _closed) return;
+    // Every provider speaks JSON text frames only; a binary frame carries no
+    // words and is ignored.
     if (data is! String) return;
+    // The reason names no payload: a provider frame may hold the user's words.
+    const String unreadable = 'unreadable provider message';
     final Map<String, dynamic> message;
     try {
       final dynamic decoded = jsonDecode(data);
-      if (decoded is! Map<String, dynamic>) return;
+      if (decoded is! Map<String, dynamic>) {
+        _state.incomplete ??= unreadable;
+        return;
+      }
       message = decoded;
     } catch (_) {
+      _state.incomplete ??= unreadable;
       return;
     }
     try {
       _service.handle(message, _state);
     } catch (_) {
+      _state.incomplete ??= unreadable;
       return;
     }
     if (_state.error != null) {

@@ -8,6 +8,7 @@ import 'package:augustyniak_capture/features/transcription/data/live/elevenlabs_
 import 'package:augustyniak_capture/features/transcription/data/live/live_provider_factory.dart';
 import 'package:augustyniak_capture/features/transcription/data/live/openai_live_service.dart';
 import 'package:augustyniak_capture/features/transcription/data/live/soniox_live_service.dart';
+import 'package:augustyniak_capture/features/transcription/data/live/live_ws_service.dart';
 import 'package:augustyniak_capture/features/transcription/domain/live_transcription.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -99,6 +100,18 @@ class _ThrowingUriService extends OpenAiLiveService {
   Duration? get keepAliveInterval => const Duration(milliseconds: 20);
   @override
   Object? get keepAliveMessage => 'ping';
+}
+
+/// An adapter whose `handle` throws on a marker message.
+class _ThrowingHandleService extends ElevenLabsLiveService {
+  _ThrowingHandleService({required super.endpoint})
+    : super(finishTimeout: const Duration(seconds: 5));
+
+  @override
+  void handle(Map<String, dynamic> message, LiveSessionState state) {
+    if (message['message_type'] == 'boom') throw StateError('bad message');
+    super.handle(message, state);
+  }
 }
 
 void main() {
@@ -725,6 +738,87 @@ void main() {
       expect(frame['sample_rate'], 16000);
     });
 
+    group('a provider frame that cannot be read', () {
+      Future<void> expectIncomplete(
+        LiveTranscriptionService svc,
+        void Function(_Server s) damage,
+      ) async {
+        final LiveTranscriptionSession session = open(svc);
+        server.onFrame = (_Server s, Object frame) {
+          if (frame is String && _json(frame)['commit'] == true) {
+            damage(s);
+            s.send(<String, Object?>{
+              'message_type': 'committed_transcript',
+              'text': 'reszta',
+            });
+          }
+        };
+        await server.connected;
+        session.addAudio(_pcm(4800));
+        await expectLater(
+          session.finish().timeout(const Duration(seconds: 3)),
+          throwsA(
+            isA<LiveTranscriptionIncomplete>().having(
+              (LiveTranscriptionIncomplete e) => e.toString(),
+              'reason',
+              contains('unreadable provider message'),
+            ),
+          ),
+        );
+      }
+
+      test('malformed JSON makes finish throw', () async {
+        await expectIncomplete(
+          service(),
+          (_Server s) => s.socket!.add('{"message_type": "committed_tra'),
+        );
+      });
+
+      test('a JSON frame that is not an object makes finish throw', () async {
+        await expectIncomplete(
+          service(),
+          (_Server s) => s.socket!.add('["committed_transcript"]'),
+        );
+      });
+
+      test('a throw from handle makes finish throw', () async {
+        await expectIncomplete(
+          _ThrowingHandleService(endpoint: server.uri),
+          (_Server s) => s.send(<String, Object?>{'message_type': 'boom'}),
+        );
+      });
+
+      test('frames right behind a fatal error do not undo the failure', () async {
+        final LiveTranscriptionSession session = open(service());
+        final List<LiveTranscript> seen = <LiveTranscript>[];
+        session.updates.listen(seen.add);
+        await server.connected;
+        // Back to back, so the later frames reach the client in the same read
+        // as the error that drops it.
+        server.send(<String, Object?>{
+          'message_type': 'error',
+          'error': 'quota',
+        });
+        server.send(<String, Object?>{
+          'message_type': 'partial_transcript',
+          'text': 'spoznione',
+        });
+        server.send(<String, Object?>{
+          'message_type': 'committed_transcript',
+          'text': 'spoznione',
+        });
+        await _until(
+          () => seen.any((LiveTranscript t) => t.failed),
+          what: 'failed',
+        );
+        // A negative: nothing observable arrives, so this one wait is a grace
+        // period for loopback delivery, not a poll for a condition.
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(seen.last.failed, isTrue);
+        expect(seen.where((LiveTranscript t) => !t.failed).isEmpty, isTrue);
+      });
+    });
+
     test('finish pads a sliver under 100 ms with silence and commits', () async {
       final LiveTranscriptionSession session = open(service());
       server.onFrame = (_Server s, Object frame) {
@@ -772,8 +866,13 @@ void main() {
           'message_type': 'committed_transcript',
           'text': 'dzień dobry',
         });
+        // The timestamps variant repeats a commit already counted: ignored.
         server.send(<String, Object?>{
           'message_type': 'committed_transcript_with_timestamps',
+          'text': 'dzień dobry',
+        });
+        server.send(<String, Object?>{
+          'message_type': 'committed_transcript',
           'text': 'pani',
         });
         await _until(
