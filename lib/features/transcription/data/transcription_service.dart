@@ -31,9 +31,9 @@ class HttpWhisperTranscriptionService implements TranscriptionService {
     http.Client? client,
     this.usageSink = const NoopUsageSink(),
   }) : _client = BoundedClient(
-         client ?? http.Client(),
-         maxBytes: maxResponseBytes,
-       );
+      client ?? http.Client(),
+      maxBytes: maxResponseBytes,
+    );
 
   final Uri endpoint;
   final String? bearerToken;
