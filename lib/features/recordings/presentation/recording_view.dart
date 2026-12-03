@@ -160,6 +160,10 @@ class RecordingView extends StatelessWidget {
                       ),
                       const SizedBox(height: 16),
                       _LevelMeter(level: controller.levelTicker),
+                      if (controller.recordingInputLabel case final String label) ...<Widget>[
+                        const SizedBox(height: 8),
+                        Text('Microphone: $label', style: ConsoleText.hint),
+                      ],
                       const SizedBox(height: 26),
                       _PipelineChecklist(paused: paused),
                     ],

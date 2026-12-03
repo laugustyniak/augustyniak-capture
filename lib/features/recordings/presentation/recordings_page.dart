@@ -13,6 +13,9 @@ import 'package:path_provider/path_provider.dart';
 import '../../../app/ui_kit.dart';
 import '../../../core/database/app_database.dart';
 import '../../../core/security/owner_only_file.dart';
+import '../../audio_sources/data/audio_source_repository.dart';
+import '../../audio_sources/data/linux_audio_source_service.dart';
+import '../../audio_sources/presentation/audio_sources_controller.dart';
 import '../../auth/domain/auth_gateway.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../backup/data/file_picker_archive_location.dart';
@@ -274,6 +277,7 @@ class _RecordingsPageState extends State<RecordingsPage>
   late final LogStore logs;
   late final GamificationController gamification;
   late final RecordingsController controller;
+  late final AudioSourcesController audioSources;
 
   /// Built on first use because the inbox lives under the application-support
   /// directory, which is only known asynchronously.
@@ -452,8 +456,14 @@ class _RecordingsPageState extends State<RecordingsPage>
       picker: const FilePickerArchiveLocation(),
       logSink: logs,
     );
+    audioSources = AudioSourcesController(
+      service: LinuxAudioSourceService(),
+      repository: AudioSourceRepository(),
+      recordingLocked: () => controller.isRecording || controller.isBusy,
+    );
     controller = RecordingsController(
       repository: repository,
+      recordingInput: audioSources.prepareForRecording,
       gamificationController: gamification,
       // Desktop only, like the hotkeys that drive it; a phone has its own
       // screenshot gesture and an image upload already takes its result.
@@ -934,6 +944,7 @@ class _RecordingsPageState extends State<RecordingsPage>
     // Settings first so the very first recording already uses the saved
     // provider and capture parameters.
     await settings.initialize();
+    await audioSources.initialize();
     await projects.initialize();
     // Reads the completed-session history. Awaited rather than fired off,
     // because it is one small file and an initial frame showing "0 today" that
@@ -1349,6 +1360,7 @@ class _RecordingsPageState extends State<RecordingsPage>
     unawaited(shortcutLinks.dispose());
     unawaited(shortcuts.dispose());
     clipboardWatcher.dispose();
+    audioSources.dispose();
     controller.dispose();
     projects.dispose();
     timer.dispose();
@@ -1620,6 +1632,8 @@ class _RecordingsPageState extends State<RecordingsPage>
                                     e2ee: widget.e2eeService,
                                     syncBinding: widget.syncBinding,
                                     recordingsController: controller,
+                                    audioSources: audioSources,
+                                    active: navigationIndex == 7,
                                     storagePath: storagePath,
                                     recordingsCount:
                                         controller.recordings.length,
