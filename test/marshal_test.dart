@@ -770,6 +770,14 @@ for a in "$@"; do [ "$prev" = -o ] && out="$a"; prev="$a"; done
         <String>['[mcp_servers.capture]'],
       );
       expect(toml, contains(mcpBin.path));
+      // The isolated home has no project trust, so codex would otherwise ask
+      // to approve each MCP call and `exec` answers every ask with a refusal.
+      expect(
+        toml,
+        matches(
+          RegExp(r'^default_tools_approval_mode = "approve"$', multiLine: true),
+        ),
+      );
       final String argsLine = toml
           .split('\n')
           .firstWhere((String l) => l.trim().startsWith('args'));
