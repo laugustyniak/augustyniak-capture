@@ -31,9 +31,9 @@ class HttpWhisperTranscriptionService implements TranscriptionService {
     http.Client? client,
     this.usageSink = const NoopUsageSink(),
   }) : _client = BoundedClient(
-      client ?? http.Client(),
-      maxBytes: maxResponseBytes,
-    );
+         client ?? http.Client(),
+         maxBytes: maxResponseBytes,
+       );
 
   final Uri endpoint;
   final String? bearerToken;
@@ -99,10 +99,9 @@ class HttpWhisperTranscriptionService implements TranscriptionService {
         // tab to the API contract when the only thing wrong was that nobody
         // spoke. Still a failure, because a capture with no words is not a
         // finished transcription and should stay retryable — but one whose
-        // message names the actual cause.
-        throw const FormatException(
-          'The provider transcribed no speech in this recording.',
-        );
+        // message names the actual cause, and which the queue can tell apart
+        // from a real error.
+        throw const NoSpeechException();
       }
     }
 
@@ -135,3 +134,16 @@ class TranscriptionNotConfiguredException implements Exception {
   @override
   String toString() => 'Transcription endpoint is not configured.';
 }
+
+/// The provider answered correctly and there was nothing to transcribe.
+///
+/// Stored as the capture's `error` like any failure, so the status stays
+/// `failed` and retryable; [noSpeechMessage] is how a row recognises it.
+class NoSpeechException implements Exception {
+  const NoSpeechException();
+
+  @override
+  String toString() => noSpeechMessage;
+}
+
+const String noSpeechMessage = 'No speech detected';
