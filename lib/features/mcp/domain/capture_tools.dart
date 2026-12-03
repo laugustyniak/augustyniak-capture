@@ -29,6 +29,8 @@ class CaptureTools {
     this._source, {
     DecisionStore? decisions,
     this.allowDecisions = false,
+    this.maxDecisions,
+    this.receiptsFile,
     void Function(String)? log,
   }) : _decisions = decisions,
        _log = log ?? ((String _) {});
@@ -38,6 +40,14 @@ class CaptureTools {
 
   /// Whether `submit_decision` is listed and callable (`--allow-decisions`).
   final bool allowDecisions;
+
+  /// Per-run cap on landed decisions, counted from [receiptsFile] (one line per
+  /// landed write) so a restarted server shares the budget. Null = unlimited.
+  final int? maxDecisions;
+  final String? receiptsFile;
+  int _inFlight = 0;
+  // Decisions that landed but whose receipt could not be written: still spent.
+  int _unrecorded = 0;
   final void Function(String) _log;
 
   static const int _defaultLimit = 20;
@@ -412,12 +422,53 @@ class CaptureTools {
         'characters',
       );
     }
+    final int? cap = maxDecisions;
+    final String? receipts = receiptsFile;
+    final bool capped = cap != null && receipts != null;
+    // Reserve synchronously (no await between the count and the increment), so
+    // concurrent calls cannot both take the last slot.
+    if (capped) {
+      int landed = 0;
+      try {
+        final File f = File(receipts);
+        if (f.existsSync()) {
+          landed = f
+              .readAsLinesSync()
+              .where((String l) => l.trim().isNotEmpty)
+              .length;
+        }
+      } on FileSystemException catch (e) {
+        _log('submit_decision: $e');
+        throw _ToolFailure('Could not read the decision budget.');
+      }
+      if (landed + _unrecorded + _inFlight >= cap) {
+        throw _ToolFailure(
+          'Decision cap reached ($cap per run); no further decisions.',
+        );
+      }
+      _inFlight++;
+    }
     try {
       await _decisions!.submit(decision);
+      if (capped) {
+        try {
+          File(receipts).writeAsStringSync(
+            '${decision.decisionId} $id ${action.wireName}\n',
+            mode: FileMode.append,
+            flush: true,
+          );
+        } on FileSystemException catch (e) {
+          // The decision landed: keep its slot spent in this process.
+          _unrecorded++;
+          _log('submit_decision: receipt not written: $e');
+        }
+      }
     } on FileSystemException catch (e) {
       // Names a path: stderr only.
       _log('submit_decision: $e');
       throw _ToolFailure('Could not record the decision.');
+    } finally {
+      if (capped) _inFlight--;
     }
     return <String, dynamic>{
       'decisionId': decision.decisionId,

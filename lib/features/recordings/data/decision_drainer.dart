@@ -29,6 +29,11 @@ class DecisionDrainer {
   final LogSink _logSink;
 
   static const int maxFileBytes = 64 * 1024;
+
+  /// Entries (a payload with its reason, or an orphan reason) `rejected/` may
+  /// hold. A count limit, not a byte bound: each payload is capped by
+  /// [maxFileBytes] on its way in.
+  static const int maxRejected = 100;
   static const String _rejectedDir = 'rejected';
 
   static final RegExp _uuid = RegExp(
@@ -139,14 +144,97 @@ class DecisionDrainer {
     final String name = p.basename(file.path);
     final Directory rejected = Directory(p.join(directory.path, _rejectedDir));
     await rejected.create(recursive: true);
-    final String base = p.basenameWithoutExtension(name);
+    await _makeRoom(rejected);
+    final String stem = await _freeStem(
+      rejected,
+      p.basenameWithoutExtension(name),
+    );
     // Reason first: if the move then fails the file stays and is retried,
     // while a moved file with no reason would be unexplained.
     await File(
-      p.join(rejected.path, '$base.reason.txt'),
+      p.join(rejected.path, '$stem.reason.txt'),
     ).writeAsString('$reason\n');
-    await file.rename(p.join(rejected.path, name));
+    await file.rename(p.join(rejected.path, '$stem.json'));
     _log('Decision $name rejected: $reason');
+  }
+
+  static const String _reasonSuffix = '.reason.txt';
+
+  /// The first of `<base>`, `<base>.1`, `<base>.2`... whose payload and reason
+  /// names are both free. Probed without following links, so a dangling
+  /// symlink counts as taken; nothing relies on how `rename` treats an
+  /// existing target (Windows throws, POSIX overwrites).
+  Future<String> _freeStem(Directory rejected, String base) async {
+    for (int n = 0; ; n++) {
+      final String stem = n == 0 ? base : '$base.$n';
+      if (await _absent(p.join(rejected.path, '$stem.json')) &&
+          await _absent(p.join(rejected.path, '$stem$_reasonSuffix'))) {
+        return stem;
+      }
+    }
+  }
+
+  Future<bool> _absent(String path) async =>
+      await FileSystemEntity.type(path, followLinks: false) ==
+      FileSystemEntityType.notFound;
+
+  /// Evicts the oldest entries until at most `maxRejected - 1` remain, so the
+  /// incoming one fits. Age is the reason file's mtime, else the payload's.
+  /// Throws when space cannot be freed: the incoming file then stays in
+  /// `decisions/` and is retried, rather than growing the directory.
+  Future<void> _makeRoom(Directory rejected) async {
+    final Map<String, List<FileSystemEntity>> stems =
+        <String, List<FileSystemEntity>>{};
+    final Map<String, DateTime> payloadAt = <String, DateTime>{};
+    final Map<String, DateTime> reasonAt = <String, DateTime>{};
+    await for (final FileSystemEntity e in rejected.list(followLinks: false)) {
+      final String name = p.basename(e.path);
+      final bool reason = name.endsWith(_reasonSuffix);
+      if (!reason && p.extension(name) != '.json') continue;
+      final String stem = reason
+          ? name.substring(0, name.length - _reasonSuffix.length)
+          : p.basenameWithoutExtension(name);
+      (stems[stem] ??= <FileSystemEntity>[]).add(e);
+      try {
+        (reason ? reasonAt : payloadAt)[stem] = (await e.stat()).modified;
+      } on FileSystemException {
+        // Unknown age sorts as the oldest: it goes first.
+      }
+    }
+    if (stems.length < maxRejected) return;
+
+    DateTime age(String stem) =>
+        reasonAt[stem] ??
+        payloadAt[stem] ??
+        DateTime.fromMillisecondsSinceEpoch(0);
+    final List<String> oldestFirst = stems.keys.toList()
+      ..sort((String a, String b) => age(a).compareTo(age(b)));
+
+    int remaining = stems.length;
+    Object? failure;
+    for (final String stem in oldestFirst) {
+      if (remaining < maxRejected) break;
+      try {
+        // Payload first: a failure leaves the explaining reason in place.
+        final List<FileSystemEntity> entities = stems[stem]!
+          ..sort((FileSystemEntity a, FileSystemEntity b) {
+            final bool ar = a.path.endsWith(_reasonSuffix);
+            return ar == b.path.endsWith(_reasonSuffix) ? 0 : (ar ? 1 : -1);
+          });
+        for (final FileSystemEntity e in entities) {
+          await e.delete();
+        }
+        remaining--;
+      } on FileSystemException catch (exception) {
+        failure ??= exception;
+      }
+    }
+    if (remaining >= maxRejected) {
+      throw FileSystemException(
+        'rejected/ is full and nothing could be evicted: $failure',
+        rejected.path,
+      );
+    }
   }
 
   void _log(String message) {

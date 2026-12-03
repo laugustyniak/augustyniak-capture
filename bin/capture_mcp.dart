@@ -13,6 +13,8 @@ Future<void> main(List<String> args) async {
   String? db;
   String? recordingsDir;
   bool allowDecisions = false;
+  String? receipts;
+  String? maxRaw;
   for (int i = 0; i < args.length; i++) {
     switch (args[i]) {
       case '--db' when i + 1 < args.length:
@@ -21,15 +23,36 @@ Future<void> main(List<String> args) async {
         recordingsDir = args[++i];
       case '--allow-decisions':
         allowDecisions = true;
+      case '--receipts' when i + 1 < args.length:
+        receipts = args[++i];
+      case '--max-decisions' when i + 1 < args.length:
+        maxRaw = args[++i];
       case '--help' || '-h':
         stderr.writeln(
           'usage: capture_mcp [--db <app_database.sqlite>] '
-          '[--recordings-dir <dir>] [--allow-decisions]',
+          '[--recordings-dir <dir>] [--allow-decisions '
+          '[--receipts <file> --max-decisions <n>]]',
         );
         return;
       default:
         stderr.writeln('capture_mcp: unknown argument ${args[i]}');
         exit(64);
+    }
+  }
+
+  int? maxDecisions;
+  if (receipts != null || maxRaw != null) {
+    if (!allowDecisions || receipts == null || maxRaw == null) {
+      stderr.writeln(
+        'capture_mcp: --receipts and --max-decisions go together and '
+        'only with --allow-decisions',
+      );
+      exit(64);
+    }
+    maxDecisions = int.tryParse(maxRaw);
+    if (maxDecisions == null || maxDecisions < 1) {
+      stderr.writeln('capture_mcp: --max-decisions must be a positive integer');
+      exit(64);
     }
   }
 
@@ -44,7 +67,8 @@ Future<void> main(List<String> args) async {
   final String decisionsDir = '${File(paths.dbPath).parent.path}/decisions';
   stderr.writeln(
     'capture_mcp: db=${paths.dbPath} recordings=${paths.recordingsDir} '
-    'decisions=$decisionsDir allow-decisions=$allowDecisions',
+    'decisions=$decisionsDir allow-decisions=$allowDecisions '
+    'max-decisions=${maxDecisions ?? 'none'}',
   );
 
   void log(String m) => stderr.writeln('capture_mcp: $m');
@@ -57,6 +81,8 @@ Future<void> main(List<String> args) async {
       ),
       decisions: DecisionStore(directory: decisionsDir, log: log),
       allowDecisions: allowDecisions,
+      maxDecisions: maxDecisions,
+      receiptsFile: receipts,
       log: log,
     ),
     log: log,
