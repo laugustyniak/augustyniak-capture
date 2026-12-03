@@ -421,7 +421,11 @@ void main() {
         expect(raf.attempts, 3, reason: '2 chunks, 1 failure, no more');
         expect(item.transcript, 'live text');
         expect(batch.calls, 0);
-        expect(item.error, isNull);
+        expect(
+          item.error,
+          'Audio truncated at ~0 s (disk write failed); the transcript is '
+          'complete but the audio covers only the saved part.',
+        );
         expect(
           logs.lines.any(
             (l) =>
@@ -441,6 +445,18 @@ void main() {
       );
       c.dispose();
       expect(session.cancelled, isTrue);
+    });
+
+    test('a sync-applied delete while the live result is awaited cancels the session', () async {
+      final RecordingsController c = build(live: service);
+      await recordLiveTake(c);
+      final String id = c.recordings.single.id;
+      await _until(
+        () => c.recordings.single.status == RecordingStatus.transcribing,
+      );
+      await c.applySyncedRecordingDelete(id, hold: false);
+      expect(session.cancelled, isTrue);
+      c.dispose();
     });
 
     test('a second start while the first is still starting is ignored', () async {

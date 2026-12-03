@@ -476,6 +476,10 @@ class RecordingsController extends ChangeNotifier {
   /// then came from the batch processor: the transcript covers only the saved
   /// prefix. Value is the seconds that were saved; read once, at completion.
   final Map<String, int> _truncatedBatch = <String, int>{};
+
+  /// Same fact for a capture whose complete live text was used: the audio is
+  /// cut but the transcript is not.
+  final Map<String, int> _truncatedLive = <String, int>{};
   bool _loggedLiveAppend = false;
   StreamSubscription<Amplitude>? _amplitudeSub;
   Timer? _timer;
@@ -5534,18 +5538,27 @@ class RecordingsController extends ChangeNotifier {
         // would only transcribe the same prefix again. The card and the focus
         // view show `error` whatever the status, so the cut is not silent.
         final int? truncated = _truncatedBatch.remove(id);
+        final int? truncatedLive = _truncatedLive.remove(id);
         await _update(
           id,
-          (Recording item) => truncated == null
+          (Recording item) => truncated != null
               ? item.copyWith(
-                  status: RecordingStatus.completed,
-                  clearError: true,
-                )
-              : item.copyWith(
                   status: RecordingStatus.completed,
                   error:
                       'Audio truncated at ~$truncated s (disk write failed); '
                       'the transcript covers only the saved part.',
+                )
+              : truncatedLive != null
+              ? item.copyWith(
+                  status: RecordingStatus.completed,
+                  error:
+                      'Audio truncated at ~$truncatedLive s (disk write '
+                      'failed); the transcript is complete but the audio '
+                      'covers only the saved part.',
+                )
+              : item.copyWith(
+                  status: RecordingStatus.completed,
+                  clearError: true,
                 ),
         );
         // Re-read *after* the write, never across it: `_update` awaits the
@@ -5667,6 +5680,8 @@ class RecordingsController extends ChangeNotifier {
       );
       return null;
     }
+    final int? savedLive = pending.truncatedSeconds;
+    if (savedLive != null) _truncatedLive[id] = savedLive;
     _logSink.log(
       'Live transcript used · ${text.length} characters.',
       recordingId: id,
