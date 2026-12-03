@@ -76,6 +76,16 @@ entirely outside Dart.
 - **iOS**: `UIBackgroundModes: audio` in `Info.plist`, and that is the whole of
   it — `record_ios` already sets a `.playAndRecord` session and activates it, so
   the only thing missing was permission to keep running off-screen.
+- **Android camera**: `CAMERA` (beside `RECORD_AUDIO`, which video sound
+  needs) is declared in `AndroidManifest.xml`; the `camera` plugin asks at
+  first use, and a refusal shows the Queue's "Camera permission denied."
+  banner. The plugin's Android implementation is `camera_android_camerax`
+  (CameraX), so it needs the same AGP 8.x / JDK 21 pins as the rest. The
+  official plugin has **no Linux, macOS or Windows implementation**: the
+  dependency still resolves and `flutter build linux` still links, because
+  every camera call sits behind `CameraCapture` and only Android constructs
+  `AndroidCameraCapture`. iOS is not wired (it would need
+  `NSCameraUsageDescription` in `Info.plist`).
 - Verify Android by grepping the **merged** manifest after a build
   (`build/app/intermediates/merged_manifests/.../AndroidManifest.xml`) rather
   than the source one; a service the merge dropped looks identical from here.

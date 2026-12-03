@@ -93,6 +93,7 @@ import '../../timer/domain/focus_session.dart';
 import '../../timer/presentation/focus_timer_controller.dart';
 import '../../timer/presentation/timer_tab.dart';
 import '../../work_dashboard/presentation/work_dashboard_tab.dart';
+import '../../transcription/domain/live_transcription.dart';
 import '../../transcription/data/audio_splitter.dart';
 import '../../transcription/data/chunked_transcription_service.dart';
 import '../../transcription/data/audio_decoder.dart';
@@ -104,16 +105,19 @@ import '../../gamification/presentation/gamification_controller.dart';
 import '../../clipboard/data/sqlite_clipboard_repository.dart';
 import '../data/sqlite_embedding_store.dart';
 import '../data/foreground_capture_session.dart';
+import '../data/decision_drainer.dart';
 import '../data/inbox_drainer.dart';
 import '../data/media_picker.dart';
 import '../data/markdown_note_vault.dart';
 import '../domain/capture_session.dart';
+import '../domain/camera_capture.dart';
 import '../domain/screenshot_taker.dart';
 import '../data/plugin_capture_sender.dart';
 import '../data/project_agent_handoff.dart';
 import '../data/command_router.dart';
 import '../data/project_inbox_router.dart';
 import '../data/recordings_repository.dart';
+import '../data/android_camera_capture.dart';
 import '../data/system_screenshot_taker.dart';
 import '../data/system_clipboard_sink.dart';
 import '../data/revisions_repository.dart';
@@ -150,7 +154,13 @@ class RecordingsPage extends StatefulWidget {
     this.launchArguments = const <String>[],
     this.shortcutLinkSource = const NoopShortcutLinkSource(),
     this.syncBinding,
+    this.decisionPollInterval = const Duration(seconds: 30),
   });
+
+  /// How often a desktop build drains `decisions/`; null turns the timer off.
+  /// Injectable so a widget test on a Linux host does not leave a periodic
+  /// timer pending.
+  final Duration? decisionPollInterval;
 
   /// Where the shell publishes the persisted theme so `AugustyniakCaptureApp`,
   /// which sits *above* this page, can read it. Write-only from here.
@@ -270,6 +280,11 @@ class _RecordingsPageState extends State<RecordingsPage>
   /// directory, which is only known asynchronously.
   InboxDrainer? _inboxDrainer;
   Future<void>? _drainFuture;
+
+  /// Same shape for the agent decisions an MCP server left in `decisions/`.
+  DecisionDrainer? _decisionDrainer;
+  Future<void>? _decisionDrainFuture;
+  Timer? _decisionTimer;
   late final ProjectsController projects;
   late final NativeAgentJobs agentJobs;
   late final FocusTimerController timer;
@@ -440,12 +455,19 @@ class _RecordingsPageState extends State<RecordingsPage>
     );
     controller = RecordingsController(
       repository: repository,
+      // A resolver: a Models change reaches the next take, never a running one.
+      liveTranscription: () => settings.liveTranscriptionService,
       gamificationController: gamification,
       // Desktop only, like the hotkeys that drive it; a phone has its own
       // screenshot gesture and an image upload already takes its result.
       screenshotTaker: _isDesktop
           ? SystemScreenshotTaker()
           : const UnavailableScreenshotTaker(),
+      // Android only: the official plugin has no desktop implementation, and
+      // iOS has not been wired or tested yet.
+      cameraCapture: Platform.isAndroid
+          ? AndroidCameraCapture(navigator: () => Navigator.of(context))
+          : const UnavailableCameraCapture(),
       // The durable record of what was finished, one appended line per capture.
       // Deliberately not derived from `recordings.json`: that index is
       // rewritten wholesale and shrinks on delete, so a history read from it
@@ -845,6 +867,34 @@ class _RecordingsPageState extends State<RecordingsPage>
     }
   }
 
+  /// Applies the decision files external agents left in `decisions/` (beside
+  /// the database, where the MCP server writes them). Guarded like
+  /// [_drainInbox]: a drain before the index is loaded, or over an unreadable
+  /// one, must not write. Concurrent calls share one run.
+  Future<void> _drainDecisions() {
+    if (!controller.isInitialized || controller.isIndexUnreadable) {
+      return Future<void>.value();
+    }
+    return _decisionDrainFuture ??= _runDecisionDrain().whenComplete(
+      () => _decisionDrainFuture = null,
+    );
+  }
+
+  Future<void> _runDecisionDrain() async {
+    try {
+      final DecisionDrainer drainer = _decisionDrainer ??= DecisionDrainer(
+        directory: Directory(
+          p.join((await getApplicationSupportDirectory()).path, 'decisions'),
+        ),
+        apply: controller.applyAgentDecision,
+        logSink: logs,
+      );
+      await drainer.drain();
+    } catch (exception) {
+      logs.log('Decision drain failed: $exception', level: LogLevel.warn);
+    }
+  }
+
   Future<void> _bootstrap() async {
     await logs.initialize();
     // Best-effort and unrelated to everything else here: a Supabase sync
@@ -900,6 +950,13 @@ class _RecordingsPageState extends State<RecordingsPage>
     // healthy install it costs one listing and finds nothing.
     await controller.recoverOrphans();
     await _drainInbox();
+    unawaited(_drainDecisions());
+    final Duration? poll = widget.decisionPollInterval;
+    if (poll != null &&
+        mounted &&
+        (Platform.isLinux || Platform.isMacOS || Platform.isWindows)) {
+      _decisionTimer = Timer.periodic(poll, (_) => unawaited(_drainDecisions()));
+    }
     // Both read real files, so they belong here for the same reason
     // `recoverOrphans` does: an in-memory repository fake cannot stand in for
     // them, and running either from `initialize` would send every widget test
@@ -1038,11 +1095,16 @@ class _RecordingsPageState extends State<RecordingsPage>
     // the binding ceiling moves with both: `gpt-4o-transcribe` truncates at
     // roughly eight minutes, while whisper-1 only has 25 MB to spend — nearly an
     // hour at 64 kbps, half that at 128.
+    // A live take is written as PCM (16 bits per sample), not AAC, so the
+    // upload ceiling is derived from that bitrate while live is available.
+    final LiveTranscriptionService live = settings.liveTranscriptionService;
     controller.recordingLimit = _audioSplitter.isAvailable
         ? null
         : TranscriptionLimits.forRequest(
             model: settings.activeProfile?.model,
-            audio: settings.audio,
+            audio: live.isAvailable
+                ? settings.audio.copyWith(bitRate: live.sampleRate * 16)
+                : settings.audio,
           );
     controller.enrichmentService = settings.enrichmentService;
     controller.connectionReasoner = settings.enrichmentService is ConnectionReasoner
@@ -1182,7 +1244,8 @@ class _RecordingsPageState extends State<RecordingsPage>
     final _CaptureAction? action = await showModalBottomSheet<_CaptureAction>(
       context: context,
       builder: (BuildContext context) => ConsolePaletteScope(
-        builder: (BuildContext context) => _CaptureMenuSheet(),
+        builder: (BuildContext context) =>
+            _CaptureMenuSheet(cameraAvailable: controller.canCaptureCamera),
       ),
     );
     if (action == null || !context.mounted) return;
@@ -1205,6 +1268,10 @@ class _RecordingsPageState extends State<RecordingsPage>
           CaptureType.video,
           chooseGrouping: _chooseUploadGrouping,
         );
+      case _CaptureAction.takePhoto:
+        await controller.capturePhoto();
+      case _CaptureAction.recordVideo:
+        await controller.captureVideo();
     }
   }
 
@@ -1268,6 +1335,7 @@ class _RecordingsPageState extends State<RecordingsPage>
       unawaited(controller.refreshCommandOutcomes());
       unawaited(controller.resumeInterruptedProcessing());
       unawaited(_drainInbox());
+      unawaited(_drainDecisions());
       unawaited(dailyTriage.runIfDue());
     }
   }
@@ -1280,6 +1348,7 @@ class _RecordingsPageState extends State<RecordingsPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _decisionTimer?.cancel();
     settings.removeListener(_applySettings);
     projects.removeListener(_applyActiveProject);
     // The OS keeps a registration until it is told otherwise. This cannot be
@@ -1693,6 +1762,9 @@ class _RecordingsPageState extends State<RecordingsPage>
                           busy: controller.isBusy,
                           onRecord: _startRecording,
                           onOpenCaptureMenu: () => _openCaptureMenu(context),
+                          onRecordWithCamera: controller.canCaptureCamera
+                              ? _recordWithCamera
+                              : null,
                         )
                       : _buildDesktopNavigationBar(),
                 ),
@@ -1731,6 +1803,16 @@ class _RecordingsPageState extends State<RecordingsPage>
       setState(() => navigationIndex = queueIndex);
     }
     await controller.startRecording(appendTo: appendTo);
+  }
+
+  /// A voice note with the camera on: a video capture instead of an audio one.
+  /// Revealed first for the same reason as [_startRecording] — a denied camera
+  /// reports through `controller.error`, which only the Queue renders.
+  Future<void> _recordWithCamera() async {
+    if (navigationIndex != queueIndex) {
+      setState(() => navigationIndex = queueIndex);
+    }
+    await controller.captureVideo(fromVoice: true);
   }
 
   /// The wide shell's navigation. Built from the same [destinations] list the
@@ -1830,7 +1912,14 @@ class _ProfileBadge extends StatelessWidget {
   }
 }
 
-enum _CaptureAction { textNote, audioUpload, imageUpload, videoUpload }
+enum _CaptureAction {
+  textNote,
+  audioUpload,
+  imageUpload,
+  videoUpload,
+  takePhoto,
+  recordVideo,
+}
 
 /// Menu of non-recording capture options, opened from the note button on the
 /// capture dock. Recording audio stays on its own dedicated button.
@@ -1901,7 +1990,9 @@ class _UploadGroupingSheet extends StatelessWidget {
 }
 
 class _CaptureMenuSheet extends StatelessWidget {
-  const _CaptureMenuSheet();
+  const _CaptureMenuSheet({required this.cameraAvailable});
+
+  final bool cameraAvailable;
 
   @override
   Widget build(BuildContext context) {
@@ -1962,6 +2053,22 @@ class _CaptureMenuSheet extends StatelessWidget {
                 'audio track · transcribed',
                 _CaptureAction.videoUpload,
               ),
+              if (cameraAvailable) ...<Widget>[
+                _row(
+                  context,
+                  Icons.photo_camera_outlined,
+                  'Take photo',
+                  'camera · OCR',
+                  _CaptureAction.takePhoto,
+                ),
+                _row(
+                  context,
+                  Icons.videocam_outlined,
+                  'Record video',
+                  'camera · audio track transcribed',
+                  _CaptureAction.recordVideo,
+                ),
+              ],
               const SizedBox(height: 8),
             ],
           ),
