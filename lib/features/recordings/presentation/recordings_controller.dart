@@ -3619,6 +3619,7 @@ class RecordingsController extends ChangeNotifier {
     int every, {
     RouteRecord? route,
     ClosureKind? closure,
+    bool requireWritable = false,
   }) async {
     final DateTime now = DateTime.now();
     final DateTime next = DateTime(
@@ -3637,6 +3638,7 @@ class RecordingsController extends ChangeNotifier {
             : <RouteRecord>[...item.routes, route],
       ),
       source: RevisionSource.user,
+      requireWritable: requireWritable,
     );
     // After the persist, like every closure: the log may only lag the index.
     await _history.recordOccurrence(
@@ -3729,6 +3731,29 @@ class RecordingsController extends ChangeNotifier {
       (Recording item) => item.id == id,
     );
 
+    // One in-progress guard shared with handoff and send: a second delivery
+    // of the same capture while one is awaiting its router or its save would
+    // deliver twice. The agent path checked this before getting here, so only
+    // a user tap reaches the silent no-op - the holder closes the row.
+    if (!_handoffsInProgress.add(id)) {
+      _logSink.log(
+        'Route ignored: a delivery of this capture is already in progress.',
+        recordingId: id,
+      );
+      return null;
+    }
+    try {
+      return await _deliverGuarded(id, recording, by);
+    } finally {
+      _handoffsInProgress.remove(id);
+    }
+  }
+
+  Future<String?> _deliverGuarded(
+    String id,
+    Recording recording,
+    AgentDecision? by,
+  ) async {
     final RouteRecord record;
     try {
       // Through the same flattener the handoff sheet uses. Inlining a second
@@ -3747,6 +3772,10 @@ class RecordingsController extends ChangeNotifier {
       }
       return exception.toString();
     }
+
+    // The delivery awaited; a re-initialize may have found the index torn
+    // meanwhile. Throw so the drainer keeps the file; the retry re-delivers.
+    if (by != null) _requireWritable();
 
     if (by != null && !_recordings.any((Recording item) => item.id == id)) {
       // `_update` would silently do nothing for a missing row. The delivery
@@ -3772,6 +3801,7 @@ class RecordingsController extends ChangeNotifier {
         processedAt: record.at,
       ),
       closure: ClosureKind.route,
+      requireWritable: by != null,
     );
     _logSink.log('Routed to ${record.target}.', recordingId: id);
     return null;
@@ -3792,8 +3822,13 @@ class RecordingsController extends ChangeNotifier {
     if (!_initialized) {
       throw StateError('Recordings are not loaded yet.');
     }
-    if (_indexUnreadable) {
-      throw StateError('The recordings index is unreadable; not writing.');
+    _requireWritable();
+    // Before the closed and stale checks: a user route in flight has closed
+    // the row in memory without saving it, and an agent must not read that.
+    // Transient, so throw (the drainer keeps the file) rather than reject.
+    if (d.action != AgentDecisionAction.skip &&
+        _handoffsInProgress.contains(d.captureId)) {
+      throw StateError('A delivery of this capture is in progress.');
     }
     final int index = _recordings.indexWhere(
       (Recording item) => item.id == d.captureId,
@@ -3836,6 +3871,7 @@ class RecordingsController extends ChangeNotifier {
             every,
             route: route,
             closure: ClosureKind.agent,
+            requireWritable: true,
           );
         } else {
           await _update(
@@ -3846,6 +3882,7 @@ class RecordingsController extends ChangeNotifier {
               processedAt: route.at,
             ),
             closure: ClosureKind.agent,
+            requireWritable: true,
           );
         }
         _logSink.log(
@@ -3865,6 +3902,12 @@ class RecordingsController extends ChangeNotifier {
         return error == null
             ? const DecisionOutcome.applied()
             : DecisionOutcome.rejected(error);
+    }
+  }
+
+  void _requireWritable() {
+    if (_indexUnreadable) {
+      throw StateError('The recordings index is unreadable; not writing.');
     }
   }
 
@@ -6189,6 +6232,7 @@ class RecordingsController extends ChangeNotifier {
     Recording Function(Recording) transform, {
     RevisionSource source = RevisionSource.processor,
     ClosureKind closure = ClosureKind.review,
+    bool requireWritable = false,
   }) async {
     // Captured before the map so the diff below compares the same item across
     // the transform. Every mutation in this class funnels through here, which
@@ -6209,7 +6253,7 @@ class RecordingsController extends ChangeNotifier {
     // Persist even after dispose: the drain can be mid-job when the shell tears
     // the page down, and the status it just computed still belongs on disk.
     try {
-      await _persistAll();
+      await _persistAll(requireWritable: requireWritable);
     } catch (_) {
       // A failed write is not a completed mutation. Restore the in-memory
       // snapshot so a rebuild cannot show state that never reached disk.
@@ -6258,11 +6302,19 @@ class RecordingsController extends ChangeNotifier {
   /// [expectShrink] announces a deliberate deletion to the repository's
   /// shrinking-index guard. Set *after* the wait below, so an older, longer
   /// list finishing its write cannot reset the expectation we just declared.
-  Future<void> _persistAll({bool expectShrink = false}) async {
+  ///
+  /// [requireWritable] (the agent path only) turns the silent refusal into a
+  /// [StateError], checked again after the wait, so the caller's rollback runs
+  /// and nobody reports an apply that never landed.
+  Future<void> _persistAll({
+    bool expectShrink = false,
+    bool requireWritable = false,
+  }) async {
     // The one place a refusal is worth more than a write. Every mutation in
     // this class funnels through here, so this single guard is what makes the
     // "unreadable index is never overwritten" promise unbypassable.
     if (_indexUnreadable) {
+      if (requireWritable) _requireWritable();
       _logSink.log(
         'Write refused — the recordings index could not be read; '
         'existing history is left untouched.',
@@ -6273,6 +6325,7 @@ class RecordingsController extends ChangeNotifier {
     while (_saveInFlight != null) {
       await _saveInFlight;
     }
+    if (requireWritable) _requireWritable();
     if (expectShrink) _repository.expectRowCount(_recordings.length);
     final Future<void> mine = _repository.saveAll(_recordings);
     _saveInFlight = mine;
