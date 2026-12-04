@@ -1,13 +1,17 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../../../app/ui_kit.dart';
 import '../../../core/sync/cloud_sync_coordinator.dart';
+import '../../settings/domain/app_settings.dart';
 import '../../connections/domain/daily_connections.dart';
 import '../../connections/presentation/daily_connections_dialog.dart';
+import '../../connections/presentation/daily_triage_controller.dart';
+import '../../connections/presentation/daily_triage_dialog.dart';
 import '../../costs/data/usage_repository.dart';
 import '../../costs/domain/price_book.dart';
 import '../../costs/domain/usage_event.dart';
@@ -21,13 +25,17 @@ import '../../sync/presentation/e2ee_passphrase_dialog.dart';
 import '../domain/agent_artifact.dart';
 import '../domain/capture_category.dart';
 import '../domain/capture_priority.dart';
+import '../data/plugin_commitment_exporter.dart';
 import '../domain/capture_type.dart';
+import '../domain/commitment.dart';
+import '../domain/commitment_list.dart';
 import '../domain/recording.dart';
 import '../domain/route_record.dart';
 import '../domain/suggested_route.dart';
 import 'agent_artifact_viewer_modal.dart';
 import 'capture_focus_view.dart';
 import 'card_parts.dart';
+import 'commitments_dialog.dart';
 import 'compact_queue_header.dart';
 import 'handoff_sheet.dart';
 import 'queue_list_row.dart';
@@ -82,12 +90,25 @@ class QueueTab extends StatefulWidget {
     this.usageRepository,
     this.storagePrice = StoragePrice.defaults,
     this.onAppendRecording,
+    this.onRecordNew,
     this.onAppendNote,
     this.onAppendUpload,
     this.density = QueueDensity.compact,
     this.onDensityChanged,
+    this.sort = QueueSort.priority,
+    this.onSortChanged,
+    this.now = DateTime.now,
     this.dailyConnectionsService,
+    this.exportCommitment = exportCommitmentWithPlugins,
+    this.dailyTriage,
     this.e2ee,
+    this.splitRatio = AppSettings.defaultQueueSplitRatio,
+    this.onSplitRatioChanged,
+    this.detailReadingWidth = AppSettings.defaultDetailReadingWidth,
+    this.onDetailReadingWidthChanged,
+    this.detailMetaWidth = AppSettings.defaultDetailMetaWidth,
+    this.onDetailMetaWidthChanged,
+    this.pageMaxWidth = AppSettings.defaultPageMaxWidth,
   });
 
   /// Whether cloud sync seals rows and files before they leave. Null where
@@ -126,8 +147,24 @@ class QueueTab extends StatefulWidget {
   final QueueDensity density;
   final ValueChanged<QueueDensity>? onDensityChanged;
 
+  /// The list order the tab opens in. Owned by settings so it survives a
+  /// restart; a change writes back through [onSortChanged].
+  final QueueSort sort;
+  final ValueChanged<QueueSort>? onSortChanged;
+
+  /// The clock the overdue count and the day headers read.
+  final DateTime Function() now;
+
   final RecordingsController controller;
   final DailyConnectionsService? dailyConnectionsService;
+
+  /// Hands one commitment to the user's calendar. The plugin-backed share or
+  /// save by default; a test passes a fake so no platform channel is touched.
+  final Future<void> Function(Recording recording, Commitment commitment)
+  exportCommitment;
+
+  /// Null hides the TRIAGE action.
+  final DailyTriageController? dailyTriage;
   final ProjectsController? projects;
   final String? initialProjectId;
 
@@ -140,6 +177,11 @@ class QueueTab extends StatefulWidget {
   final ValueChanged<String>? onAppendRecording;
   final ValueChanged<String>? onAppendNote;
   final void Function(String id, CaptureType type)? onAppendUpload;
+
+  /// Starts a new, unrelated recording from the capture view's RECORD button.
+  /// The shell's own entry point, the one the capture dock calls; null on a
+  /// host that cannot record, which hides the button.
+  final VoidCallback? onRecordNew;
 
   /// Whether audio captured here has anywhere to be transcribed.
   ///
@@ -170,6 +212,21 @@ class QueueTab extends StatefulWidget {
   /// a rate.
   final StoragePrice storagePrice;
 
+  /// Ratio of screen width allocated to the capture list in master-detail mode.
+  final double splitRatio;
+  final ValueChanged<double>? onSplitRatioChanged;
+
+  /// Maximum reading measure for the detail panel.
+  final double detailReadingWidth;
+  final ValueChanged<double>? onDetailReadingWidthChanged;
+
+  /// Width of metadata column in the detail panel on wide viewports.
+  final double detailMetaWidth;
+  final ValueChanged<double>? onDetailMetaWidthChanged;
+
+  /// Maximum page content width.
+  final double pageMaxWidth;
+
   @override
   State<QueueTab> createState() => _QueueTabState();
 }
@@ -179,9 +236,41 @@ class _QueueTabState extends State<QueueTab> {
   CaptureTypeFilter selectedTypeFilter = CaptureTypeFilter.all;
   PriorityFilter priorityFilter = PriorityFilter.all;
 
-  /// In memory only, like every other queue filter: a restart opens the queue
-  /// newest first again.
-  QueueSort queueSort = QueueSort.newest;
+  /// Seeded from [QueueTab.sort] and written back on change: unlike the
+  /// filters, the order outlives a restart.
+  late QueueSort queueSort = widget.sort;
+
+  /// Narrows the desk to the captures [isOverdue] flags. Not persisted.
+  bool overdueOnly = false;
+
+  double? _localSplitRatio;
+
+  double get effectiveSplitRatio => _localSplitRatio ?? widget.splitRatio;
+
+  void _handleSplitRatioDelta(double delta, double width) {
+    if (width <= 0) return;
+    final double currentWidth = (width * effectiveSplitRatio).clamp(
+      360.0,
+      math.max(360.0, width - 380.0),
+    );
+    final double targetRatio = AppSettings.clampQueueSplitRatio(
+      (currentWidth + delta) / width,
+    );
+    if (widget.onSplitRatioChanged != null) {
+      widget.onSplitRatioChanged!(targetRatio);
+    } else {
+      setState(() => _localSplitRatio = targetRatio);
+    }
+  }
+
+  void _handleSplitRatioReset() {
+    if (widget.onSplitRatioChanged != null) {
+      widget.onSplitRatioChanged!(AppSettings.defaultQueueSplitRatio);
+    } else {
+      setState(() => _localSplitRatio = null);
+    }
+  }
+
   ReviewFilter reviewFilter = ReviewFilter.desk;
   String searchQuery = '';
   String? projectFilterId;
@@ -208,6 +297,20 @@ class _QueueTabState extends State<QueueTab> {
   /// the selection onto whatever item slid into that slot.
   String? focusedId;
 
+  void _setSort(QueueSort value) {
+    setState(() => queueSort = value);
+    widget.onSortChanged?.call(value);
+  }
+
+  /// The overdue filter counts desk captures only, so leaving the desk ends it
+  /// rather than leaving a hidden filter narrowing another view.
+  void _setReview(ReviewFilter value) {
+    setState(() {
+      reviewFilter = value;
+      if (value != ReviewFilter.desk) overdueOnly = false;
+    });
+  }
+
   /// Bring [capture] into view the way the layout opens one: selected beside
   /// the list on a wide screen (every filter cleared, so it cannot be hidden),
   /// its own page on a phone, the focus view in between. [edit] opens it in
@@ -216,21 +319,75 @@ class _QueueTabState extends State<QueueTab> {
     final double width =
         context.size?.width ?? MediaQuery.sizeOf(context).width;
     if (width >= Console.masterDetailBreakpoint) {
-      setState(() {
+      _selectUnfiltered(capture.id, edit: edit);
+    } else if (width < Console.compactBreakpoint) {
+      _openDetailPage(capture);
+    } else {
+      _openFocus(capture);
+    }
+  }
+
+  /// Clears every filter so [id] cannot be hidden, then selects it.
+  void _selectUnfiltered(String id, {bool edit = false}) {
+    setState(() {
+      reviewFilter = ReviewFilter.all;
+      overdueOnly = false;
+      selectedFilter = RecordingFilter.all;
+      selectedTypeFilter = CaptureTypeFilter.all;
+      projectFilterId = null;
+      searchQuery = '';
+      searchController.clear();
+      focusedId = id;
+      if (edit) editingId = id;
+    });
+  }
+
+  /// Keeps the user where they recorded from when a voice note is saved: the
+  /// list, with the new row on top showing its own processing bar. It opens
+  /// nothing — no detail page on a phone, and in master–detail the selection
+  /// stays on what it was, so the processing hero does not take the panel.
+  /// Filters are cleared only when they would hide the new row (#435).
+  void _focusAddedCapture() {
+    final added = widget.controller.addedCapture.value;
+    if (added == null || !mounted) return;
+    final Recording? capture = widget.controller.recordings
+        .where((Recording item) => item.id == added.id)
+        .firstOrNull;
+    if (capture == null) return;
+    final double width =
+        context.size?.width ?? MediaQuery.sizeOf(context).width;
+    final List<Project> projects =
+        widget.projects?.projects ?? const <Project>[];
+    final String? effectiveProjectFilterId =
+        projects.any((Project project) => project.id == projectFilterId)
+        ? projectFilterId
+        : null;
+    final bool hidden = _filter(<Recording>[
+      capture,
+    ], effectiveProjectFilterId).isEmpty;
+    setState(() {
+      // With no explicit selection the panel falls back to the first row,
+      // which is about to be the new capture: pin the one it showed instead.
+      if (width >= Console.masterDetailBreakpoint && focusedId == null) {
+        focusedId = _visible
+            .where((Recording item) => item.id != capture.id)
+            .firstOrNull
+            ?.id;
+      }
+      if (hidden) {
         reviewFilter = ReviewFilter.all;
         selectedFilter = RecordingFilter.all;
         selectedTypeFilter = CaptureTypeFilter.all;
         projectFilterId = null;
         searchQuery = '';
         searchController.clear();
-        focusedId = capture.id;
-        if (edit) editingId = capture.id;
-      });
-    } else if (width < Console.compactBreakpoint) {
-      _openDetailPage(capture);
-    } else {
-      _openFocus(capture);
-    }
+      }
+    });
+    if (queueSort != QueueSort.newest) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_masterScroll.hasClients) return;
+      _masterScroll.jumpTo(_masterScroll.position.minScrollExtent);
+    });
   }
 
   Future<void> _openDailyConnections() async {
@@ -251,6 +408,39 @@ class _QueueTabState extends State<QueueTab> {
     );
   }
 
+  Future<void> _openCommitments() async {
+    final RecordingsController controller = widget.controller;
+    await showDialog<void>(
+      context: context,
+      builder: (BuildContext context) => CommitmentsDialog(
+        listenable: controller,
+        captures: () => controller.recordings,
+        onSetState: (String id, Commitment commitment, CommitmentState state) =>
+            controller.setCommitmentState(id, commitment.key, state),
+        onExport: (Recording recording, Commitment commitment) =>
+            controller.exportCommitment(
+              recording.id,
+              commitment,
+              widget.exportCommitment,
+            ),
+        onOpenCapture: _revealCapture,
+      ),
+    );
+  }
+
+  Future<void> _openDailyTriage() async {
+    final DailyTriageController? triage = widget.dailyTriage;
+    if (triage == null) return;
+    await showDialog<void>(
+      context: context,
+      builder: (BuildContext context) => DailyTriageDialog(
+        triage: triage,
+        captures: () => widget.controller.recordings,
+        onOpenCapture: _revealCapture,
+      ),
+    );
+  }
+
   /// Desktop completion feedback has to outlive the card: the default Desk
   /// filter removes a capture the moment its durable review write lands. The
   /// in-card spinner covers the write; this small overlay carries the result
@@ -260,6 +450,36 @@ class _QueueTabState extends State<QueueTab> {
   _DoneFeedbackState? doneFeedback;
   int _doneFeedbackSequence = 0;
   Timer? _doneFeedbackTimer;
+
+  /// One-shot rebuild at the soonest future `resurfaceAt` (#383), so a
+  /// scheduled capture returns to the desk at its moment rather than at the
+  /// next unrelated repaint. It only wakes the build — which reads the date
+  /// from the clock — and never counts anything down itself.
+  Timer? _resurfaceTimer;
+
+  /// The instant the current build filtered the desk at.
+  DateTime _now = DateTime.now();
+
+  /// Long waits are re-armed rather than held, so a laptop that slept through
+  /// a date still wakes within a bounded span of it.
+  static const Duration _maxResurfaceWait = Duration(hours: 1);
+
+  void _armResurfaceTimer(List<Recording> all, DateTime now) {
+    _resurfaceTimer?.cancel();
+    _resurfaceTimer = null;
+    DateTime? soonest;
+    for (final Recording item in all) {
+      final DateTime? at = item.resurfaceAt;
+      if (item.isProcessedByUser || at == null || !at.isAfter(now)) continue;
+      if (soonest == null || at.isBefore(soonest)) soonest = at;
+    }
+    if (soonest == null) return;
+    Duration wait = soonest.difference(now) + const Duration(seconds: 1);
+    if (wait > _maxResurfaceWait) wait = _maxResurfaceWait;
+    _resurfaceTimer = Timer(wait, () {
+      if (mounted) setState(() {});
+    });
+  }
 
   /// Whether the compact header's two panels are open *by the user's hand*.
   ///
@@ -353,22 +573,35 @@ class _QueueTabState extends State<QueueTab> {
   void initState() {
     super.initState();
     projectFilterId = widget.initialProjectId;
+    widget.controller.addedCapture.addListener(_focusAddedCapture);
   }
 
   @override
   void didUpdateWidget(QueueTab oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.sort != oldWidget.sort) {
+      setState(() => queueSort = widget.sort);
+    }
+    if (widget.controller != oldWidget.controller) {
+      oldWidget.controller.addedCapture.removeListener(_focusAddedCapture);
+      widget.controller.addedCapture.addListener(_focusAddedCapture);
+    }
     if (widget.initialProjectId != oldWidget.initialProjectId) {
       setState(() {
         projectFilterId = widget.initialProjectId;
       });
     }
+    if (widget.splitRatio != oldWidget.splitRatio) {
+      _localSplitRatio = null;
+    }
   }
 
   @override
   void dispose() {
+    widget.controller.addedCapture.removeListener(_focusAddedCapture);
     _syncStatusTimer?.cancel();
     _doneFeedbackTimer?.cancel();
+    _resurfaceTimer?.cancel();
     searchController.dispose();
     searchFocus.dispose();
     listFocus.dispose();
@@ -413,6 +646,23 @@ class _QueueTabState extends State<QueueTab> {
     });
   }
 
+  /// Reads [recording]'s outcome aloud. The controller answers false rather
+  /// than throwing when there is nothing to say or nothing to say it with, so
+  /// the keyboard path can call this on any row.
+  void _listenToOutcome(Recording recording) {
+    if (!widget.controller.canListenToOutcome) return;
+    if (!widget.controller.hasOutcome(recording.id)) return;
+    unawaited(widget.controller.listenToOutcome(recording.id));
+  }
+
+  /// Starts a spoken reply onto [recording] — `startRecording(appendTo:)`
+  /// through the controller, nothing else.
+  void _replyToOutcome(Recording recording) {
+    if (widget.controller.isRecording) return;
+    if (!widget.controller.hasOutcome(recording.id)) return;
+    unawaited(widget.controller.replyToOutcome(recording.id));
+  }
+
   /// The row the master–detail layout shows: the user's choice while it is
   /// still visible, otherwise the first row — so the panel is never empty
   /// while the list is not.
@@ -428,6 +678,8 @@ class _QueueTabState extends State<QueueTab> {
   Widget build(BuildContext context) {
     final RecordingsController controller = widget.controller;
     final List<Recording> all = controller.recordings;
+    _now = widget.now();
+    _armResurfaceTimer(all, _now);
     // Resolved once here, not once per card: `totalsByCapture()` is a single
     // grouped query, and a thousand-row queue must not turn into a thousand
     // repository reads on every pipeline tick.
@@ -446,9 +698,26 @@ class _QueueTabState extends State<QueueTab> {
       queueSort,
     );
     _visible = visible;
-    final int reviewedCount = all
-        .where((Recording item) => item.isProcessedByUser)
+    final int overdueCount = all
+        .where(
+          (Recording item) =>
+              _matchesReview(ReviewFilter.desk, item, _now) &&
+              isOverdue(item, _now),
+        )
         .length;
+    // Hidden at zero, but a filter left on after the last item cleared would
+    // strand the user on an empty list with no control to end it.
+    final Widget? overdue =
+        reviewFilter != ReviewFilter.desk || (overdueCount == 0 && !overdueOnly)
+        ? null
+        : QueueOverduePill(
+            count: overdueCount,
+            active: overdueOnly,
+            onTap: () => setState(() => overdueOnly = !overdueOnly),
+          );
+    // Everything not on the desk: handed off, and waiting for a date.
+    final int reviewedCount = countOffDesk(all, _now);
+    final int openCommitmentCount = openCommitments(all).length;
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         final bool compact = constraints.maxWidth < Console.compactBreakpoint;
@@ -500,7 +769,7 @@ class _QueueTabState extends State<QueueTab> {
             selectedFilter != RecordingFilter.all ||
             selectedTypeFilter != CaptureTypeFilter.all ||
             priorityFilter != PriorityFilter.all ||
-            queueSort != QueueSort.newest ||
+            queueSort != QueueSort.priority ||
             effectiveProjectFilterId != null;
         return _QueueShortcuts(
           focusNode: listFocus,
@@ -515,6 +784,8 @@ class _QueueTabState extends State<QueueTab> {
             searchFocus.requestFocus();
           },
           onOpen: () => onSelected(_openFocus),
+          onListenOutcome: () => onSelected(_listenToOutcome),
+          onReplyOutcome: () => onSelected(_replyToOutcome),
           onClearFocus: () => setState(() => focusedId = null),
           child: Stack(
             children: <Widget>[
@@ -596,9 +867,7 @@ class _QueueTabState extends State<QueueTab> {
                         total: all.length,
                         reviewed: reviewedCount,
                         filter: reviewFilter,
-                        onFilterChanged: (ReviewFilter value) {
-                          setState(() => reviewFilter = value);
-                        },
+                        onFilterChanged: _setReview,
                         onSync: () => _handleSync(context, controller),
                         searchOpen: searchOpen,
                         // Toggles the user's own flag, never the resolved one: a
@@ -618,6 +887,7 @@ class _QueueTabState extends State<QueueTab> {
                             setState(() => searchQuery = value);
                           },
                         ),
+                        overdue: overdue,
                         filtersOpen: filtersOpen,
                         onToggleFilters: () {
                           setState(() => filterPanelOpen = !filterPanelOpen);
@@ -660,9 +930,7 @@ class _QueueTabState extends State<QueueTab> {
                                   setState(() => priorityFilter = value);
                                 },
                                 sort: queueSort,
-                                onSortChanged: (QueueSort value) {
-                                  setState(() => queueSort = value);
-                                },
+                                onSortChanged: _setSort,
                               ),
                             ),
                           ],
@@ -675,9 +943,7 @@ class _QueueTabState extends State<QueueTab> {
                           total: all.length,
                           reviewed: reviewedCount,
                           reviewFilter: reviewFilter,
-                          onReviewChanged: (ReviewFilter value) {
-                            setState(() => reviewFilter = value);
-                          },
+                          onReviewChanged: _setReview,
                           searchController: searchController,
                           searchFocusNode: searchFocus,
                           searchQuery: searchQuery,
@@ -705,9 +971,8 @@ class _QueueTabState extends State<QueueTab> {
                             setState(() => priorityFilter = value);
                           },
                           sort: queueSort,
-                          onSortChanged: (QueueSort value) {
-                            setState(() => queueSort = value);
-                          },
+                          onSortChanged: _setSort,
+                          overdue: overdue,
                           leading: masterDetail
                               ? _ToolbarTitle(
                                   total: all.length,
@@ -730,17 +995,60 @@ class _QueueTabState extends State<QueueTab> {
                               : const <Widget>[],
                         ),
                       ),
-                    if (widget.dailyConnectionsService != null)
+                    if (widget.dailyConnectionsService != null ||
+                        openCommitmentCount > 0 ||
+                        widget.dailyTriage != null)
                       Align(
                         alignment: Alignment.centerRight,
                         child: Padding(
                           padding: EdgeInsets.symmetric(
                             horizontal: compact ? 12 : 20,
                           ),
-                          child: TextButton.icon(
-                            onPressed: _openDailyConnections,
-                            icon: const Icon(Icons.hub_outlined, size: 18),
-                            label: const Text('REVIEW CONNECTIONS'),
+                          child: Wrap(
+                            alignment: WrapAlignment.end,
+                            spacing: 8,
+                            children: <Widget>[
+                              if (openCommitmentCount > 0)
+                                TextButton.icon(
+                                  onPressed: _openCommitments,
+                                  icon: const Icon(
+                                    Icons.event_available_outlined,
+                                    size: 18,
+                                  ),
+                                  label: Text(
+                                    'COMMITMENTS ($openCommitmentCount)',
+                                  ),
+                                ),
+                              if (widget.dailyTriage
+                                  case final DailyTriageController triage)
+                                ListenableBuilder(
+                                  listenable: triage,
+                                  builder: (BuildContext context, _) {
+                                    final int pending = triage.proposals.length;
+                                    return TextButton.icon(
+                                      onPressed: _openDailyTriage,
+                                      icon: const Icon(
+                                        Icons.rule_outlined,
+                                        size: 18,
+                                      ),
+                                      label: Text(
+                                        pending == 0
+                                            ? 'TRIAGE'
+                                            : 'TRIAGE ($pending)',
+                                      ),
+                                    );
+                                  },
+                                ),
+                              if (widget.dailyConnectionsService != null)
+                                TextButton.icon(
+                                  onPressed: _openDailyConnections,
+                                  icon: const Icon(
+                                    Icons.hub_outlined,
+                                    size: 18,
+                                  ),
+                                  label: const Text('REVIEW CONNECTIONS'),
+                                ),
+                            ],
                           ),
                         ),
                       ),
@@ -958,10 +1266,11 @@ class _QueueTabState extends State<QueueTab> {
       // settles, otherwise the default Desk filter removes the very spinner
       // that tells the user the Done action is still in progress.
       if (markingDoneIds.contains(item.id)) return true;
-      if (!_matchesReview(reviewFilter, item)) return false;
+      if (!_matchesReview(reviewFilter, item, _now)) return false;
       if (!_matches(selectedFilter, item)) return false;
       if (!_matchesType(selectedTypeFilter, item)) return false;
       if (!matchesPriority(priorityFilter, item)) return false;
+      if (overdueOnly && !isOverdue(item, widget.now())) return false;
       if (effectiveProjectFilterId != null &&
           item.projectId != effectiveProjectFilterId) {
         return false;
@@ -1009,6 +1318,14 @@ class _QueueTabState extends State<QueueTab> {
       onOpenOutcome: controller.openCommandOutcome,
       canOpenOutcome: (RouteOutcome outcome) =>
           controller.commandOutcomeUrl(outcome) != null,
+      // Spoken review (#252): offered on the outcome line only, so a capture
+      // with no outcome never carries either control.
+      onListenOutcome: controller.canListenToOutcome
+          ? () => _listenToOutcome(recording)
+          : null,
+      onReplyOutcome: controller.isRecording
+          ? null
+          : () => _replyToOutcome(recording),
       // Offered wherever a session can be launched at all; a session that has
       // since ended is refused by name, through the controller's error.
       onAttachSession: controller.canHandoff(recording)
@@ -1052,14 +1369,15 @@ class _QueueTabState extends State<QueueTab> {
     double width,
   ) {
     final RecordingsController controller = widget.controller;
-    final double listWidth = (width * .52).clamp(
-      Console.masterListMinWidth,
-      Console.masterListMaxWidth,
+    final double effectiveRatio = effectiveSplitRatio;
+    final double listWidth = (width * effectiveRatio).clamp(
+      360.0,
+      math.max(360.0, width - 380.0),
     );
     final Recording selected = visible.firstWhere(
       (Recording item) => item.id == selectedId,
     );
-    final List<QueueDayGroup> groups = groupForQueue(visible, queueSort, DateTime.now());
+    final List<QueueDayGroup> groups = groupForQueue(visible, queueSort, widget.now());
 
     final Widget list = CustomScrollView(
       controller: _masterScroll,
@@ -1076,7 +1394,9 @@ class _QueueTabState extends State<QueueTab> {
                 itemBuilder: (BuildContext context, int index) {
                   final Recording item = group.items[index];
                   final bool isSelected = item.id == selectedId;
-                  return QueueListRow(
+                  return _swipeToDone(
+                    item,
+                    QueueListRow(
                     key: isSelected
                         ? _selectedRowKey
                         : ValueKey<String>(item.id),
@@ -1095,6 +1415,7 @@ class _QueueTabState extends State<QueueTab> {
                       // keep working after a mouse pick.
                       listFocus.requestFocus();
                     },
+                ),
                   );
                 },
               ),
@@ -1110,7 +1431,7 @@ class _QueueTabState extends State<QueueTab> {
             child: Align(
               alignment: Alignment.topLeft,
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 960),
+                constraints: BoxConstraints(maxWidth: widget.pageMaxWidth),
                 child: _buildEditor(selected),
               ),
             ),
@@ -1130,16 +1451,22 @@ class _QueueTabState extends State<QueueTab> {
             onAppendNote: widget.onAppendNote == null
                 ? null
                 : () => widget.onAppendNote!(selected.id),
+            onRecordNew: widget.onRecordNew,
             onAppendUpload: widget.onAppendUpload == null
                 ? null
                 : (CaptureType type) =>
                     widget.onAppendUpload!(selected.id, type),
+            onConfirmSuggestedRoute: () => _confirmSuggestedRoute(selected),
             onToggleProcessed: () => _toggleProcessed(selected),
             isMarkingDone: markingDoneIds.contains(selected.id),
             onConfigureModels: widget.onConfigureModels,
             costUsd: _costTotals[selected.id],
             projects: widget.projects?.projects ?? const <Project>[],
             tagSuggestions: _tagSuggestions(selected),
+            readingMaxWidth: widget.detailReadingWidth,
+            onReadingMaxWidthChanged: widget.onDetailReadingWidthChanged,
+            detailMetaWidth: widget.detailMetaWidth,
+            onDetailMetaWidthChanged: widget.onDetailMetaWidthChanged,
           );
 
     return Padding(
@@ -1152,7 +1479,11 @@ class _QueueTabState extends State<QueueTab> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             SizedBox(width: listWidth, child: list),
-            VerticalDivider(width: 1, thickness: 1, color: Console.border),
+            PaneResizeHandle(
+              semanticLabel: 'Resize capture list',
+              onDragDelta: (double delta) => _handleSplitRatioDelta(delta, width),
+              onReset: _handleSplitRatioReset,
+            ),
             Expanded(child: detail),
           ],
         ),
@@ -1165,7 +1496,7 @@ class _QueueTabState extends State<QueueTab> {
   /// Pull-to-refresh still syncs, as it did over the cards.
   Widget _buildPhoneList(List<Recording> visible) {
     final RecordingsController controller = widget.controller;
-    final List<QueueDayGroup> groups = groupForQueue(visible, queueSort, DateTime.now());
+    final List<QueueDayGroup> groups = groupForQueue(visible, queueSort, widget.now());
     return RefreshIndicator(
       onRefresh: () => _handleSync(context, controller),
       color: Console.accent,
@@ -1185,7 +1516,9 @@ class _QueueTabState extends State<QueueTab> {
                   itemCount: group.items.length,
                   itemBuilder: (BuildContext context, int index) {
                     final Recording item = group.items[index];
-                    return QueueListRow(
+                    return _swipeToDone(
+                      item,
+                      QueueListRow(
                       key: ValueKey<String>(item.id),
                       recording: item,
                       agentJobs: controller.agentJobs,
@@ -1197,6 +1530,7 @@ class _QueueTabState extends State<QueueTab> {
                       onToggleDone: () => _toggleProcessed(item),
                       isMarkingDone: markingDoneIds.contains(item.id),
                       onTap: () => _openDetailPage(item),
+                    ),
                     );
                   },
                 ),
@@ -1258,6 +1592,15 @@ class _QueueTabState extends State<QueueTab> {
                       ? null
                       : (CaptureType type) =>
                           widget.onAppendUpload!(item.id, type),
+                  // Popped first, like the append path above: the recording
+                  // screen belongs to the shell, under this page.
+                  onRecordNew: widget.onRecordNew == null
+                      ? null
+                      : () {
+                          Navigator.of(context).pop();
+                          widget.onRecordNew!();
+                        },
+                  onConfirmSuggestedRoute: () => _confirmSuggestedRoute(item),
                   onToggleProcessed: () => _toggleProcessed(item),
                   isMarkingDone: markingDoneIds.contains(item.id),
                   onConfigureModels: widget.onConfigureModels == null
@@ -1304,6 +1647,29 @@ class _QueueTabState extends State<QueueTab> {
       focusedId = recording.id;
       editingId = recording.id;
     });
+  }
+
+  /// Left-to-right swipe marks an open capture done, through the same
+  /// [_toggleProcessed] the check uses. The dismiss is always refused: the
+  /// active filter removes the row once the write lands, and a failed write
+  /// leaves it where it was. Right-to-left does nothing.
+  Widget _swipeToDone(Recording item, Widget row) {
+    if (item.isProcessedByUser || markingDoneIds.contains(item.id)) return row;
+    return Dismissible(
+      key: ValueKey<String>('swipe-${item.id}'),
+      direction: DismissDirection.startToEnd,
+      confirmDismiss: (DismissDirection _) async {
+        unawaited(_toggleProcessed(item));
+        return false;
+      },
+      background: Container(
+        color: Console.green.withValues(alpha: .22),
+        alignment: Alignment.centerLeft,
+        padding: const EdgeInsets.only(left: 24),
+        child: Icon(Icons.check_circle_rounded, color: Console.green, size: 30),
+      ),
+      child: row,
+    );
   }
 
   Future<void> _toggleProcessed(Recording recording) async {
@@ -1383,12 +1749,13 @@ class _QueueTabState extends State<QueueTab> {
   /// The handoff is the one queue action that asks a question before it acts —
   /// which agent, and with what opening line — so it opens a sheet where every
   /// other control here fires on the tap.
-  void _openHandoff(Recording recording) {
+  void _openHandoff(Recording recording, {String? preselectAgentId}) {
     showHandoffSheet(
       context,
       controller: widget.controller,
       recording: recording,
       projectName: _projectName(recording.projectId),
+      preselectAgentId: preselectAgentId,
     );
   }
 
@@ -1396,15 +1763,15 @@ class _QueueTabState extends State<QueueTab> {
   /// control uses. A file or Command kind goes straight to `route`, delivery
   /// first and state second. An agent opens the handoff sheet and stops there:
   /// the prompt is reviewed by a human before anything is launched.
-  void _confirmSuggestedRoute(Recording recording) {
+  Future<void> _confirmSuggestedRoute(Recording recording) async {
     final SuggestedRouteAction? action = widget.controller.suggestedRouteAction(
       recording,
     );
     if (action == null) return;
     if (action.kind == SuggestedRouteKind.agent) {
-      _openHandoff(recording);
+      _openHandoff(recording, preselectAgentId: action.agentId);
     } else {
-      widget.controller.route(recording.id);
+      await widget.controller.route(recording.id);
     }
   }
 
@@ -1631,11 +1998,15 @@ bool _matches(RecordingFilter filter, Recording item) => switch (filter) {
 
 /// Single definition of the review axis, for the same reason [_matches] is one:
 /// the chip counts and the list must be answering the same question.
-bool _matchesReview(ReviewFilter filter, Recording item) => switch (filter) {
-  ReviewFilter.all => true,
-  ReviewFilter.desk => !item.isProcessedByUser,
-  ReviewFilter.handedOff => item.isProcessedByUser,
-};
+///
+/// A capture scheduled for later (#383) is off the desk until its date, so
+/// OFF DESK lists what is waiting beside what was handed off.
+bool _matchesReview(ReviewFilter filter, Recording item, DateTime now) =>
+    switch (filter) {
+      ReviewFilter.all => true,
+      ReviewFilter.desk => item.isOnDeskAt(now),
+      ReviewFilter.handedOff => !item.isOnDeskAt(now),
+    };
 
 /// Single definition of the capture type axis, matching [_matches] and [_matchesReview].
 bool _matchesType(CaptureTypeFilter filter, Recording item) => switch (filter) {
@@ -1667,6 +2038,8 @@ class _QueueShortcuts extends StatelessWidget {
     required this.onPrevious,
     required this.onOpen,
     required this.onSearch,
+    required this.onListenOutcome,
+    required this.onReplyOutcome,
     required this.onClearFocus,
     required this.child,
   });
@@ -1676,6 +2049,8 @@ class _QueueShortcuts extends StatelessWidget {
   final VoidCallback onPrevious;
   final VoidCallback onOpen;
   final VoidCallback onSearch;
+  final VoidCallback onListenOutcome;
+  final VoidCallback onReplyOutcome;
   final VoidCallback onClearFocus;
   final Widget child;
 
@@ -1700,6 +2075,29 @@ class _QueueShortcuts extends StatelessWidget {
         // Both spellings: control on Linux/Windows, meta on macOS.
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): onSearch,
         const SingleActivator(LogicalKeyboardKey.keyF, meta: true): onSearch,
+        // Spoken review of the selected row's agent outcome (#252). Chords,
+        // not letters: single-key actions were taken out of this layer (#219),
+        // and Shift keeps them clear of the app's Ctrl/Cmd bindings.
+        const SingleActivator(
+          LogicalKeyboardKey.keyL,
+          control: true,
+          shift: true,
+        ): onListenOutcome,
+        const SingleActivator(
+          LogicalKeyboardKey.keyL,
+          meta: true,
+          shift: true,
+        ): onListenOutcome,
+        const SingleActivator(
+          LogicalKeyboardKey.keyR,
+          control: true,
+          shift: true,
+        ): onReplyOutcome,
+        const SingleActivator(
+          LogicalKeyboardKey.keyR,
+          meta: true,
+          shift: true,
+        ): onReplyOutcome,
       },
       child: Focus(
         focusNode: focusNode,

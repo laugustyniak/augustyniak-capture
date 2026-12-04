@@ -4,7 +4,7 @@ import 'dart:io';
 // `setEquals` lives in foundation and is NOT among the handful of symbols
 // material re-exports from it.
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path/path.dart' as p;
@@ -19,6 +19,7 @@ import '../../backup/data/file_picker_archive_location.dart';
 import '../../backup/data/zip_capture_archive.dart';
 import '../../backup/domain/capture_archive.dart';
 import '../../backup/presentation/backup_coordinator.dart';
+import '../../command/data/system_outcome_review.dart';
 import '../../clipboard/data/clipboard_repository.dart';
 import '../../clipboard/data/clipboard_capture_reader.dart';
 import '../../clipboard/data/xdotool_auto_paste.dart';
@@ -33,11 +34,18 @@ import '../../costs/domain/model_price.dart';
 import '../../costs/domain/price_book.dart';
 import '../../costs/domain/usage_event.dart';
 import '../../costs/domain/usage_model_keys.dart';
+import '../../connections/data/file_triage_log.dart';
 import '../../connections/data/http_daily_connections_service.dart';
+import '../../connections/data/http_daily_triage_service.dart';
+import '../../connections/presentation/daily_triage_controller.dart';
+import '../../connections/presentation/daily_triage_dialog.dart';
+import '../../switchboard/data/file_decision_log.dart';
+import '../../switchboard/data/rule_table_capture_policy.dart';
 import '../../enrichment/domain/transcript_cleaner.dart';
 import '../../enrichment/domain/instruction_writer.dart';
 import '../../enrichment/data/composed_enrichment_context_source.dart';
 import '../domain/connection_reasoner.dart';
+import '../domain/upload_grouping.dart';
 import '../../logs/data/log_store.dart';
 import '../../logs/domain/log_event.dart';
 import '../../logs/presentation/logs_tab.dart';
@@ -56,6 +64,8 @@ import '../../settings/data/file_master_key_store.dart';
 import '../../settings/data/migrating_master_key_store.dart';
 import '../../settings/data/secure_storage_master_key_store.dart';
 import '../../settings/data/settings_repository.dart';
+import '../../settings/domain/animation_speed.dart';
+import '../../settings/domain/app_settings.dart';
 import '../../settings/domain/app_theme_mode.dart';
 import '../../projects/presentation/projects_controller.dart';
 import '../../projects/presentation/projects_tab.dart';
@@ -63,12 +73,17 @@ import '../../settings/presentation/config_tab.dart';
 import '../../settings/presentation/models_tab.dart';
 import '../../settings/presentation/settings_controller.dart';
 import '../../sync/data/e2ee_service.dart';
+import '../../sync/presentation/sync_binding_controller.dart';
 import '../../shortcuts/data/linux_hotkey_registrar.dart';
 import '../../shortcuts/data/system_hotkey_registrar.dart';
 import '../../shortcuts/data/system_window_presenter.dart';
 import '../../shortcuts/domain/hotkey_registrar.dart';
 import '../../shortcuts/domain/shortcut_action.dart';
+import '../../shortcuts/domain/shortcut_link_source.dart';
 import '../../shortcuts/domain/window_presenter.dart';
+import '../../shortcuts/presentation/quick_capture_flow.dart';
+import '../../shortcuts/presentation/quick_capture_panel.dart';
+import '../../shortcuts/presentation/shortcut_link_dispatcher.dart';
 import '../../shortcuts/presentation/shortcuts_coordinator.dart';
 import '../../timer/data/asset_alarm_player.dart';
 import '../../momentum/data/file_closure_log.dart';
@@ -80,6 +95,7 @@ import '../../timer/domain/focus_session.dart';
 import '../../timer/presentation/focus_timer_controller.dart';
 import '../../timer/presentation/timer_tab.dart';
 import '../../work_dashboard/presentation/work_dashboard_tab.dart';
+import '../../transcription/domain/live_transcription.dart';
 import '../../transcription/data/audio_splitter.dart';
 import '../../transcription/data/chunked_transcription_service.dart';
 import '../../transcription/data/audio_decoder.dart';
@@ -91,15 +107,20 @@ import '../../gamification/presentation/gamification_controller.dart';
 import '../../clipboard/data/sqlite_clipboard_repository.dart';
 import '../data/sqlite_embedding_store.dart';
 import '../data/foreground_capture_session.dart';
+import '../data/decision_drainer.dart';
 import '../data/inbox_drainer.dart';
 import '../data/media_picker.dart';
 import '../data/markdown_note_vault.dart';
 import '../domain/capture_session.dart';
+import '../domain/camera_capture.dart';
+import '../domain/screenshot_taker.dart';
 import '../data/plugin_capture_sender.dart';
 import '../data/project_agent_handoff.dart';
 import '../data/command_router.dart';
 import '../data/project_inbox_router.dart';
 import '../data/recordings_repository.dart';
+import '../data/android_camera_capture.dart';
+import '../data/system_screenshot_taker.dart';
 import '../data/system_clipboard_sink.dart';
 import '../data/revisions_repository.dart';
 import '../data/system_media_opener.dart';
@@ -126,12 +147,22 @@ class RecordingsPage extends StatefulWidget {
     super.key,
     this.themeMode,
     this.textScale,
+    this.animationSpeed,
     this.authController,
     this.authGateway,
     this.syncTransportResolver,
     this.mediaStoreResolver,
     this.e2eeService,
+    this.launchArguments = const <String>[],
+    this.shortcutLinkSource = const NoopShortcutLinkSource(),
+    this.syncBinding,
+    this.decisionPollInterval = const Duration(seconds: 30),
   });
+
+  /// How often a desktop build drains `decisions/`; null turns the timer off.
+  /// Injectable so a widget test on a Linux host does not leave a periodic
+  /// timer pending.
+  final Duration? decisionPollInterval;
 
   /// Where the shell publishes the persisted theme so `AugustyniakCaptureApp`,
   /// which sits *above* this page, can read it. Write-only from here.
@@ -144,6 +175,10 @@ class RecordingsPage extends StatefulWidget {
   /// Where the shell publishes the persisted text and font scale so
   /// `AugustyniakCaptureApp` can apply it to `MediaQuery.textScaler`.
   final ValueNotifier<double>? textScale;
+
+  /// Where the shell publishes the processing-scene speed, applied above the
+  /// navigator so pushed routes see it too.
+  final ValueNotifier<AnimationSpeed>? animationSpeed;
 
   final AuthController? authController;
 
@@ -167,6 +202,20 @@ class RecordingsPage extends StatefulWidget {
   /// sync status can say whether rows left sealed or in plaintext. Null
   /// under the same condition as [syncTransportResolver].
   final E2eeService? e2eeService;
+
+  /// The process arguments. A shortcut URL among them is a cold start from the
+  /// desktop's own keybinding, and runs once `_bootstrap()` has loaded.
+  final List<String> launchArguments;
+
+  /// Shortcut URLs (`ai.augustyniak.capture://shortcut/<action>`) forwarded to
+  /// the running instance — how GNOME Wayland, where no app may grab a key,
+  /// reaches the same `ShortcutsCoordinator.handle` a hotkey does.
+  final ShortcutLinkSource shortcutLinkSource;
+
+  /// Which account this device's library belongs to (#206): its gate runs
+  /// before every Supabase run, and the Account card shows and changes it.
+  /// Null under the same condition as [syncTransportResolver].
+  final SyncBindingController? syncBinding;
 
   @override
   State<RecordingsPage> createState() => _RecordingsPageState();
@@ -222,6 +271,8 @@ class _RecordingsPageState extends State<RecordingsPage>
   late final RecordingUsageSink usageSink;
   late final SettingsController settings;
   late final HttpDailyConnectionsService dailyConnectionsService;
+  late final HttpDailyTriageService dailyTriageService;
+  late final DailyTriageController dailyTriage;
   final LiteLlmPriceService priceService = LiteLlmPriceService();
   late final LogStore logs;
   late final GamificationController gamification;
@@ -231,6 +282,11 @@ class _RecordingsPageState extends State<RecordingsPage>
   /// directory, which is only known asynchronously.
   InboxDrainer? _inboxDrainer;
   Future<void>? _drainFuture;
+
+  /// Same shape for the agent decisions an MCP server left in `decisions/`.
+  DecisionDrainer? _decisionDrainer;
+  Future<void>? _decisionDrainFuture;
+  Timer? _decisionTimer;
   late final ProjectsController projects;
   late final NativeAgentJobs agentJobs;
   late final FocusTimerController timer;
@@ -241,6 +297,7 @@ class _RecordingsPageState extends State<RecordingsPage>
   /// which needs dated events a cumulative counter cannot be run backwards into.
   late final MomentumController momentum;
   late final ShortcutsCoordinator shortcuts;
+  late final ShortcutLinkDispatcher shortcutLinks;
   late final ClipboardWatcherService clipboardWatcher;
 
   /// Held rather than passed straight into the coordinator: the clipboard
@@ -400,7 +457,19 @@ class _RecordingsPageState extends State<RecordingsPage>
     );
     controller = RecordingsController(
       repository: repository,
+      // A resolver: a Models change reaches the next take, never a running one.
+      liveTranscription: () => settings.liveTranscriptionService,
       gamificationController: gamification,
+      // Desktop only, like the hotkeys that drive it; a phone has its own
+      // screenshot gesture and an image upload already takes its result.
+      screenshotTaker: _isDesktop
+          ? SystemScreenshotTaker()
+          : const UnavailableScreenshotTaker(),
+      // Android only: the official plugin has no desktop implementation, and
+      // iOS has not been wired or tested yet.
+      cameraCapture: Platform.isAndroid
+          ? AndroidCameraCapture(navigator: () => Navigator.of(context))
+          : const UnavailableCameraCapture(),
       // The durable record of what was finished, one appended line per capture.
       // Deliberately not derived from `recordings.json`: that index is
       // rewritten wholesale and shrinks on delete, so a history read from it
@@ -439,6 +508,7 @@ class _RecordingsPageState extends State<RecordingsPage>
       enrichmentContextSource: ComposedEnrichmentContextSource(
         profile: () => settings.enrichmentInstructions,
         soulPath: () => settings.soulPath,
+        prioritiesPath: () => settings.prioritiesPath,
         projectById: _projectById,
         projects: () => projects.projects,
       ),
@@ -453,6 +523,12 @@ class _RecordingsPageState extends State<RecordingsPage>
       // directory: the address can change in Config at any moment and the next
       // tap on an outcome must follow it.
       commandBaseUrl: () => settings.settings.commandBaseUrl,
+      // Spoken review of agent outcomes (#252): the desktop's own speech
+      // engine and notification tool, found per host. On a phone both answer
+      // unavailable until a plugin backs them, which hides Listen and leaves
+      // the card's outcome line as the whole feature.
+      outcomeNotifier: SystemOutcomeNotifier(),
+      outcomeSpeaker: SystemOutcomeSpeaker(),
       captureRouter: ProjectCaptureRouter(
         command: CommandRouter(
           projectById: _projectById,
@@ -463,6 +539,12 @@ class _RecordingsPageState extends State<RecordingsPage>
         ),
         fallback: ProjectInboxRouter(projectById: _projectById),
       ),
+      // Proposes the next step for each enriched capture and logs why; the
+      // card only suggests it, nothing launches (`docs/plans/2026-11-22-switchboard.md`).
+      capturePolicy: const RuleTableCapturePolicy(
+        commandCategories: defaultCommandCategories,
+      ),
+      decisionLog: FileDecisionLog(),
       // The queue's other way out: a capture becomes an agent's opening task.
       // Disabled wherever no launcher exists, which hides the control rather
       // than offering one that can only fail.
@@ -472,6 +554,7 @@ class _RecordingsPageState extends State<RecordingsPage>
               projectById: _projectById,
               launcher: launcher,
               sessionsRoot: () => _sessionsRoot,
+              primaryAgent: () => settings.primaryAgent,
             ),
       agentJobs: launcher == null ? null : agentJobs,
       // The fourth way out, and the only one that needs no project: a
@@ -524,6 +607,7 @@ class _RecordingsPageState extends State<RecordingsPage>
       syncTransportResolver: widget.syncTransportResolver,
       mediaStoreResolver: widget.mediaStoreResolver,
       authGateway: widget.authGateway,
+      syncBindingGate: widget.syncBinding?.gate,
       projectsRepository: ProjectsRepository(),
       clipboardRepository: clipboardRepository,
       appVersion: () => _appVersion,
@@ -535,6 +619,22 @@ class _RecordingsPageState extends State<RecordingsPage>
       // drop what sync just wrote. See `docs/architecture/sync.md`.
       applySyncedProjects: projects.applySyncedProjects,
       applySyncedProjectDelete: projects.applySyncedProjectDelete,
+    );
+    // Read-only proposals over the open captures. Accepting one goes through
+    // `controller`'s own entry points; running one never touches the index.
+    dailyTriageService = HttpDailyTriageService(
+      activeProfile: () => settings.activeEnrichmentProfile,
+      recordUsage: usageSink.recordTriage,
+    );
+    dailyTriage = DailyTriageController(
+      service: dailyTriageService,
+      log: FileTriageLog(),
+      recordings: () => controller.recordings,
+      actions: RecordingsTriageActions(controller),
+      projectNames: () => <String, String>{
+        for (final Project project in projects.projects)
+          project.id: project.name,
+      },
     );
     // Its own `AudioPlayer` inside `AssetAlarmPlayer`, never the recordings
     // controller's: an alarm must not stop a clip being reviewed, and a review
@@ -586,9 +686,14 @@ class _RecordingsPageState extends State<RecordingsPage>
         if (!mounted) return;
         await _composeTextNote(context);
       },
+      chooseUploadGrouping: _chooseUploadGrouping,
       onToggleClipboardHistory: () async {
         if (!mounted) return;
         await _showClipboardHistory(context);
+      },
+      onQuickCapture: () async {
+        if (!mounted) return;
+        await _showQuickCapture(context);
       },
       // The capture screen overlays whichever tab is showing, so a
       // hotkey-started recording is visible immediately. This still runs, so
@@ -610,6 +715,14 @@ class _RecordingsPageState extends State<RecordingsPage>
       windowPresenter: windowPresenter,
       logSink: logs,
     );
+    // Started now so a URL arriving during bootstrap is held rather than lost;
+    // `_bootstrap()` releases it once the queue has loaded.
+    shortcutLinks = ShortcutLinkDispatcher(
+      source: widget.shortcutLinkSource,
+      handle: shortcuts.handle,
+      launchArguments: widget.launchArguments,
+      logSink: logs,
+    )..start();
 
     settings.addListener(_applySettings);
     projects.addListener(_applyActiveProject);
@@ -761,6 +874,34 @@ class _RecordingsPageState extends State<RecordingsPage>
     }
   }
 
+  /// Applies the decision files external agents left in `decisions/` (beside
+  /// the database, where the MCP server writes them). Guarded like
+  /// [_drainInbox]: a drain before the index is loaded, or over an unreadable
+  /// one, must not write. Concurrent calls share one run.
+  Future<void> _drainDecisions() {
+    if (!controller.isInitialized || controller.isIndexUnreadable) {
+      return Future<void>.value();
+    }
+    return _decisionDrainFuture ??= _runDecisionDrain().whenComplete(
+      () => _decisionDrainFuture = null,
+    );
+  }
+
+  Future<void> _runDecisionDrain() async {
+    try {
+      final DecisionDrainer drainer = _decisionDrainer ??= DecisionDrainer(
+        directory: Directory(
+          p.join((await getApplicationSupportDirectory()).path, 'decisions'),
+        ),
+        apply: controller.applyAgentDecision,
+        logSink: logs,
+      );
+      await drainer.drain();
+    } catch (exception) {
+      logs.log('Decision drain failed: $exception', level: LogLevel.warn);
+    }
+  }
+
   Future<void> _bootstrap() async {
     await logs.initialize();
     // Best-effort and unrelated to everything else here: a Supabase sync
@@ -816,15 +957,29 @@ class _RecordingsPageState extends State<RecordingsPage>
     // healthy install it costs one listing and finds nothing.
     await controller.recoverOrphans();
     await _drainInbox();
+    unawaited(_drainDecisions());
+    final Duration? poll = widget.decisionPollInterval;
+    if (poll != null &&
+        mounted &&
+        (Platform.isLinux || Platform.isMacOS || Platform.isWindows)) {
+      _decisionTimer = Timer.periodic(poll, (_) => unawaited(_drainDecisions()));
+    }
     // Both read real files, so they belong here for the same reason
     // `recoverOrphans` does: an in-memory repository fake cannot stand in for
     // them, and running either from `initialize` would send every widget test
     // to the developer's own disk.
     await controller.loadClosures();
     await momentum.initialize();
+    // Not awaited: a model call must never hold up start-up. Loads the log
+    // first, so the launch run sees yesterday's rejections.
+    unawaited(_startTriage());
     // Explicit rather than relying on the notification `initialize` emits, so
     // the hotkeys are guaranteed live once bootstrap returns.
     await _applyShortcuts();
+    // Last of the loading steps the shortcut actions depend on: a shortcut URL
+    // from a cold start, or one sent while this ran, acts on a loaded queue.
+    // Not awaited: a held note action resolves only when its sheet closes.
+    if (mounted) unawaited(shortcutLinks.markReady());
 
     final Directory directory = await repository.recordingsDirectory();
     if (!mounted) return;
@@ -947,11 +1102,16 @@ class _RecordingsPageState extends State<RecordingsPage>
     // the binding ceiling moves with both: `gpt-4o-transcribe` truncates at
     // roughly eight minutes, while whisper-1 only has 25 MB to spend — nearly an
     // hour at 64 kbps, half that at 128.
+    // A live take is written as PCM (16 bits per sample), not AAC, so the
+    // upload ceiling is derived from that bitrate while live is available.
+    final LiveTranscriptionService live = settings.liveTranscriptionService;
     controller.recordingLimit = _audioSplitter.isAvailable
         ? null
         : TranscriptionLimits.forRequest(
             model: settings.activeProfile?.model,
-            audio: settings.audio,
+            audio: live.isAvailable
+                ? settings.audio.copyWith(bitRate: live.sampleRate * 16)
+                : settings.audio,
           );
     controller.enrichmentService = settings.enrichmentService;
     controller.connectionReasoner = settings.enrichmentService is ConnectionReasoner
@@ -987,6 +1147,7 @@ class _RecordingsPageState extends State<RecordingsPage>
     // not about the theme.
     widget.themeMode?.value = settings.themeMode;
     widget.textScale?.value = settings.textScale;
+    widget.animationSpeed?.value = settings.animationSpeed;
     // Fire-and-forget: an unchanged binding map short-circuits inside the
     // coordinator, so this does not churn the OS hotkey table on every
     // unrelated settings change.
@@ -1081,6 +1242,42 @@ class _RecordingsPageState extends State<RecordingsPage>
     }
   }
 
+  /// The quick-capture panel. Same overlay window as the clipboard palette, but
+  /// nothing is pasted back, so no paste target is recorded.
+  Future<void> _showQuickCapture(BuildContext context) => showQuickCapture(
+    context: context,
+    windowPresenter: windowPresenter,
+    onSave: (String body) async {
+      try {
+        return await controller.addTextNote(body);
+      } catch (error) {
+        logs.log('Quick capture save failed: $error', level: LogLevel.error);
+        rethrow;
+      }
+    },
+    // The same entry points the hotkeys and the FAB use; the panel starts
+    // nothing itself.
+    dispatch: (QuickCaptureAction action) async {
+      switch (action) {
+        case QuickCaptureAction.voice:
+          await shortcuts.handle(ShortcutAction.toggleRecording);
+        case QuickCaptureAction.screenshot:
+          await shortcuts.handle(ShortcutAction.screenshotCapture);
+        case QuickCaptureAction.screenshotVoice:
+          await shortcuts.handle(ShortcutAction.screenshotWithVoiceComment);
+        case QuickCaptureAction.upload:
+          await shortcuts.handle(ShortcutAction.uploadAudio);
+        case QuickCaptureAction.photo:
+          await controller.capturePhoto();
+        case QuickCaptureAction.video:
+          await controller.captureVideo();
+      }
+    },
+    screenshotAvailable: controller.canCaptureScreenshot,
+    cameraAvailable: controller.canCaptureCamera,
+    voiceAvailable: !controller.isRecording,
+  );
+
   /// Wide enough to stay clear of [Console.compactBreakpoint], so the palette
   /// keeps the list-beside-preview layout instead of collapsing into the phone
   /// arrangement, and short enough to read as a palette rather than a window.
@@ -1090,7 +1287,8 @@ class _RecordingsPageState extends State<RecordingsPage>
     final _CaptureAction? action = await showModalBottomSheet<_CaptureAction>(
       context: context,
       builder: (BuildContext context) => ConsolePaletteScope(
-        builder: (BuildContext context) => _CaptureMenuSheet(),
+        builder: (BuildContext context) =>
+            _CaptureMenuSheet(cameraAvailable: controller.canCaptureCamera),
       ),
     );
     if (action == null || !context.mounted) return;
@@ -1099,12 +1297,39 @@ class _RecordingsPageState extends State<RecordingsPage>
       case _CaptureAction.textNote:
         await _composeTextNote(context);
       case _CaptureAction.audioUpload:
-        await controller.addUpload(CaptureType.audioUpload);
+        await controller.addUpload(
+          CaptureType.audioUpload,
+          chooseGrouping: _chooseUploadGrouping,
+        );
       case _CaptureAction.imageUpload:
-        await controller.addUpload(CaptureType.image);
+        await controller.addUpload(
+          CaptureType.image,
+          chooseGrouping: _chooseUploadGrouping,
+        );
       case _CaptureAction.videoUpload:
-        await controller.addUpload(CaptureType.video);
+        await controller.addUpload(
+          CaptureType.video,
+          chooseGrouping: _chooseUploadGrouping,
+        );
+      case _CaptureAction.takePhoto:
+        await controller.capturePhoto();
+      case _CaptureAction.recordVideo:
+        await controller.captureVideo();
     }
+  }
+
+  /// Asked by the controller once the picker returned more than one file.
+  /// Reads the live element, not a captured context: the file dialog can
+  /// stay open for a long time.
+  Future<UploadGrouping?> _chooseUploadGrouping(int fileCount) async {
+    if (!mounted) return null;
+    return showModalBottomSheet<UploadGrouping>(
+      context: context,
+      builder: (BuildContext context) => ConsolePaletteScope(
+        builder: (BuildContext context) =>
+            _UploadGroupingSheet(fileCount: fileCount),
+      ),
+    );
   }
 
   Future<void> _pasteCapture() async {
@@ -1153,17 +1378,26 @@ class _RecordingsPageState extends State<RecordingsPage>
       unawaited(controller.refreshCommandOutcomes());
       unawaited(controller.resumeInterruptedProcessing());
       unawaited(_drainInbox());
+      unawaited(_drainDecisions());
+      unawaited(dailyTriage.runIfDue());
     }
+  }
+
+  Future<void> _startTriage() async {
+    await dailyTriage.load();
+    await dailyTriage.runIfDue();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _decisionTimer?.cancel();
     settings.removeListener(_applySettings);
     projects.removeListener(_applyActiveProject);
     // The OS keeps a registration until it is told otherwise. This cannot be
     // awaited here, so the coordinator sets its `_disposed` flag synchronously
     // and refuses presses landing in the gap before the unregister completes.
+    unawaited(shortcutLinks.dispose());
     unawaited(shortcuts.dispose());
     clipboardWatcher.dispose();
     controller.dispose();
@@ -1171,6 +1405,8 @@ class _RecordingsPageState extends State<RecordingsPage>
     timer.dispose();
     momentum.dispose();
     dailyConnectionsService.close();
+    dailyTriage.dispose();
+    dailyTriageService.close();
     priceService.close();
     settings.dispose();
     logs.dispose();
@@ -1291,6 +1527,7 @@ class _RecordingsPageState extends State<RecordingsPage>
                                 QueueTab(
                                   controller: controller,
                                   dailyConnectionsService: dailyConnectionsService,
+                                  dailyTriage: dailyTriage,
                                   projects: projects,
                                   initialProjectId:
                                       activeQueueProjectFilterId,
@@ -1307,8 +1544,11 @@ class _RecordingsPageState extends State<RecordingsPage>
                                   ),
                                     density: settings.queueDensity,
                                     onDensityChanged: settings.setQueueDensity,
+                                    sort: settings.queueSort,
+                                    onSortChanged: settings.setQueueSort,
                                   onAppendRecording: (String id) =>
                                       _startRecording(appendTo: id),
+                                  onRecordNew: _startRecording,
                                   onAppendNote: (String id) =>
                                       _composeTextNote(context, appendTo: id),
                                   onAppendUpload:
@@ -1324,8 +1564,24 @@ class _RecordingsPageState extends State<RecordingsPage>
                                   usageRepository: _usageRepository,
                                   storagePrice: settings.storagePrice,
                                   e2ee: widget.e2eeService,
+                                  splitRatio: settings.queueSplitRatio,
+                                  onSplitRatioChanged:
+                                      settings.setQueueSplitRatio,
+                                  detailReadingWidth:
+                                      settings.detailReadingWidth,
+                                  onDetailReadingWidthChanged:
+                                      settings.setDetailReadingWidth,
+                                  detailMetaWidth: settings.detailMetaWidth,
+                                  onDetailMetaWidthChanged:
+                                      settings.setDetailMetaWidth,
+                                  pageMaxWidth: settings.pageMaxWidth,
                                 ),
                                 ConsolePageWidth(
+                                  maxWidth: settings.pageMaxWidth,
+                                  onMaxWidthChanged: settings.setPageMaxWidth,
+                                  onResetMaxWidth: () => settings.setPageMaxWidth(
+                                    AppSettings.defaultPageMaxWidth,
+                                  ),
                                   child: TimerTab(
                                     controller: timer,
                                     settings: settings,
@@ -1333,6 +1589,11 @@ class _RecordingsPageState extends State<RecordingsPage>
                                   ),
                                 ),
                                 ConsolePageWidth(
+                                  maxWidth: settings.pageMaxWidth,
+                                  onMaxWidthChanged: settings.setPageMaxWidth,
+                                  onResetMaxWidth: () => settings.setPageMaxWidth(
+                                    AppSettings.defaultPageMaxWidth,
+                                  ),
                                   child: WorkDashboardTab(
                                     projects: projects,
                                     recordings: controller,
@@ -1347,6 +1608,11 @@ class _RecordingsPageState extends State<RecordingsPage>
                                   ),
                                 ),
                                 ConsolePageWidth(
+                                  maxWidth: settings.pageMaxWidth,
+                                  onMaxWidthChanged: settings.setPageMaxWidth,
+                                  onResetMaxWidth: () => settings.setPageMaxWidth(
+                                    AppSettings.defaultPageMaxWidth,
+                                  ),
                                   child: ProjectsTab(
                                     controller: projects,
                                       agentJobs:
@@ -1369,22 +1635,43 @@ class _RecordingsPageState extends State<RecordingsPage>
                                   ),
                                 ),
                                 ConsolePageWidth(
+                                  maxWidth: settings.pageMaxWidth,
+                                  onMaxWidthChanged: settings.setPageMaxWidth,
+                                  onResetMaxWidth: () => settings.setPageMaxWidth(
+                                    AppSettings.defaultPageMaxWidth,
+                                  ),
                                   child: ClipboardTab(
                                     watcherService: clipboardWatcher,
                                     recordingsController: controller,
                                   ),
                                 ),
                                 ConsolePageWidth(
+                                  maxWidth: settings.pageMaxWidth,
+                                  onMaxWidthChanged: settings.setPageMaxWidth,
+                                  onResetMaxWidth: () => settings.setPageMaxWidth(
+                                    AppSettings.defaultPageMaxWidth,
+                                  ),
                                   child: ModelsTab(controller: settings),
                                 ),
                                 ConsolePageWidth(
+                                  maxWidth: settings.pageMaxWidth,
+                                  onMaxWidthChanged: settings.setPageMaxWidth,
+                                  onResetMaxWidth: () => settings.setPageMaxWidth(
+                                    AppSettings.defaultPageMaxWidth,
+                                  ),
                                   child: LogsTab(store: logs),
                                 ),
                                 ConsolePageWidth(
+                                  maxWidth: settings.pageMaxWidth,
+                                  onMaxWidthChanged: settings.setPageMaxWidth,
+                                  onResetMaxWidth: () => settings.setPageMaxWidth(
+                                    AppSettings.defaultPageMaxWidth,
+                                  ),
                                   child: ConfigTab(
                                     controller: settings,
                                     authController: widget.authController,
                                     e2ee: widget.e2eeService,
+                                    syncBinding: widget.syncBinding,
                                     recordingsController: controller,
                                     storagePath: storagePath,
                                     recordingsCount:
@@ -1520,6 +1807,9 @@ class _RecordingsPageState extends State<RecordingsPage>
                           busy: controller.isBusy,
                           onRecord: _startRecording,
                           onOpenCaptureMenu: () => _openCaptureMenu(context),
+                          onRecordWithCamera: controller.canCaptureCamera
+                              ? _recordWithCamera
+                              : null,
                         )
                       : _buildDesktopNavigationBar(),
                 ),
@@ -1560,15 +1850,24 @@ class _RecordingsPageState extends State<RecordingsPage>
     await controller.startRecording(appendTo: appendTo);
   }
 
+  /// A voice note with the camera on: a video capture instead of an audio one.
+  /// Revealed first for the same reason as [_startRecording] — a denied camera
+  /// reports through `controller.error`, which only the Queue renders.
+  Future<void> _recordWithCamera() async {
+    if (navigationIndex != queueIndex) {
+      setState(() => navigationIndex = queueIndex);
+    }
+    await controller.captureVideo(fromVoice: true);
+  }
+
   /// The wide shell's navigation. Built from the same [destinations] list the
   /// compact bar reads, because the list index *is* [navigationIndex] — two
   /// hand-kept copies would let a reorder in one silently repoint every
   /// `setState(() => navigationIndex = …)` in this file.
   Widget _buildRail() {
     final int total = controller.recordings.length;
-    final int reviewed = controller.recordings
-        .where((Recording item) => item.isProcessedByUser)
-        .length;
+    // Off the desk, the same count the queue's chip shows (#383).
+    final int reviewed = countOffDesk(controller.recordings, DateTime.now());
     return ConsoleNavRail(
       selectedIndex: navigationIndex,
       onSelected: (int value) => setState(() => navigationIndex = value),
@@ -1595,6 +1894,9 @@ class _RecordingsPageState extends State<RecordingsPage>
       reviewed: reviewed,
       total: total,
       expanded: settings.navRailExpanded,
+      expandedWidth: settings.navRailWidth,
+      onResizeWidth: settings.setNavRailWidth,
+      onResetWidth: () => settings.setNavRailWidth(AppSettings.defaultNavRailWidth),
       onToggleExpanded: () =>
           settings.setNavRailExpanded(!settings.navRailExpanded),
       busy: controller.isBusy,
@@ -1655,12 +1957,24 @@ class _ProfileBadge extends StatelessWidget {
   }
 }
 
-enum _CaptureAction { textNote, audioUpload, imageUpload, videoUpload }
+enum _CaptureAction {
+  textNote,
+  audioUpload,
+  imageUpload,
+  videoUpload,
+  takePhoto,
+  recordVideo,
+}
 
 /// Menu of non-recording capture options, opened from the note button on the
 /// capture dock. Recording audio stays on its own dedicated button.
-class _CaptureMenuSheet extends StatelessWidget {
-  const _CaptureMenuSheet();
+/// Separate captures or one capture, for an import of [fileCount] files.
+/// Same shell as [_CaptureMenuSheet]; the two rows state what each choice
+/// produces so the queue afterwards holds no surprise.
+class _UploadGroupingSheet extends StatelessWidget {
+  const _UploadGroupingSheet({required this.fileCount});
+
+  final int fileCount;
 
   @override
   Widget build(BuildContext context) {
@@ -1688,36 +2002,121 @@ class _CaptureMenuSheet extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 8),
-            _row(
-              context,
-              Icons.description_outlined,
-              'New text note',
-              'typed · passthrough',
-              _CaptureAction.textNote,
+            ListTile(
+              leading: ConsoleIconTile(
+                icon: Icons.view_agenda_outlined,
+                size: 36,
+              ),
+              title: Text(
+                '$fileCount separate captures',
+                style: ConsoleText.cardTitle,
+              ),
+              subtitle: Text(
+                'one card and one transcript each',
+                style: ConsoleText.micro,
+              ),
+              onTap: () => Navigator.pop(context, UploadGrouping.separate),
             ),
-            _row(
-              context,
-              Icons.audio_file_outlined,
-              'Upload audio',
-              'transcribed',
-              _CaptureAction.audioUpload,
-            ),
-            _row(
-              context,
-              Icons.image_outlined,
-              'Upload image',
-              'OCR',
-              _CaptureAction.imageUpload,
-            ),
-            _row(
-              context,
-              Icons.movie_outlined,
-              'Upload video',
-              'audio track · transcribed',
-              _CaptureAction.videoUpload,
+            ListTile(
+              leading: ConsoleIconTile(icon: Icons.merge_outlined, size: 36),
+              title: Text('One capture', style: ConsoleText.cardTitle),
+              subtitle: Text(
+                'first file plus ${fileCount - 1} fragments · one transcript',
+                style: ConsoleText.micro,
+              ),
+              onTap: () => Navigator.pop(context, UploadGrouping.single),
             ),
             const SizedBox(height: 8),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CaptureMenuSheet extends StatelessWidget {
+  const _CaptureMenuSheet({required this.cameraAvailable});
+
+  final bool cameraAvailable;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: Console.surface,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        border: Border(
+          top: BorderSide(color: Console.borderStrong),
+          left: BorderSide(color: Console.borderStrong),
+          right: BorderSide(color: Console.borderStrong),
+        ),
+      ),
+      // The rows are ListTiles, which paint their ink on the nearest Material.
+      // Without one of their own that is the sheet's, underneath this
+      // container's fill — so the splash is hidden and debug builds assert.
+      child: Material(
+        type: MaterialType.transparency,
+        child: SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              const SizedBox(height: 12),
+              Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Console.borderStrong,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              const SizedBox(height: 8),
+              _row(
+                context,
+                Icons.description_outlined,
+                'New text note',
+                'typed · passthrough',
+                _CaptureAction.textNote,
+              ),
+              _row(
+                context,
+                Icons.audio_file_outlined,
+                'Upload audio',
+                'transcribed',
+                _CaptureAction.audioUpload,
+              ),
+              _row(
+                context,
+                Icons.image_outlined,
+                'Upload image',
+                'OCR',
+                _CaptureAction.imageUpload,
+              ),
+              _row(
+                context,
+                Icons.movie_outlined,
+                'Upload video',
+                'audio track · transcribed',
+                _CaptureAction.videoUpload,
+              ),
+              if (cameraAvailable) ...<Widget>[
+                _row(
+                  context,
+                  Icons.photo_camera_outlined,
+                  'Take photo',
+                  'camera · OCR',
+                  _CaptureAction.takePhoto,
+                ),
+                _row(
+                  context,
+                  Icons.videocam_outlined,
+                  'Record video',
+                  'camera · audio track transcribed',
+                  _CaptureAction.recordVideo,
+                ),
+              ],
+              const SizedBox(height: 8),
+            ],
+          ),
         ),
       ),
     );

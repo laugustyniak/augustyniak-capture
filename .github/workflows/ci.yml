@@ -8,11 +8,15 @@
 # every clone (`git config core.hooksPath .githooks`): it fails in seconds on
 # the machine that broke the build, rather than after a push and a runner spin-up.
 #
-# NOTE if you add a Linux build job: it must install keybinder-3.0 before
-# `flutter build linux`, or it fails at "Unable to generate build files"
-# because hotkey_manager links against it. `libsecret-1-dev` likewise, for
-# flutter_secure_storage:
-#   - run: sudo apt-get update && sudo apt-get install -y keybinder-3.0 libsecret-1-dev
+# NOTE if you add a Linux build job: it must install the full package list
+# from docs/platform-setup.md before `flutter build linux`; each missing one
+# fails CMake differently (libkeybinder-3.0-dev at "Unable to generate build
+# files"):
+#   - run: >-
+#       sudo apt-get update && sudo apt-get install -y clang cmake ninja-build
+#       pkg-config libgtk-3-dev libkeybinder-3.0-dev libsecret-1-dev
+#       libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+#       libpulse-dev libayatana-appindicator3-dev
 name: CI
 
 on:
@@ -24,6 +28,13 @@ on:
 # itself (guard reads pull requests for gitleaks).
 permissions:
   contents: read
+
+# The Flutter every job installs. `channel: stable` alone took whatever stable
+# was current, and Flutter 3.50.0 deprecated `package:flutter/material.dart`:
+# 110 analyzer infos, a red gate on every pull request, no code change behind
+# it (#439). Raise this deliberately, together with the code it needs.
+env:
+  FLUTTER_VERSION: 3.47.9
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -107,6 +118,7 @@ jobs:
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
 
       - run: flutter --version
@@ -122,6 +134,14 @@ jobs:
       - name: Test
         run: flutter test
 
+      - name: Analyze augustyniak_orb
+        working-directory: packages/augustyniak_orb
+        run: flutter analyze
+
+      - name: Test augustyniak_orb
+        working-directory: packages/augustyniak_orb
+        run: flutter test
+
       - name: Build Android
         run: flutter build apk --debug
 
@@ -134,6 +154,7 @@ jobs:
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
 
       - run: flutter pub get
@@ -209,6 +230,7 @@ jobs:
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
 
       - run: flutter pub get
@@ -254,3 +276,30 @@ jobs:
           export AUG_WHISPER_MODEL="build/engine/model.bin"
           export AUG_WHISPER_AUDIO="$(find build/windows -path '*whisper_cpp-src/samples/jfk.wav' | head -1)"
           flutter test test/whisper_engine_native_test.dart
+
+  build-linux:
+    name: Build Linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      # The full list from docs/platform-setup.md: each missing package fails
+      # `flutter build linux` with a different CMake error.
+      - name: Install Linux build packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev \
+            libkeybinder-3.0-dev libsecret-1-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            libpulse-dev libayatana-appindicator3-dev
+
+      - run: flutter pub get
+
+      - name: Build
+        run: flutter build linux --debug

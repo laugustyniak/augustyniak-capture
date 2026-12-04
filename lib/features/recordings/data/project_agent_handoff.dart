@@ -32,10 +32,12 @@ class ProjectAgentHandoff implements AgentHandoff {
     required Project? Function(String projectId) projectById,
     required AgentSessionLauncher launcher,
     Directory? Function()? sessionsRoot,
+    AgentKind? Function()? primaryAgent,
     this.directoryName = '.agent-tasks',
   }) : _projectById = projectById,
        _launcher = launcher,
-       _sessionsRoot = sessionsRoot;
+       _sessionsRoot = sessionsRoot,
+       _primaryAgent = primaryAgent;
 
   final Project? Function(String projectId) _projectById;
   final AgentSessionLauncher _launcher;
@@ -45,6 +47,10 @@ class ProjectAgentHandoff implements AgentHandoff {
   /// here: the answer is read at use, so an unconfigured install keeps the
   /// behaviour it had before scratch folders existed.
   final Directory? Function()? _sessionsRoot;
+
+  /// The device's preferred agent, read at use like [_sessionsRoot]: a Config
+  /// change reaches only decisions made afterwards.
+  final AgentKind? Function()? _primaryAgent;
   final String directoryName;
 
   /// What this launcher will act on for [projectId], or null when it must not.
@@ -92,12 +98,14 @@ class ProjectAgentHandoff implements AgentHandoff {
   List<HandoffAgent> agentsFor(String? projectId) {
     final ({Project? project, bool scratch})? target = _resolve(projectId);
     if (target == null) return const <HandoffAgent>[];
+    final AgentKind? preferred =
+        target.project?.defaultAgent ?? _primaryAgent?.call();
     return <HandoffAgent>[
       for (final AgentKind agent in AgentKind.values)
         HandoffAgent(
           id: agent.name,
           label: agentLabel(agent),
-          isDefault: target.project?.defaultAgent == agent,
+          isDefault: preferred == agent,
           skipPermissions:
               target.project?.settingsFor(agent).skipPermissions ?? false,
         ),
@@ -252,6 +260,7 @@ class ProjectAgentHandoff implements AgentHandoff {
     AgentKind.claudeCode => 'Claude Code',
     AgentKind.antigravity => 'Antigravity',
     AgentKind.geminiCli => 'Gemini CLI',
+    AgentKind.opencode => 'OpenCode',
   };
 
   static ProjectAgent _launcherAgent(AgentKind agent) => switch (agent) {
@@ -259,6 +268,7 @@ class ProjectAgentHandoff implements AgentHandoff {
     AgentKind.claudeCode => ProjectAgent.claude,
     AgentKind.antigravity => ProjectAgent.antigravity,
     AgentKind.geminiCli => ProjectAgent.gemini,
+    AgentKind.opencode => ProjectAgent.opencode,
   };
 }
 

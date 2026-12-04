@@ -1,15 +1,18 @@
 import '../../costs/domain/model_price.dart';
 import '../../costs/domain/price_book.dart';
 import '../../enrichment/domain/enrichment_defaults.dart';
+import '../../projects/domain/project.dart';
 import '../../recordings/domain/note_vault.dart';
 import '../../shortcuts/domain/hotkey_binding.dart';
 import '../../shortcuts/domain/shortcut_action.dart';
 import '../../timer/domain/alarm_sound.dart';
 import '../../timer/domain/timer_defaults.dart';
+import 'animation_speed.dart';
 import 'app_theme_mode.dart';
 import 'audio_config.dart';
 import 'provider_profile.dart';
 import 'queue_density.dart';
+import 'queue_sort.dart';
 import 'token_cipher.dart';
 
 class AppSettings {
@@ -17,8 +20,11 @@ class AppSettings {
     this.profiles = const <ProviderProfile>[],
     this.activeProfileId,
     this.activeEnrichmentProfileId,
+    this.activeLiveProfileId,
     String? enrichmentInstructions,
     this.soulPath,
+    this.prioritiesPath,
+    this.primaryAgent,
     this.autoCleanup = false,
     this.autoInstruction = true,
     this.asrGlossary = '',
@@ -27,7 +33,14 @@ class AppSettings {
     this.themeMode = AppThemeMode.system,
     this.textScale = defaultTextScale,
     this.queueDensity = QueueDensity.compact,
+    this.queueSort = QueueSort.priority,
+    this.animationSpeed = AnimationSpeed.calm,
     this.navRailExpanded = false,
+    this.navRailWidth = defaultNavRailWidth,
+    this.queueSplitRatio = defaultQueueSplitRatio,
+    this.detailReadingWidth = defaultDetailReadingWidth,
+    this.detailMetaWidth = defaultDetailMetaWidth,
+    this.pageMaxWidth = defaultPageMaxWidth,
     this.vaultPath,
     this.vaultFolder = VaultDefaults.folder,
     this.vaultCopySources = true,
@@ -62,9 +75,47 @@ class AppSettings {
     return double.parse(clamped.toStringAsFixed(2));
   }
 
+  static const double defaultNavRailWidth = 216.0;
+  static const double minNavRailWidth = 168.0;
+  static const double maxNavRailWidth = 340.0;
+
+  static double clampNavRailWidth(double value) =>
+      value.clamp(minNavRailWidth, maxNavRailWidth).roundToDouble();
+
+  static const double defaultQueueSplitRatio = 0.52;
+  static const double minQueueSplitRatio = 0.25;
+  static const double maxQueueSplitRatio = 0.75;
+
+  static double clampQueueSplitRatio(double value) {
+    final double clamped = value.clamp(minQueueSplitRatio, maxQueueSplitRatio);
+    return double.parse(clamped.toStringAsFixed(2));
+  }
+
+  static const double defaultDetailReadingWidth = 680.0;
+  static const double minDetailReadingWidth = 480.0;
+  static const double maxDetailReadingWidth = 1200.0;
+
+  static double clampDetailReadingWidth(double value) =>
+      value.clamp(minDetailReadingWidth, maxDetailReadingWidth).roundToDouble();
+
+  static const double defaultDetailMetaWidth = 300.0;
+  static const double minDetailMetaWidth = 220.0;
+  static const double maxDetailMetaWidth = 480.0;
+
+  static double clampDetailMetaWidth(double value) =>
+      value.clamp(minDetailMetaWidth, maxDetailMetaWidth).roundToDouble();
+
+  static const double defaultPageMaxWidth = 960.0;
+  static const double minPageMaxWidth = 680.0;
+  static const double maxPageMaxWidth = 1600.0;
+
+  static double clampPageMaxWidth(double value) =>
+      value.clamp(minPageMaxWidth, maxPageMaxWidth).roundToDouble();
+
   final List<ProviderProfile> profiles;
   final String? activeProfileId;
   final String? activeEnrichmentProfileId;
+  final String? activeLiveProfileId;
 
   ProviderProfile? get activeProfile {
     final String? id = activeProfileId;
@@ -77,6 +128,15 @@ class AppSettings {
 
   ProviderProfile? get activeEnrichmentProfile {
     final String? id = activeEnrichmentProfileId;
+    if (id == null) return null;
+    for (final ProviderProfile p in profiles) {
+      if (p.id == id) return p;
+    }
+    return null;
+  }
+
+  ProviderProfile? get activeLiveProfile {
+    final String? id = activeLiveProfileId;
     if (id == null) return null;
     for (final ProviderProfile p in profiles) {
       if (p.id == id) return p;
@@ -97,6 +157,18 @@ class AppSettings {
   /// missing or unreadable the typed profile still stands in, so clearing this
   /// is never required to recover.
   final String? soulPath;
+
+  /// A markdown note of the user's current priorities, sent beside the soul and
+  /// recorded (as a count only) with each routing decision. Null means none is
+  /// configured. Device-local, like [soulPath]; only the path is stored, never
+  /// the note's text.
+  final String? prioritiesPath;
+
+  /// The coding agent this device prefers for a handoff when a project names no
+  /// default of its own. Null means no preference. Device-local like
+  /// [prioritiesPath] and never synced; the key stays out of the JSON while
+  /// null, so a file that never set it is unchanged.
+  final AgentKind? primaryAgent;
 
   /// Whether every finished speech or OCR capture gets a clean-up proposal
   /// (#258). Off by default — it is one more model call per capture — and
@@ -127,9 +199,38 @@ class AppSettings {
   /// default, so a file that never touched it serialises exactly as before.
   final QueueDensity queueDensity;
 
+  /// The Queue's list order, kept across restarts. Written only when it is not
+  /// the default (focus order), like [queueDensity].
+  final QueueSort queueSort;
+  /// Speed of the processing scene. Written only when it is not the default,
+  /// so a file that never touched it serialises exactly as before.
+  final AnimationSpeed animationSpeed;
+
   /// Whether the wide shell's rail shows labels (220 px) or icons only
   /// (64 px, the default). Written only when expanded.
   final bool navRailExpanded;
+
+  /// Desktop sidebar width when expanded. Clamped to [minNavRailWidth]..[maxNavRailWidth].
+  final double navRailWidth;
+
+  /// Split ratio of the Queue master list in master-detail layout.
+  final double queueSplitRatio;
+
+  /// Maximum reading measure for capture details and transcript.
+  final double detailReadingWidth;
+
+  /// Width of the metadata column in wide detail view.
+  final double detailMetaWidth;
+
+  /// Maximum centered width of tab content on desktop.
+  final double pageMaxWidth;
+
+  bool get hasCustomLayoutSizes =>
+      navRailWidth != defaultNavRailWidth ||
+      queueSplitRatio != defaultQueueSplitRatio ||
+      detailReadingWidth != defaultDetailReadingWidth ||
+      detailMetaWidth != defaultDetailMetaWidth ||
+      pageMaxWidth != defaultPageMaxWidth;
   final String? vaultPath;
   final String vaultFolder;
   final bool vaultCopySources;
@@ -236,10 +337,16 @@ class AppSettings {
     bool clearActiveProfileId = false,
     String? activeEnrichmentProfileId,
     bool clearActiveEnrichmentProfileId = false,
+    String? activeLiveProfileId,
+    bool clearActiveLiveProfileId = false,
     String? enrichmentInstructions,
     bool resetEnrichmentInstructions = false,
     String? soulPath,
     bool clearSoulPath = false,
+    String? prioritiesPath,
+    bool clearPrioritiesPath = false,
+    AgentKind? primaryAgent,
+    bool clearPrimaryAgent = false,
     bool? autoCleanup,
     bool? autoInstruction,
     String? asrGlossary,
@@ -250,7 +357,19 @@ class AppSettings {
     double? textScale,
     bool resetTextScale = false,
     QueueDensity? queueDensity,
+    QueueSort? queueSort,
+    AnimationSpeed? animationSpeed,
     bool? navRailExpanded,
+    double? navRailWidth,
+    bool resetNavRailWidth = false,
+    double? queueSplitRatio,
+    bool resetQueueSplitRatio = false,
+    double? detailReadingWidth,
+    bool resetDetailReadingWidth = false,
+    double? detailMetaWidth,
+    bool resetDetailMetaWidth = false,
+    double? pageMaxWidth,
+    bool resetPageMaxWidth = false,
     String? vaultPath,
     bool clearVaultPath = false,
     String? vaultFolder,
@@ -290,10 +409,19 @@ class AppSettings {
       activeEnrichmentProfileId: clearActiveEnrichmentProfileId
           ? null
           : (activeEnrichmentProfileId ?? this.activeEnrichmentProfileId),
+      activeLiveProfileId: clearActiveLiveProfileId
+          ? null
+          : (activeLiveProfileId ?? this.activeLiveProfileId),
       enrichmentInstructions: resetEnrichmentInstructions
           ? null
           : (enrichmentInstructions ?? _enrichmentInstructions),
       soulPath: clearSoulPath ? null : (soulPath ?? this.soulPath),
+      prioritiesPath: clearPrioritiesPath
+          ? null
+          : (prioritiesPath ?? this.prioritiesPath),
+      primaryAgent: clearPrimaryAgent
+          ? null
+          : (primaryAgent ?? this.primaryAgent),
       autoCleanup: autoCleanup ?? this.autoCleanup,
       autoInstruction: autoInstruction ?? this.autoInstruction,
       asrGlossary: asrGlossary ?? this.asrGlossary,
@@ -306,7 +434,34 @@ class AppSettings {
           ? defaultTextScale
           : (textScale != null ? clampTextScale(textScale) : this.textScale),
       queueDensity: queueDensity ?? this.queueDensity,
+      queueSort: queueSort ?? this.queueSort,
+      animationSpeed: animationSpeed ?? this.animationSpeed,
       navRailExpanded: navRailExpanded ?? this.navRailExpanded,
+      navRailWidth: resetNavRailWidth
+          ? defaultNavRailWidth
+          : (navRailWidth != null
+              ? clampNavRailWidth(navRailWidth)
+              : this.navRailWidth),
+      queueSplitRatio: resetQueueSplitRatio
+          ? defaultQueueSplitRatio
+          : (queueSplitRatio != null
+              ? clampQueueSplitRatio(queueSplitRatio)
+              : this.queueSplitRatio),
+      detailReadingWidth: resetDetailReadingWidth
+          ? defaultDetailReadingWidth
+          : (detailReadingWidth != null
+              ? clampDetailReadingWidth(detailReadingWidth)
+              : this.detailReadingWidth),
+      detailMetaWidth: resetDetailMetaWidth
+          ? defaultDetailMetaWidth
+          : (detailMetaWidth != null
+              ? clampDetailMetaWidth(detailMetaWidth)
+              : this.detailMetaWidth),
+      pageMaxWidth: resetPageMaxWidth
+          ? defaultPageMaxWidth
+          : (pageMaxWidth != null
+              ? clampPageMaxWidth(pageMaxWidth)
+              : this.pageMaxWidth),
       vaultPath: clearVaultPath ? null : (vaultPath ?? this.vaultPath),
       vaultFolder: vaultFolder ?? this.vaultFolder,
       vaultCopySources: vaultCopySources ?? this.vaultCopySources,
@@ -344,12 +499,24 @@ class AppSettings {
           .toList(),
       'activeProfileId': activeProfileId,
       'activeEnrichmentProfileId': activeEnrichmentProfileId,
+      'activeLiveProfileId': activeLiveProfileId,
       'audio': audio.toJson(),
       'themeMode': themeMode.name,
       if (textScale != defaultTextScale) 'textScale': textScale,
       if (queueDensity != QueueDensity.compact)
         'queueDensity': queueDensity.name,
+      if (queueSort != QueueSort.priority) 'queueSort': queueSort.name,
+      if (animationSpeed != AnimationSpeed.calm)
+        'animationSpeed': animationSpeed.name,
       if (navRailExpanded) 'navRailExpanded': true,
+      if (navRailWidth != defaultNavRailWidth) 'navRailWidth': navRailWidth,
+      if (queueSplitRatio != defaultQueueSplitRatio)
+        'queueSplitRatio': queueSplitRatio,
+      if (detailReadingWidth != defaultDetailReadingWidth)
+        'detailReadingWidth': detailReadingWidth,
+      if (detailMetaWidth != defaultDetailMetaWidth)
+        'detailMetaWidth': detailMetaWidth,
+      if (pageMaxWidth != defaultPageMaxWidth) 'pageMaxWidth': pageMaxWidth,
       'timerMinutes': timerMinutes,
       'timerAlarm': timerAlarm.name,
       if (commandBaseUrl != null) 'commandBaseUrl': commandBaseUrl,
@@ -371,6 +538,8 @@ class AppSettings {
       if (_enrichmentInstructions != null)
         'enrichmentInstructions': _enrichmentInstructions,
       if (soulPath != null) 'soulPath': soulPath,
+      if (prioritiesPath != null) 'prioritiesPath': prioritiesPath,
+      if (primaryAgent != null) 'primaryAgent': primaryAgent!.name,
       if (autoCleanup) 'autoCleanup': true,
       if (!autoInstruction) 'autoInstruction': false,
       if (asrGlossary.trim().isNotEmpty) 'asrGlossary': asrGlossary,
@@ -444,6 +613,9 @@ class AppSettings {
       activeEnrichmentProfileId: json['activeEnrichmentProfileId'] is String
           ? json['activeEnrichmentProfileId'] as String
           : null,
+      activeLiveProfileId: json['activeLiveProfileId'] is String
+          ? json['activeLiveProfileId'] as String
+          : null,
       enrichmentInstructions: json['enrichmentInstructions'] is String
           ? json['enrichmentInstructions'] as String
           : null,
@@ -459,7 +631,40 @@ class AppSettings {
       queueDensity: QueueDensity.fromName(
         json['queueDensity'] is String ? json['queueDensity'] as String : null,
       ),
+      queueSort: QueueSort.fromName(
+        json['queueSort'] is String ? json['queueSort'] as String : null,
+      ),
+      animationSpeed: AnimationSpeed.fromName(
+        json['animationSpeed'] is String
+            ? json['animationSpeed'] as String
+            : null,
+      ),
       navRailExpanded: json['navRailExpanded'] == true,
+      navRailWidth: json['navRailWidth'] is num
+          ? AppSettings.clampNavRailWidth(
+              (json['navRailWidth'] as num).toDouble(),
+            )
+          : AppSettings.defaultNavRailWidth,
+      queueSplitRatio: json['queueSplitRatio'] is num
+          ? AppSettings.clampQueueSplitRatio(
+              (json['queueSplitRatio'] as num).toDouble(),
+            )
+          : AppSettings.defaultQueueSplitRatio,
+      detailReadingWidth: json['detailReadingWidth'] is num
+          ? AppSettings.clampDetailReadingWidth(
+              (json['detailReadingWidth'] as num).toDouble(),
+            )
+          : AppSettings.defaultDetailReadingWidth,
+      detailMetaWidth: json['detailMetaWidth'] is num
+          ? AppSettings.clampDetailMetaWidth(
+              (json['detailMetaWidth'] as num).toDouble(),
+            )
+          : AppSettings.defaultDetailMetaWidth,
+      pageMaxWidth: json['pageMaxWidth'] is num
+          ? AppSettings.clampPageMaxWidth(
+              (json['pageMaxWidth'] as num).toDouble(),
+            )
+          : AppSettings.defaultPageMaxWidth,
       autoCleanup: json['autoCleanup'] == true,
       autoInstruction: json['autoInstruction'] != false,
       asrGlossary: json['asrGlossary'] is String
@@ -472,6 +677,12 @@ class AppSettings {
           : null,
       soulPath: json['soulPath'] is String
           ? json['soulPath'] as String
+          : null,
+      prioritiesPath: json['prioritiesPath'] is String
+          ? json['prioritiesPath'] as String
+          : null,
+      primaryAgent: json['primaryAgent'] is String
+          ? AgentKind.fromName(json['primaryAgent'] as String)
           : null,
       vaultPath: json['vaultPath'] is String
           ? json['vaultPath'] as String

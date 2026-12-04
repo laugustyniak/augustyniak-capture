@@ -76,6 +76,16 @@ entirely outside Dart.
 - **iOS**: `UIBackgroundModes: audio` in `Info.plist`, and that is the whole of
   it — `record_ios` already sets a `.playAndRecord` session and activates it, so
   the only thing missing was permission to keep running off-screen.
+- **Android camera**: `CAMERA` (beside `RECORD_AUDIO`, which video sound
+  needs) is declared in `AndroidManifest.xml`; the `camera` plugin asks at
+  first use, and a refusal shows the Queue's "Camera permission denied."
+  banner. The plugin's Android implementation is `camera_android_camerax`
+  (CameraX), so it needs the same AGP 8.x / JDK 21 pins as the rest. The
+  official plugin has **no Linux, macOS or Windows implementation**: the
+  dependency still resolves and `flutter build linux` still links, because
+  every camera call sits behind `CameraCapture` and only Android constructs
+  `AndroidCameraCapture`. iOS is not wired (it would need
+  `NSCameraUsageDescription` in `Info.plist`).
 - Verify Android by grepping the **merged** manifest after a build
   (`build/app/intermediates/merged_manifests/.../AndroidManifest.xml`) rather
   than the source one; a service the merge dropped looks identical from here.
@@ -103,9 +113,11 @@ A `key.properties` that exists but is incomplete, or that points at a keystore t
 
 **One entitlement is required anyway, sandbox or no sandbox**: `com.apple.security.files.user-selected.read-only`, in **both** entitlements files. `file_picker` 11 does not rely on the sandbox to enforce it — `FilePickerPlugin.checkEntitlement` calls `SecTaskCopyValueForEntitlement` on its own task and refuses up front, so without the key **every** picker call answers `PlatformException(ENTITLEMENT_NOT_FOUND)`: `pickFiles`, i.e. all three upload capture types, and `getDirectoryPath`, i.e. the project editor's repository-path browse button. It cost the upload path on macOS silently, because nothing in the Dart layer or the test suite can see a check that lives in the signature. Verify it on the built bundle rather than in the file — `codesign -d --entitlements - "build/macos/Build/Products/Debug/Augustyniak Capture.app"` is the same question the plugin asks.
 
+**Screenshot capture needs Screen Recording consent, not an entitlement.** `SystemScreenshotTaker` runs `/usr/sbin/screencapture -i -x` as a child process. With the sandbox off there is no sandbox to inherit, so nothing in the entitlements files is involved — but TCC attributes the capture to the *responsible* process, which is this app, so the consent macOS asks for is **Screen Recording** under the app's name (System Settings → Privacy & Security → Screen & System Audio Recording), not under `screencapture`. Expect the first screenshot to raise that prompt. Until it is granted, the selection still works but the image macOS hands back shows only the wallpaper, the menu bar and this app's own windows — every other window is blanked — so the capture succeeds with a useless picture rather than failing; OCR then reads nothing and the item lands `completed` with little or no text. There is no `Info.plist` usage string for Screen Recording to add. Like the microphone grant, it is keyed to the code signature, so the signing note below applies: an ad-hoc build loses it on every rebuild. **Not yet verified on a signed Release build** — the paragraph is the platform's documented behaviour, not an observation; confirm the prompt and the blanked-window result on the first signed build and correct this if either differs.
+
 **Signing is opt-in per machine, and defaults to ad-hoc.** `CODE_SIGN_IDENTITY` reads `$(LOCAL_SIGN_IDENTITY)`, which `Debug.xcconfig` and `Release.xcconfig` set to `-` and then override from an **untracked** `macos/Runner/Configs/LocalSigning.xcconfig` via `#include?` — the `?` is what keeps a clone without the file building exactly as before. Same shape and same reasoning as `android/key.properties`. `CODE_SIGN_STYLE` must stay `Manual`: with `Automatic` and a non-empty identity Xcode refuses the build outright with _"requires a development team"_, and a self-signed certificate has no team. `test/macos_signing_test.dart` pins all of it, because `flutter create --platforms=macos .` rewrites these files back to the template.
 
-**The Release build has the hardened runtime on** (`ENABLE_HARDENED_RUNTIME = YES` on the Runner target's Release configuration, pinned by `test/macos_signing_test.dart`). It keeps other processes from injecting libraries into the app or attaching a debugger without an entitlement, and enforces library validation. It costs nothing with an ad-hoc or self-signed identity. The one trap: library validation refuses a dylib whose signature does not match the app's, so if the whisper shim is ever copied into `Contents/Frameworks` (`whisper_ffi_engine.dart` looks for it there) it must be signed in the same build — an Xcode copy phase with code-sign-on-copy — and not dropped in afterwards. A build without the shim is unaffected today. The Debug build stays without the runtime so `flutter run` keeps attaching the debugger. Verify on the built bundle: `codesign -d -vv "/Applications/Augustyniak Capture.app" 2>&1 | grep flags` shows `runtime`.
+**The Release build has the hardened runtime on** (`ENABLE_HARDENED_RUNTIME = YES` on the Runner target's Release configuration, pinned by `test/macos_signing_test.dart`). It keeps other processes from injecting libraries into the app or attaching a debugger without an entitlement, and would enforce library validation. **Library validation is switched off again** by `com.apple.security.cs.disable-library-validation` in `Release.entitlements` (pinned by the same test): with an ad-hoc or self-signed identity there is no Team ID, so dyld refuses every embedded framework (`HotKey.framework`, `FlutterMacOS.framework`, plugins) with _"code signature … not valid for use in process: mapping process and mapped file (non-platform) have different Team IDs"_ and the installed app dies at launch — `open` shows nothing, only running the binary directly prints the dyld line. `flutter run` never saw it because Debug has no runtime. Everything in `Contents/Frameworks` is signed by the same build, so nothing foreign loads; if the whisper shim is ever copied there (`whisper_ffi_engine.dart` looks for it) it must still be signed in the same build with a code-sign-on-copy phase. The Debug build stays without the runtime so `flutter run` keeps attaching the debugger. Verify on the built bundle: `codesign -d -vv "/Applications/Augustyniak Capture.app" 2>&1 | grep flags` shows `runtime`.
 
 **Being untracked is exactly why a new worktree signs ad-hoc, and this repo is normally worked from worktrees.** `git worktree add` materialises what is *in the repository*, so `LocalSigning.xcconfig` — deliberately not in it — does not come along, `LOCAL_SIGN_IDENTITY` falls back to `-`, and that worktree's builds are hash-bound strangers again. This is not hypothetical: it is the fourteenth-build story below, reproduced from scratch in a worktree whose only purpose was two unrelated one-line fixes. The launch prompted for the login keychain password, which is precisely the state that once emptied every provider token. Copy the file into each new worktree before the first build, and check the requirement rather than the config, because only the built bundle can answer:
 
@@ -141,10 +153,13 @@ tool/deploy.sh --android  # release APK onto every adb device, `install -r`
 **`tool/deploy-all.sh` (and the `/deploy` project command that runs it) does
 every target in turn**: this host, every attached Android device, and, from
 Linux, the Mac over ssh (`DEPLOY_MAC_HOST`, default `macbook-pro`;
-`DEPLOY_MAC_REPO` for its clone). Each target ends as OK, SKIP or FAIL, so an
+`DEPLOY_MAC_REPO` for its clone, default `~/github/apps/augustyniak-capture`). Each target ends as OK, SKIP or FAIL, so an
 asleep Mac or an absent phone does not stop the others. The Mac builds the
 commit, not the working tree: `HEAD` has to be on `origin`, and it is checked
 out in `.worktrees/deploy` on the Mac so that clone's own checkout never moves.
+A signing config there means the login keychain must be unlocked — an ssh
+session finds it locked, and `tool/deploy.sh` refuses before building:
+`security unlock-keychain ~/Library/Keychains/login.keychain-db` on the Mac.
 **The Android step never uninstalls.** A phone holding a build signed with a
 different key answers `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, and the only way
 past that is an uninstall, which deletes the container and the recordings in it.
@@ -179,6 +194,32 @@ for a machine being set up from nothing.
 
 **Regenerating one platform rewrites `.metadata`.** `flutter create --platforms=macos .` left _only_ `root` and `macos` under `migration.platforms`, silently dropping android/ios/linux/windows. Restore the other entries by hand; `flutter migrate` reads that list.
 
+**Linux: install every build package in one go.** Each missing one surfaces as
+a different CMake error, so a host with only part of the list takes several
+rounds to configure (#395):
+
+```bash
+sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev \
+  libkeybinder-3.0-dev libsecret-1-dev \
+  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+  libpulse-dev libayatana-appindicator3-dev
+rm -rf build/linux   # after any package or toolchain change: a stale CMake cache keeps old include paths
+```
+
+`libgstreamer*` and `libpulse-dev` are for audio playback and recording,
+`libayatana-appindicator3-dev` for the tray. The two that fail most confusingly
+are explained below. The whisper.cpp `FetchContent` clone in
+`native/CMakeLists.txt` can fail once on a flaky network; rerunning the build
+fixes it.
+
+**Linux on Wayland needs `wl-clipboard` at runtime** (`sudo apt-get install
+wl-clipboard`). The finished transcript and the REWRITE result are copied when
+the job ends, usually while another window has focus, and Mutter drops a GTK
+clipboard write from an unfocused client without an error. On a Wayland
+session `SystemClipboardSink` therefore pipes the text to `wl-copy` (#437).
+Without the binary it falls back to GTK, which works only while the app window
+is focused. X11 sessions are unaffected.
+
 **Linux builds need `keybinder-3.0` installed first.** `hotkey_manager` (global
 shortcuts) links against it, and without it `flutter build linux` aborts at
 _"Unable to generate build files"_ — this is a **build-time** failure, not a
@@ -191,8 +232,9 @@ sudo apt-get install keybinder-3.0   # resolves to libkeybinder-3.0-dev
 **Linux builds also need `libsecret-1-dev`** — `flutter_secure_storage` links
 against libsecret for the token-encryption master key. Without it
 `flutter build linux` fails at build time. At runtime a keyring daemon
-(gnome-keyring) must be running and unlocked, otherwise token encryption
-degrades to plaintext with a visible Config-tab warning:
+(gnome-keyring) must be running and unlocked. Otherwise existing legacy
+plaintext tokens remain usable, but new credentials are refused with a visible
+Models/Config warning:
 
 ```bash
 sudo apt-get install libsecret-1-dev
@@ -259,3 +301,82 @@ Raising the window from a hotkey on **GNOME/X11** additionally wants `xdotool`
 (`sudo apt-get install xdotool`). It is optional: without it a hotkey still
 captures, but the window only blinks in the taskbar instead of coming forward —
 see `SystemWindowPresenter`.
+
+## Release & distribution
+
+`flutter run` covers development on every target. This is what it takes to
+produce something you can hand to a person or a store. Each target must be built
+**on** its own OS — Flutter has no cross-compilation; macOS is the only host
+that can build all five.
+
+| Target | Release command | Artifact | Prerequisites |
+| --- | --- | --- | --- |
+| macOS | `flutter build macos --release` | `.app` bundle | Xcode + CLI tools |
+| Linux | `flutter build linux --release` | bundle directory | the Linux package list above |
+| Windows | `flutter build windows --release` | `Runner.exe` + DLLs | Visual Studio 2022 (Desktop C++ workload) |
+| Android | `flutter build appbundle --release` | `.aab` for Play | JDK **21**, Android SDK, keystore |
+| iOS | `flutter build ipa --release` | `.ipa` | Xcode, CocoaPods, Apple Developer account |
+
+**macOS — notarize for other people's Macs.** Local builds are ad-hoc signed
+(see above). To ship without a Gatekeeper warning you need a Developer ID
+certificate and notarization:
+
+```bash
+# 1 · sign with a real identity
+codesign --force --deep --options runtime --timestamp \
+  --sign "Developer ID Application: Your Name (TEAMID)" \
+  "build/macos/Build/Products/Release/Augustyniak Capture.app"
+
+# 2 · ship it in a container Apple will accept
+ditto -c -k --keepParent \
+  "build/macos/Build/Products/Release/Augustyniak Capture.app" AugustyniakCapture.zip
+
+# 3 · notarize and staple
+xcrun notarytool submit AugustyniakCapture.zip \
+  --apple-id you@example.com --team-id TEAMID --password "$APP_SPECIFIC_PASSWORD" --wait
+xcrun stapler staple "build/macos/Build/Products/Release/Augustyniak Capture.app"
+```
+
+**Linux — the whole `bundle/` directory is the artifact**; the binary needs the
+`lib/` and `data/` next to it. Ship it as a tarball, or wrap it:
+
+```bash
+flutter pub global activate flutter_distributor
+flutter_distributor package --platform linux --targets deb,appimage
+```
+
+**Windows — ship the whole `Release\` folder**; the `.exe` needs the DLLs and
+`data\` beside it. The Build Tools alone are enough for Visual Studio 2022. For
+an installer:
+
+```powershell
+flutter build windows --release
+flutter pub global activate flutter_distributor
+flutter_distributor package --platform windows --targets msix
+```
+
+> **Global shortcut defaults need review on Windows.** Windows reports AltGr as
+> `Ctrl+Alt`, and AltGr is how the Polish layout types ą/ć/ę/ł/ń/ó/ś/ź/ż — so the
+> shipped `Ctrl+Alt+A/R/N` defaults would collide. On X11 AltGr is
+> `ISO_Level3_Shift`, which is why they are safe on Linux. Rebind them in Config
+> if you type Polish on Windows.
+
+**Android** — `flutter build apk --release` for sideloading,
+`flutter build appbundle --release` for Google Play. Release signing and the
+check for a debug-signed artifact are above. **Back the keystore up somewhere
+that is not this machine**: once a build is on Play under
+`ai.augustyniak.capture`, losing the key means no future build can update it
+(Play App Signing makes it only the *upload* key, which Google can reset).
+
+**iOS** — signing is configured in Xcode (`open ios/Runner.xcworkspace` →
+*Signing & Capabilities* → your team). For a personal device without a paid
+account, `flutter run --release` sideloads a build that expires after seven
+days.
+
+```bash
+cd ios && pod install && cd ..
+flutter build ipa --release
+# → build/ios/ipa/*.ipa, then upload with Transporter or:
+xcrun altool --upload-app -f build/ios/ipa/*.ipa -t ios \
+  -u you@example.com -p "$APP_SPECIFIC_PASSWORD"
+```

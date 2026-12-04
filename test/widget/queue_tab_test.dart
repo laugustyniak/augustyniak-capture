@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -31,6 +31,7 @@ import 'package:augustyniak_capture/features/sync/data/e2ee_service.dart';
 import 'package:augustyniak_capture/features/sync/domain/e2ee_cipher.dart';
 import 'package:augustyniak_capture/features/sync/presentation/e2ee_passphrase_dialog.dart';
 
+import 'package:augustyniak_capture/features/settings/domain/app_settings.dart';
 import '../support/harness.dart';
 import '../sync/fake_e2ee_settings_store.dart';
 
@@ -1418,6 +1419,75 @@ void main() {
     expect(find.byTooltip('Handed off 1 of 3'), findsOneWidget);
   });
 
+  testWidgets('a scheduled capture waits off the desk until its date (#383)', (
+    WidgetTester tester,
+  ) async {
+    final RecordingsController controller = await buildRecordingsController(
+      appDir,
+      seed: <Recording>[
+        makeRecording(id: 'open', title: 'Open one'),
+        makeRecording(
+          id: 'later',
+          title: 'Later one',
+        ).copyWith(resurfaceAt: DateTime.now().add(const Duration(days: 3))),
+        makeRecording(id: 'back', title: 'Back one').copyWith(
+          resurfaceAt: DateTime.now().subtract(const Duration(hours: 1)),
+        ),
+        makeRecording(id: 'done', isProcessedByUser: true),
+      ],
+    );
+    await pumpQueue(tester, controller);
+
+    // A future date is off the desk; a passed one is back on it.
+    expect(find.text('DESK 2'), findsOneWidget);
+    expect(find.text('OFF DESK 2'), findsOneWidget);
+    expect(find.text('ANY 4'), findsOneWidget);
+    expect(find.text('Later one'), findsNothing);
+    expect(find.text('Back one'), findsOneWidget);
+
+    await tester.tap(find.text('OFF DESK 2'));
+    await tester.pumpAndSettle();
+    expect(find.text('Later one'), findsOneWidget);
+    expect(find.textContaining('Returns '), findsWidgets);
+  });
+
+  testWidgets('Schedule in the detail panel takes the capture off the desk', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1800, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+    final RecordingsController controller = await buildRecordingsController(
+      appDir,
+      seed: <Recording>[
+        makeRecording(
+          id: 's1',
+          title: 'Read again',
+          transcript: 'repetitio mater studiorum est',
+          type: CaptureType.text,
+        ),
+      ],
+    );
+    await pumpQueue(tester, controller);
+
+    await tester.tap(find.bySemanticsLabel('Schedule capture'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Every week'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Tomorrow'));
+    await tester.pumpAndSettle();
+
+    final Recording item = controller.recordings.single;
+    expect(item.resurfaceAt, isNotNull);
+    expect(item.resurfaceAt!.isAfter(DateTime.now()), isTrue);
+    expect(item.repeatEveryDays, 7);
+    expect(find.text('DESK 0'), findsOneWidget);
+    expect(find.text('OFF DESK 1'), findsOneWidget);
+  });
+
   testWidgets('empty panel names combined status and review filters', (
     WidgetTester tester,
   ) async {
@@ -1853,7 +1923,7 @@ void main() {
       expect(find.text('Low item'), findsNothing);
     });
 
-    testWidgets('sorting by priority reorders the list, newest stays default', (
+    testWidgets('the list opens in priority order, and the toggle turns it off', (
       WidgetTester tester,
     ) async {
       final RecordingsController controller = await buildRecordingsController(
@@ -1862,21 +1932,15 @@ void main() {
       );
       await pumpQueue(tester, controller);
 
-      // Default: the controller's order, untouched.
-      expect(top(tester, 'Low item'), lessThan(top(tester, 'Urgent item')));
-
-      await openPriorityMenu(tester);
-      await tester.tap(find.text(QueuePriorityMenu.sortLabel));
-      await tester.pumpAndSettle();
-
+      // Default: focus order (#384).
       expect(top(tester, 'Urgent item'), lessThan(top(tester, 'Low item')));
       expect(top(tester, 'Low item'), lessThan(top(tester, 'Unranked item')));
 
-      // The same entry turns it back off.
       await openPriorityMenu(tester);
       await tester.tap(find.text(QueuePriorityMenu.sortLabel));
       await tester.pumpAndSettle();
 
+      // Off: the controller's order.
       expect(top(tester, 'Low item'), lessThan(top(tester, 'Urgent item')));
     });
 
@@ -1894,10 +1958,11 @@ void main() {
       await pumpQueue(tester, controller);
 
       expect(tester.takeException(), isNull);
+      // The sort is on by default, and the glyph says so.
       expect(
         find.descendant(
           of: find.byType(QueuePriorityMenu),
-          matching: find.byIcon(Icons.flag_outlined),
+          matching: find.byIcon(Icons.sort_rounded),
         ),
         findsOneWidget,
       );
@@ -2052,6 +2117,14 @@ void main() {
   testWidgets('filtering by capture type isolates audio, images, notes, and video', (
     WidgetTester tester,
   ) async {
+    // Taller than the default surface: the larger done icon makes each row
+    // taller, and the fourth no longer fits at 600 px.
+    tester.view.physicalSize = const Size(800, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
     final RecordingsController controller = await buildRecordingsController(
       appDir,
       seed: <Recording>[
@@ -2256,6 +2329,54 @@ void main() {
     );
   });
 
+  testWidgets('swiping a row left to right marks it done, right to left does not', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(1800, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final RecordingsController controller = await buildRecordingsController(
+      appDir,
+      seed: <Recording>[
+        makeRecording(
+          id: 'c-1',
+          title: 'First capture',
+          transcript: 'First transcript',
+          type: CaptureType.text,
+        ),
+        makeRecording(
+          id: 'c-2',
+          title: 'Second capture',
+          transcript: 'Second transcript',
+          type: CaptureType.text,
+        ),
+      ],
+    );
+    await pumpQueue(tester, controller);
+    bool done(String id) => controller.recordings
+        .firstWhere((Recording r) => r.id == id)
+        .isProcessedByUser;
+
+    await tester.drag(find.byType(QueueListRow).at(0), const Offset(-600, 0));
+    await tester.pumpAndSettle();
+    expect(done('c-1'), isFalse);
+
+    await tester.drag(find.byType(QueueListRow).at(1), const Offset(600, 0));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 50)),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+
+    expect(done('c-2'), isTrue);
+    expect(done('c-1'), isFalse);
+    expect(find.byType(QueueListRow), findsOneWidget);
+  });
+
   testWidgets("a row's check marks it done without selecting it", (
     WidgetTester tester,
   ) async {
@@ -2383,4 +2504,155 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
   });
 
+  testWidgets(
+    'master-detail capture list and detail reading pane can be resized',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1800, 1000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final RecordingsController controller = await buildRecordingsController(
+        appDir,
+        seed: <Recording>[
+          makeRecording(
+            id: 'item-1',
+            title: 'First item',
+            transcript: 'First transcript',
+            type: CaptureType.text,
+          ),
+        ],
+      );
+
+      double? reportedSplitRatio;
+      double? reportedReadingWidth;
+
+      await tester.pumpWidget(
+        hostTab(
+          () => QueueTab(
+            controller: controller,
+            splitRatio: AppSettings.defaultQueueSplitRatio,
+            onSplitRatioChanged: (double r) => reportedSplitRatio = r,
+            detailReadingWidth: AppSettings.defaultDetailReadingWidth,
+            onDetailReadingWidthChanged: (double w) => reportedReadingWidth = w,
+          ),
+          listenable: controller,
+        ),
+      );
+      await tester.pump();
+
+      // Verify handle is present
+      final Finder listResizeHandle = find.byWidgetPredicate(
+        (Widget w) =>
+            w is PaneResizeHandle && w.semanticLabel == 'Resize capture list',
+      );
+      expect(listResizeHandle, findsOneWidget);
+
+      // Drag the handle to the right (accounting for 20px touch slop)
+      await tester.drag(listResizeHandle, const Offset(60, 0));
+      await tester.pump();
+
+      expect(reportedSplitRatio, isNotNull);
+      expect(reportedSplitRatio, greaterThan(AppSettings.defaultQueueSplitRatio));
+
+      // Double tap the handle to reset
+      await tester.tap(listResizeHandle);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tap(listResizeHandle);
+      await tester.pumpAndSettle();
+
+      expect(reportedSplitRatio, AppSettings.defaultQueueSplitRatio);
+
+      // Now test detail reading pane handle
+      final Finder detailResizeHandle = find.byWidgetPredicate(
+        (Widget w) =>
+            w is PaneResizeHandle &&
+            w.semanticLabel == 'Resize detail reading pane',
+      );
+      expect(detailResizeHandle, findsOneWidget);
+
+      await tester.drag(detailResizeHandle, const Offset(60, 0));
+      await tester.pump();
+
+      expect(reportedReadingWidth, isNotNull);
+      expect(
+        reportedReadingWidth,
+        greaterThan(AppSettings.defaultDetailReadingWidth),
+      );
+
+      // Double tap detail resize handle to reset
+      await tester.tap(detailResizeHandle);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tap(detailResizeHandle);
+      await tester.pumpAndSettle();
+
+      expect(reportedReadingWidth, AppSettings.defaultDetailReadingWidth);
+    },
+  );
+
+  testWidgets(
+    'ultra-wide detail metadata column can be resized and reset',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(2400, 1000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final RecordingsController controller = await buildRecordingsController(
+        appDir,
+        seed: <Recording>[
+          makeRecording(
+            id: 'item-1',
+            title: 'First item',
+            transcript: 'First transcript',
+            type: CaptureType.text,
+          ),
+        ],
+      );
+
+      double? reportedMetaWidth;
+
+      await tester.pumpWidget(
+        hostTab(
+          () => QueueTab(
+            controller: controller,
+            detailMetaWidth: AppSettings.defaultDetailMetaWidth,
+            onDetailMetaWidthChanged: (double w) => reportedMetaWidth = w,
+          ),
+          listenable: controller,
+        ),
+      );
+      await tester.pump();
+
+      final Finder metaResizeHandle = find.byWidgetPredicate(
+        (Widget w) =>
+            w is PaneResizeHandle &&
+            w.semanticLabel == 'Resize metadata column',
+      );
+      expect(metaResizeHandle, findsOneWidget);
+
+      // Drag to the left (negative delta widens the metadata column)
+      await tester.drag(metaResizeHandle, const Offset(-60, 0));
+      await tester.pump();
+
+      expect(reportedMetaWidth, isNotNull);
+      expect(
+        reportedMetaWidth,
+        greaterThan(AppSettings.defaultDetailMetaWidth),
+      );
+
+      // Double tap to reset
+      await tester.tap(metaResizeHandle);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tap(metaResizeHandle);
+      await tester.pumpAndSettle();
+
+      expect(reportedMetaWidth, AppSettings.defaultDetailMetaWidth);
+    },
+  );
 }
+

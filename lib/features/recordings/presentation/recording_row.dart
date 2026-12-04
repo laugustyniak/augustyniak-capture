@@ -1,5 +1,5 @@
 import 'package:flutter/foundation.dart' show ValueListenable;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../../../app/ui_kit.dart';
@@ -280,7 +280,7 @@ class _ReviewToggle extends StatelessWidget {
                       : Icons.radio_button_unchecked_rounded,
                   key: ValueKey<bool>(reviewed),
                   color: reviewed ? Console.green : Console.dimText,
-                  size: 22,
+                  size: 33,
                 ),
               ),
             ),

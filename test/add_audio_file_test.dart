@@ -4,6 +4,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:record/record.dart';
+import 'package:augustyniak_capture/features/logs/domain/log_event.dart';
 import 'package:augustyniak_capture/features/recordings/data/media_picker.dart';
 import 'package:augustyniak_capture/features/recordings/data/recordings_repository.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_type.dart';
@@ -19,6 +20,11 @@ class _FakeRepository extends RecordingsRepository {
   final Directory directory;
   List<Recording> saved = <Recording>[];
   int saveCalls = 0;
+
+  /// Makes the enqueue step fail: `saveAll` throws once any row carries
+  /// `pendingTranscription`. Keyed on status, not call count, because the
+  /// unawaited content-hash backfill does its own `saveAll`.
+  bool failOnQueued = false;
 
   /// One entry per `saveAll`: was the newest item's source file already on disk
   /// when the index was written, and what status did it carry? This pins the
@@ -37,6 +43,12 @@ class _FakeRepository extends RecordingsRepository {
   @override
   Future<void> saveAll(List<Recording> recordings) async {
     saveCalls++;
+    if (failOnQueued &&
+        recordings.any(
+          (Recording r) => r.status == RecordingStatus.pendingTranscription,
+        )) {
+      throw const FileSystemException('disk full');
+    }
     if (recordings.isNotEmpty) {
       sourcePresentAtSave.add(File(recordings.first.filePath).existsSync());
       statusAtSave.add(recordings.first.status);
@@ -47,7 +59,8 @@ class _FakeRepository extends RecordingsRepository {
 
 class _FakePicker implements MediaPicker {
   @override
-  Future<PickedMedia?> pick(CaptureType type) async => null;
+  Future<List<PickedMedia>> pick(CaptureType type) async =>
+      const <PickedMedia>[];
 }
 
 class _FakePlayer implements AudioPlayer {
@@ -62,8 +75,26 @@ class _FakeRecorder implements AudioRecorder {
   dynamic noSuchMethod(Invocation invocation) async => null;
 }
 
-RecordingsController buildController(RecordingsRepository repo) {
+class _CollectingLogSink implements LogSink {
+  final List<({String message, LogLevel level, String? recordingId})> events =
+      <({String message, LogLevel level, String? recordingId})>[];
+
+  @override
+  void log(
+    String message, {
+    LogLevel level = LogLevel.info,
+    String? recordingId,
+  }) {
+    events.add((message: message, level: level, recordingId: recordingId));
+  }
+}
+
+RecordingsController buildController(
+  RecordingsRepository repo, {
+  LogSink logSink = const NoopLogSink(),
+}) {
   return RecordingsController(
+    logSink: logSink,
     repository: repo,
     transcriptionService: const DisabledTranscriptionService(),
     mediaPicker: _FakePicker(),
@@ -160,6 +191,29 @@ void main() {
     expect(controller.recordings, isEmpty);
     expect(controller.isBusy, isFalse);
     expect(controller.error, isNotNull);
+    controller.dispose();
+  });
+
+  // AC-1d: same contract as addTextNote. The copy is verified and indexed;
+  // only queuing failed, so the inbox drainer must be told it succeeded.
+  test('AC-1d a persisted file with a failing enqueue returns true', () async {
+    final File source = car('$id.m4a', 'AAC-BYTES');
+    final _FakeRepository repo = _FakeRepository(appDir)..failOnQueued = true;
+    final _CollectingLogSink log = _CollectingLogSink();
+    final RecordingsController controller = buildController(repo, logSink: log);
+    await controller.initialize();
+
+    expect(await controller.addAudioFile(id, source), isTrue);
+    await controller.waitForProcessing();
+
+    expect(repo.saved.single.id, id);
+    expect(repo.saved.single.status, RecordingStatus.saved);
+    expect(controller.error, contains('could not be queued'));
+    expect(
+      log.events.where((e) => e.level == LogLevel.error && e.recordingId == id),
+      isNotEmpty,
+    );
+    expect(controller.isBusy, isFalse);
     controller.dispose();
   });
 

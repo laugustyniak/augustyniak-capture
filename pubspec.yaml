@@ -9,6 +9,9 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  augustyniak_orb:
+    path: packages/augustyniak_orb
+  material_ui: ^1.11.1
   record: ^7.1.1
   path_provider: ^2.1.6
   path: ^1.9.1
@@ -34,8 +37,12 @@ dependencies:
   package_info_plus: ^9.0.1
   url_launcher: ^6.3.2
   supabase_flutter: ^2.17.2
+  # Already resolved through supabase_flutter; declared because the shortcut
+  # URL listener imports it directly.
+  app_links: ^7.2.1
   # ^12, not 13: share_plus 13 needs win32 ^6 and file_picker ^11 needs win32 ^5.
   share_plus: ^12.0.2
+  camera: ^0.12.2
 
 dev_dependencies:
   flutter_test:
@@ -43,6 +50,9 @@ dev_dependencies:
   integration_test:
     sdk: flutter
   flutter_lints: ^6.0.0
+  # The end-to-end capture test points path_provider at a throwaway directory
+  # so it never reaches the real library on the host running it.
+  path_provider_platform_interface: ^2.1.2
 
 # The published record_linux never reads the stderr of the ffmpeg it spawns:
 # once the pipe buffer fills, ffmpeg blocks, the take stops growing mid-recording

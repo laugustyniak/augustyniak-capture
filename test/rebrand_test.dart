@@ -80,6 +80,8 @@ void main() {
     for (final String path in <String>[
       'tool/deploy.sh',
       'tool/deploy-mcp.sh',
+      'tool/gnome-shortcuts.sh',
+      'tool/marshal.sh',
     ]) {
       for (final String literal in <String>[
         applicationId,

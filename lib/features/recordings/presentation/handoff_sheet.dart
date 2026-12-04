@@ -1,8 +1,9 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../app/ui_kit.dart';
 import '../../projects/domain/agent_session_launcher.dart'
     show attachCommandFor;
+import '../../projects/domain/project.dart' show AgentKind;
 import '../../projects/presentation/agent_jobs_sheet.dart';
 import '../domain/agent_handoff.dart';
 import '../domain/assistant_target.dart';
@@ -31,6 +32,7 @@ Future<void> showHandoffSheet(
   required RecordingsController controller,
   required Recording recording,
   String? projectName,
+  String? preselectAgentId,
 }) async {
   final List<HandoffAgent> agents = controller.handoffAgents(recording);
   // Read before the sheet exists so it never has to render a loading state:
@@ -49,6 +51,7 @@ Future<void> showHandoffSheet(
       projectName: projectName,
       agents: agents,
       targets: targets,
+      preselectAgentId: preselectAgentId,
     ),
   );
 }
@@ -60,6 +63,7 @@ class _HandoffSheet extends StatefulWidget {
     required this.projectName,
     required this.agents,
     required this.targets,
+    this.preselectAgentId,
   });
 
   final RecordingsController controller;
@@ -67,6 +71,9 @@ class _HandoffSheet extends StatefulWidget {
   final String? projectName;
   final List<HandoffAgent> agents;
   final List<SendTarget> targets;
+
+  /// The agent a suggestion named, used only while it is still offered.
+  final String? preselectAgentId;
 
   @override
   State<_HandoffSheet> createState() => _HandoffSheetState();
@@ -77,6 +84,15 @@ class _HandoffSheetState extends State<_HandoffSheet> {
   String _agentId = '';
   bool _busy = false;
   bool _launching = false;
+
+  String get _agentLabel => widget.agents
+      .firstWhere((HandoffAgent agent) => agent.id == _agentId)
+      .label;
+
+  /// Agents whose CLI has no background (native) mode, only a window.
+  bool get _backgroundUnavailable =>
+      _agentId == AgentKind.geminiCli.name ||
+      _agentId == AgentKind.opencode.name;
 
   /// Start the session in the background rather than in a terminal window.
   /// On by default: a handoff should not take the screen, and the window is
@@ -93,14 +109,18 @@ class _HandoffSheetState extends State<_HandoffSheet> {
   @override
   void initState() {
     super.initState();
-    // The project's default agent, or simply the first: launching the usual
-    // agent has to stay one tap, and a sheet that opens with nothing selected
-    // would make the common case cost two.
+    // The suggested agent while it is still offered, else the resolved default
+    // (the project's, then this device's primary), or simply the first:
+    // launching the usual agent has to stay one tap, and a sheet that opens
+    // with nothing selected would make the common case cost two.
     if (widget.agents.isNotEmpty) {
       _agentId = widget.agents
           .firstWhere(
-            (HandoffAgent agent) => agent.isDefault,
-            orElse: () => widget.agents.first,
+            (HandoffAgent agent) => agent.id == widget.preselectAgentId,
+            orElse: () => widget.agents.firstWhere(
+              (HandoffAgent agent) => agent.isDefault,
+              orElse: () => widget.agents.first,
+            ),
           )
           .id;
     }
@@ -373,10 +393,11 @@ class _HandoffSheetState extends State<_HandoffSheet> {
         ),
       ],
     ),
-    if (_detached && _agentId == 'geminiCli') ...<Widget>[
+    if (_detached && _backgroundUnavailable) ...<Widget>[
       const SizedBox(height: 9),
       Text(
-        'Gemini CLI background jobs are unavailable. Choose WINDOW · ZELLIJ.',
+        '$_agentLabel background jobs are unavailable. '
+        'Choose WINDOW · ZELLIJ.',
         key: const ValueKey<String>('gemini-native-unavailable'),
         style: ConsoleText.micro.copyWith(color: Console.amber),
       ),
@@ -450,7 +471,7 @@ class _HandoffSheetState extends State<_HandoffSheet> {
       // again.
       label: _attached == null ? 'LAUNCH SESSION' : 'DONE',
       onTap: _busy ||
-              (_attached == null && _detached && _agentId == 'geminiCli')
+              (_attached == null && _detached && _backgroundUnavailable)
           ? null
           : _attached == null
           ? _launch

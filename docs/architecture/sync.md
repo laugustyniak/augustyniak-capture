@@ -36,6 +36,41 @@ A crashed or partial push is harmless: the next run re-diffs and re-pushes
 the same rows at the same versions, and the version gate below makes the
 retry idempotent.
 
+## One library, one account (#206)
+
+The ledger and the cursors describe what *one* account's server holds. Without
+an owner beside them, a second account signing in on the same device would
+find already-pushed rows clean, receive a partial copy of the first library,
+and pull its own rows into the same store. So `settings['sync.owner']`
+(`{"id", "email"}`, `SyncRowsStore.readOwner`/`bindOwner`) binds the device to
+one account, and `SyncBindingController.gate` runs at the top of every
+Supabase run — inside `_performCloudSync`, **before** either resolver — so a
+paused run resolves neither the transport nor the media store and cannot make
+a push, pull or Storage call:
+
+| `sync.owner` | condition | outcome |
+| --- | --- | --- |
+| the signed-in id | — | proceed |
+| another id | — | paused; the Account card names the bound email |
+| unreadable (not JSON, no string id) | — | paused, as a mismatch — never read as unbound |
+| absent | `sync_rows` non-empty (synced before #206) | bind silently, proceed |
+| absent | library empty | bind silently, proceed |
+| absent | library has data | paused until UPLOAD THIS LIBRARY |
+
+"Library empty" is the recordings, the projects and — only while clipboard
+sync is on — the clipboard items: what the run would push. A gate that throws
+pauses the run (`failureReason`), never `syncCloud`. Signed out, the gate is
+never asked. UNBIND THIS DEVICE (`SyncRowsStore.unbind`) deletes `sync_rows`,
+every `sync.cursor.*` key and `sync.owner` in one transaction and nothing
+else; the next run on a non-empty library asks again. Moving a library from
+one account into another is not offered. Known gap: an unbind while a run of
+the bound account is in flight lets that run re-populate part of the ledger,
+and the next run then binds silently to the same account as a pre-#206
+device would. Tests: `test/sync/sync_binding_store_test.dart`,
+`test/sync/sync_binding_controller_test.dart`,
+`test/sync/sync_binding_wiring_test.dart`, and the card in
+`test/widget/account_section_test.dart`.
+
 ## Transport: one RPC, version-gated, RLS intact
 
 `sync_push(table_name, rows)` — `security invoker`, so the RLS policies from
@@ -391,6 +426,13 @@ receiving device).
 
 ## Media: private Storage, verified before it lands
 
+**The Config tab's BYOC S3 settings are not read here (#415).**
+`mediaStoreResolver` always builds `SupabaseMediaStore`; `S3MediaStore` is
+only used by the section's connection test, which the section labels as not
+used by sync yet. Wiring it needs a decision first: how devices agree on which
+store holds a row's media, what happens to media already uploaded, and
+unsealing the secret through `usableS3SecretAccessKey`.
+
 Slice 4 of #187 (#198). The second `CloudSyncCoordinator` slot, `syncMedia`,
 runs after `syncSupabase`: the metadata pull is what adds
 the rows whose sources it fetches, so it reads `_recordings` **at call time**,
@@ -711,6 +753,29 @@ Four rules, each with a test that fails when it is broken
   here would re-fetch it forever. A transport that *opened* a row removes
   the envelope, which is how the codec tells the two apart — and why an
   install without the key applies nothing rather than blanks.
+- **A plaintext-era media object is read, hash-gated (#396).** The bucket is
+  write-once, so an object uploaded raw before the account was enrolled stays
+  raw, and a sealed device that pulls it cannot open it as an envelope
+  (`unsealBytes` says `Envelope too short` or `Authentication failed`, which
+  keeps a never-sealed object apart from a wrong key in the log).
+  `EncryptedMediaStore.download` stays strict; it also implements
+  `PlaintextFallbackMediaStore.downloadUnsealed`, which hands over the stored
+  bytes. `MediaSyncService` asks for them only when `download` threw
+  `E2eeDecryptionException` before yielding anything **and** its
+  `mayReadPlaintext` callback says yes. `content_hash` travels unauthenticated
+  (the segment envelope holds only `text`/`error`), so a hash match alone
+  would let a hostile server plant raw bytes under a forged row; the
+  controller therefore answers yes only for a recording whose `sync_rows`
+  entry exists with `sealed = 0`, the same rule as the row downgrade below.
+  Otherwise the failure stands and is logged as "not read raw". When it does
+  read raw it logs one `warn` line
+  with the object key and recording id, and runs the bytes through the same
+  stream-and-hash check as any download: they land only if they hash to the
+  synced `contentHash`. A sealed object can never satisfy that (its bytes are
+  the ciphertext), so a wrong key or a swapped blob ends as `rejected`, not
+  as a source. Uploads are untouched: nothing is ever written unsealed by
+  this path. Every failed or rejected transfer also logs one `warn` line
+  (`Storage: <key> failed: …`) tagged with the recording id.
 - **A sealed row never comes back unsealed (#377).** The envelope-less
   branch of `_unsealRow` exists for legacy plaintext rows, but on its own it
   would let a hostile server strip the envelope from a sealed row and write

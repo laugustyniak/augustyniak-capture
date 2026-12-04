@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../app/ui_kit.dart';
 import '../../../app/version_footer.dart';
@@ -19,17 +19,20 @@ import '../domain/app_settings.dart';
 import '../domain/app_theme_mode.dart';
 import '../domain/audio_config.dart';
 import '../domain/provider_profile.dart';
+import '../domain/animation_speed.dart';
 import '../domain/queue_density.dart';
 import '../domain/token_cipher.dart';
 import 'backup_section.dart';
 import 'byoc_storage_section.dart';
 import 'command_section.dart';
 import 'enrichment_context_section.dart';
+import 'primary_agent_section.dart';
 import 'settings_controller.dart';
 import 'vault_section.dart';
 import '../../momentum/domain/closure_event.dart';
 import '../../momentum/presentation/momentum_section.dart';
 import '../../sync/data/e2ee_service.dart';
+import '../../sync/presentation/sync_binding_controller.dart';
 
 /// Categories for organizing configuration settings into dedicated views.
 enum ConfigCategory {
@@ -51,6 +54,7 @@ class ConfigTab extends StatefulWidget {
     required this.controller,
     this.authController,
     this.e2ee,
+    this.syncBinding,
     this.recordingsController,
     required this.storagePath,
     required this.recordingsCount,
@@ -90,6 +94,9 @@ class ConfigTab extends StatefulWidget {
 
   /// Passed through to `AccountSection`; null where Supabase is not configured.
   final E2eeService? e2ee;
+
+  /// Passed through to `AccountSection`; null where Supabase is not configured.
+  final SyncBindingController? syncBinding;
   final RecordingsController? recordingsController;
   final String? storagePath;
   final int recordingsCount;
@@ -366,6 +373,258 @@ class _ConfigTabState extends State<ConfigTab> {
               'summary line. Also on the Queue toolbar.',
               style: ConsoleText.hint,
             ),
+            Divider(color: Console.border, height: 22),
+            _ChoiceRow<AnimationSpeed>(
+              label: 'ANIMATION SPEED',
+              value: widget.controller.animationSpeed,
+              options: AnimationSpeed.values,
+              labelFor: (AnimationSpeed speed) => speed.label,
+              onChanged: widget.controller.setAnimationSpeed,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'How fast the orb moves while you dictate and while a capture is '
+              'transcribed or analysed. Every option is slower than the '
+              'original ×1.',
+              style: ConsoleText.hint,
+            ),
+            Divider(color: Console.border, height: 22),
+            _ChoiceRow<double>(
+              label: 'SIDEBAR WIDTH',
+              value: widget.controller.navRailWidth,
+              options: const <double>[180.0, 216.0, 260.0, 300.0, 340.0],
+              labelFor: (double w) => w == AppSettings.defaultNavRailWidth
+                  ? '${w.round()} px (Default)'
+                  : '${w.round()} px',
+              onChanged: widget.controller.setNavRailWidth,
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: <Widget>[
+                ConsoleIconButton(
+                  icon: Icons.remove,
+                  semanticLabel: 'Narrower Sidebar',
+                  onTap: () => widget.controller.setNavRailWidth(
+                    widget.controller.navRailWidth - 16,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                ConsoleIconButton(
+                  icon: Icons.add,
+                  semanticLabel: 'Wider Sidebar',
+                  onTap: () => widget.controller.setNavRailWidth(
+                    widget.controller.navRailWidth + 16,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                if (widget.controller.navRailWidth !=
+                    AppSettings.defaultNavRailWidth)
+                  ConsoleChip(
+                    label:
+                        'RESET (${AppSettings.defaultNavRailWidth.round()} px)',
+                    selected: false,
+                    onSelected: () => widget.controller.setNavRailWidth(
+                      AppSettings.defaultNavRailWidth,
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Width of the expanded sidebar. Drag the right edge of the rail to resize.',
+              style: ConsoleText.hint,
+            ),
+            Divider(color: Console.border, height: 22),
+            _ChoiceRow<double>(
+              label: 'CAPTURE LIST WIDTH',
+              value: widget.controller.queueSplitRatio,
+              options: const <double>[0.35, 0.45, 0.52, 0.60, 0.70],
+              labelFor: (double r) =>
+                  '${(r * 100).round()}%${r == AppSettings.defaultQueueSplitRatio ? ' (Default)' : ''}',
+              onChanged: widget.controller.setQueueSplitRatio,
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: <Widget>[
+                ConsoleIconButton(
+                  icon: Icons.remove,
+                  semanticLabel: 'Narrower Capture List',
+                  onTap: () => widget.controller.setQueueSplitRatio(
+                    widget.controller.queueSplitRatio - 0.05,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                ConsoleIconButton(
+                  icon: Icons.add,
+                  semanticLabel: 'Wider Capture List',
+                  onTap: () => widget.controller.setQueueSplitRatio(
+                    widget.controller.queueSplitRatio + 0.05,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                if (widget.controller.queueSplitRatio !=
+                    AppSettings.defaultQueueSplitRatio)
+                  ConsoleChip(
+                    label:
+                        'RESET (${(AppSettings.defaultQueueSplitRatio * 100).round()}%)',
+                    selected: false,
+                    onSelected: () => widget.controller.setQueueSplitRatio(
+                      AppSettings.defaultQueueSplitRatio,
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Proportion of width allocated to the capture list in master-detail mode. Drag the vertical divider in Queue to resize.',
+              style: ConsoleText.hint,
+            ),
+            Divider(color: Console.border, height: 22),
+            _ChoiceRow<double>(
+              label: 'DETAIL READING WIDTH',
+              value: widget.controller.detailReadingWidth,
+              options: const <double>[560.0, 680.0, 820.0, 960.0, 1100.0],
+              labelFor: (double w) => w == AppSettings.defaultDetailReadingWidth
+                  ? '${w.round()} px (Default)'
+                  : '${w.round()} px',
+              onChanged: widget.controller.setDetailReadingWidth,
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: <Widget>[
+                ConsoleIconButton(
+                  icon: Icons.remove,
+                  semanticLabel: 'Narrower Reading Pane',
+                  onTap: () => widget.controller.setDetailReadingWidth(
+                    widget.controller.detailReadingWidth - 40,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                ConsoleIconButton(
+                  icon: Icons.add,
+                  semanticLabel: 'Wider Reading Pane',
+                  onTap: () => widget.controller.setDetailReadingWidth(
+                    widget.controller.detailReadingWidth + 40,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                if (widget.controller.detailReadingWidth !=
+                    AppSettings.defaultDetailReadingWidth)
+                  ConsoleChip(
+                    label:
+                        'RESET (${AppSettings.defaultDetailReadingWidth.round()} px)',
+                    selected: false,
+                    onSelected: () => widget.controller.setDetailReadingWidth(
+                      AppSettings.defaultDetailReadingWidth,
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Maximum width of the reading column in detail view. Drag the handle beside the text to resize.',
+              style: ConsoleText.hint,
+            ),
+            Divider(color: Console.border, height: 22),
+            _ChoiceRow<double>(
+              label: 'DETAIL METADATA WIDTH',
+              value: widget.controller.detailMetaWidth,
+              options: const <double>[220.0, 260.0, 300.0, 360.0, 440.0],
+              labelFor: (double w) => w == AppSettings.defaultDetailMetaWidth
+                  ? '${w.round()} px (Default)'
+                  : '${w.round()} px',
+              onChanged: widget.controller.setDetailMetaWidth,
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: <Widget>[
+                ConsoleIconButton(
+                  icon: Icons.remove,
+                  semanticLabel: 'Narrower Metadata Pane',
+                  onTap: () => widget.controller.setDetailMetaWidth(
+                    widget.controller.detailMetaWidth - 20,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                ConsoleIconButton(
+                  icon: Icons.add,
+                  semanticLabel: 'Wider Metadata Pane',
+                  onTap: () => widget.controller.setDetailMetaWidth(
+                    widget.controller.detailMetaWidth + 20,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                if (widget.controller.detailMetaWidth !=
+                    AppSettings.defaultDetailMetaWidth)
+                  ConsoleChip(
+                    label:
+                        'RESET (${AppSettings.defaultDetailMetaWidth.round()} px)',
+                    selected: false,
+                    onSelected: () => widget.controller.setDetailMetaWidth(
+                      AppSettings.defaultDetailMetaWidth,
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Width of the metadata column in detail view on wide displays (>= 2200 px). Drag the handle beside metadata to resize.',
+              style: ConsoleText.hint,
+            ),
+            Divider(color: Console.border, height: 22),
+            _ChoiceRow<double>(
+              label: 'PAGE CONTENT WIDTH',
+              value: widget.controller.pageMaxWidth,
+              options: const <double>[760.0, 960.0, 1120.0, 1280.0, 1440.0],
+              labelFor: (double w) => w == AppSettings.defaultPageMaxWidth
+                  ? '${w.round()} px (Default)'
+                  : '${w.round()} px',
+              onChanged: widget.controller.setPageMaxWidth,
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: <Widget>[
+                ConsoleIconButton(
+                  icon: Icons.remove,
+                  semanticLabel: 'Narrower Page Content',
+                  onTap: () => widget.controller.setPageMaxWidth(
+                    widget.controller.pageMaxWidth - 80,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                ConsoleIconButton(
+                  icon: Icons.add,
+                  semanticLabel: 'Wider Page Content',
+                  onTap: () => widget.controller.setPageMaxWidth(
+                    widget.controller.pageMaxWidth + 80,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                if (widget.controller.pageMaxWidth !=
+                    AppSettings.defaultPageMaxWidth)
+                  ConsoleChip(
+                    label:
+                        'RESET (${AppSettings.defaultPageMaxWidth.round()} px)',
+                    selected: false,
+                    onSelected: () => widget.controller.setPageMaxWidth(
+                      AppSettings.defaultPageMaxWidth,
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Maximum width of single-column tabs (Config, Models, Logs, Timer, etc.). Drag the outer edge handles to resize.',
+              style: ConsoleText.hint,
+            ),
+            if (widget.controller.hasCustomLayoutSizes) ...<Widget>[
+              Divider(color: Console.border, height: 22),
+              ConsoleChip(
+                label: 'RESET LAYOUT SIZES',
+                selected: false,
+                onSelected: widget.controller.resetLayoutSizes,
+              ),
+            ],
           ],
         ),
       ),
@@ -490,7 +749,10 @@ class _ConfigTabState extends State<ConfigTab> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            InfoRow(label: 'CODEC', value: 'AAC-LC · .m4a (fixed)'),
+            InfoRow(
+              label: 'CODEC',
+              value: 'AAC-LC · .m4a (fixed; WAV PCM when live dictation is on)',
+            ),
             Divider(color: Console.border, height: 22),
             _ChoiceRow<int>(
               label: 'SAMPLE RATE',
@@ -598,6 +860,7 @@ class _ConfigTabState extends State<ConfigTab> {
               value: _tokenStatus(
                 active,
                 widget.controller.tokenEncryptionActive,
+                widget.controller.tokenEncryptionIssue,
               ),
               valueColor: _tokenColor(
                 active,
@@ -642,9 +905,15 @@ class _ConfigTabState extends State<ConfigTab> {
   List<Widget> _buildSyncCategory(BuildContext context) {
     return <Widget>[
       // Primary cloud block: the account this library will belong to.
-      AccountSection(controller: widget.authController, e2ee: widget.e2ee),
+      AccountSection(
+        controller: widget.authController,
+        e2ee: widget.e2ee,
+        binding: widget.syncBinding,
+      ),
       const SizedBox(height: 22),
       CommandSection(controller: widget.controller),
+      const SizedBox(height: 22),
+      PrimaryAgentSection(controller: widget.controller),
       const SizedBox(height: 22),
       ByocStorageSection(controller: widget.controller),
     ];
@@ -711,15 +980,20 @@ class _ConfigTabState extends State<ConfigTab> {
       audio.bitRate * 3600 / 8 / 1024 / 1024;
 }
 
-String _tokenStatus(ProviderProfile? active, bool encrypted) {
+String _tokenStatus(
+  ProviderProfile? active,
+  bool encrypted,
+  String? encryptionIssue,
+) {
   final String? token = active?.bearerToken;
   if (token == null) return 'none';
   if (TokenCipher.isSealed(token)) {
-    // The master key moved off the keyring into a file beside the database, so
-    // naming the keyring here would send someone to fix the wrong thing.
     return '•••• unreadable — master key unavailable';
   }
-  return encrypted ? '•••• encrypted at rest' : '•••• set (plaintext on disk)';
+  if (encrypted) return '•••• encrypted at rest';
+  return encryptionIssue == null
+      ? '•••• set (plaintext on disk)'
+      : '•••• legacy token · secure storage unavailable';
 }
 
 Color _tokenColor(ProviderProfile? active, bool encrypted) {
