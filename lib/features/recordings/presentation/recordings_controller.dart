@@ -3018,7 +3018,7 @@ class RecordingsController extends ChangeNotifier {
 
       // Enqueue for background processing and return; the drain loop runs the
       // job off the capture lock so it never blocks the next capture.
-      await _enqueueProcessing(saved.id);
+      await _enqueueAfterPersist(saved.id);
       return true;
     } catch (exception) {
       _error = exception.toString();
@@ -3078,7 +3078,7 @@ class RecordingsController extends ChangeNotifier {
         recordingId: saved.id,
       );
 
-      await _enqueueProcessing(saved.id);
+      await _enqueueAfterPersist(saved.id);
       return true;
     } catch (exception) {
       _error = exception.toString();
@@ -5237,6 +5237,22 @@ class RecordingsController extends ChangeNotifier {
     }
   }
 
+  /// Enqueues a capture that is already persisted. Never throws: a failed
+  /// enqueue leaves the item `saved` on disk, so the caller must still report
+  /// the capture as persisted (a retry on `false` would save it twice).
+  Future<void> _enqueueAfterPersist(String id) async {
+    try {
+      await _enqueueProcessing(id);
+    } catch (exception) {
+      _error = 'Saved, but it could not be queued for processing: $exception';
+      _logSink.log(
+        'Enqueue failed after persist: $exception',
+        level: LogLevel.error,
+        recordingId: id,
+      );
+    }
+  }
+
   /// Mark an already-persisted item `pendingTranscription`, add it to the
   /// processing queue, and kick the drain loop if it is idle. Returns once the
   /// queued state is persisted; the actual processing runs in the background.
@@ -6561,7 +6577,7 @@ class RecordingsController extends ChangeNotifier {
       recordingId: parentId,
     );
     unawaited(_computeContentHash(parentId, segmentIndex: segment.index));
-    await _enqueueProcessing(parentId);
+    await _enqueueAfterPersist(parentId);
   }
 
   /// The index the next fragment of [parentId] should take, or null when that
