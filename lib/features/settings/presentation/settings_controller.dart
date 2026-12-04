@@ -10,6 +10,7 @@ import '../../command/data/http_command_client.dart';
 import '../../command/domain/command_client.dart';
 import '../../enrichment/domain/embedding_service.dart';
 import '../../enrichment/domain/enrichment_service.dart';
+import '../../projects/domain/project.dart';
 import '../../processing/data/ocr_service.dart';
 import '../../shortcuts/domain/hotkey_binding.dart';
 import '../../shortcuts/domain/shortcut_action.dart';
@@ -842,6 +843,18 @@ class SettingsController extends ChangeNotifier {
     }
     if (trimmed == _settings.prioritiesPath) return;
     await _persist(_settings.copyWith(prioritiesPath: trimmed));
+  }
+
+  /// The agent this device prefers for a handoff, or null for no preference.
+  AgentKind? get primaryAgent => _settings.primaryAgent;
+
+  Future<void> setPrimaryAgent(AgentKind? value) async {
+    if (value == _settings.primaryAgent) return;
+    await _persist(
+      value == null
+          ? _settings.copyWith(clearPrimaryAgent: true)
+          : _settings.copyWith(primaryAgent: value),
+    );
   }
 
   /// Where captures are mirrored as markdown, or null when nothing is.

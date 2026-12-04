@@ -952,6 +952,9 @@ class _SuggestedRouteChip extends StatelessWidget {
     final String verb = switch (action.kind) {
       SuggestedRouteKind.command => 'SEND TO COMMAND',
       SuggestedRouteKind.file => 'SEND TO INBOX',
+      SuggestedRouteKind.agent when action.ruleId != null =>
+        'SWITCHBOARD → ${(action.agentLabel ?? 'AGENT').toUpperCase()} '
+            '(${action.ruleId})',
       SuggestedRouteKind.agent =>
         'HAND OFF TO ${(action.agentLabel ?? 'AGENT').toUpperCase()}',
       SuggestedRouteKind.none => '',

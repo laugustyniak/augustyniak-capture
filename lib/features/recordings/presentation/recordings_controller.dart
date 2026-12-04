@@ -4266,14 +4266,21 @@ class RecordingsController extends ChangeNotifier {
       return null;
     }
     final List<HandoffAgent> agents = handoffAgents(recording);
+    // The suggested agent only while this capture can still go there; the
+    // row may have synced from a device that offered another.
+    final HandoffAgent? agent = suggestion.kind == SuggestedRouteKind.agent
+        ? agents
+                  .where((HandoffAgent a) => a.id == suggestion.agent)
+                  .firstOrNull ??
+              agents.where((HandoffAgent a) => a.isDefault).firstOrNull ??
+              agents.first
+        : null;
     return SuggestedRouteAction(
       kind: suggestion.kind,
       reason: suggestion.reason,
-      agentLabel: suggestion.kind == SuggestedRouteKind.agent
-          ? (agents.where((HandoffAgent a) => a.isDefault).firstOrNull ??
-                    agents.first)
-                .label
-          : null,
+      agentLabel: agent?.label,
+      agentId: agent?.id,
+      ruleId: suggestion.ruleId,
     );
   }
 
@@ -6204,6 +6211,9 @@ class RecordingsController extends ChangeNotifier {
           projectId: item.projectId,
           availableRouteKinds: availableRouteKinds(item),
           modelRoute: _offeredAnswer(result, offered),
+          preferredAgent: handoffAgents(
+            item,
+          ).where((HandoffAgent a) => a.isDefault).firstOrNull?.id,
         ),
         contextFacts,
       );
@@ -6231,6 +6241,7 @@ class RecordingsController extends ChangeNotifier {
         kind: decision.kind,
         reason: decision.reason,
         ruleId: decision.ruleId,
+        agent: decision.agent,
       ),
     );
   }
