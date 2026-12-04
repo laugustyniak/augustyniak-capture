@@ -329,10 +329,12 @@ class AudioSourcesController extends ChangeNotifier {
   }
 
   Future<InputDevice?> prepareForRecording() async {
+    // Where there is nothing to select, the selection file must not be able to
+    // refuse a capture: the platform default is the only input there is.
+    if (!supported) return null;
     await _awaitSelectionSave();
     await stopCheck();
     _requireReadableSelection();
-    if (!supported) return null;
     if (selection.microphoneId == null) return null;
 
     AudioSourceSnapshot fresh;

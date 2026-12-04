@@ -62,6 +62,24 @@ void main() {
   });
 
   test(
+    'an unreadable selection cannot block capture where sources are unsupported',
+    () async {
+      await File('${directory.path}/audio-sources.json').writeAsString('{bad');
+      final _UnsupportedService service = _UnsupportedService();
+      final AudioSourcesController controller = AudioSourcesController(
+        service: service,
+        repository: repository,
+        recordingLocked: () => false,
+      );
+      await controller.initialize();
+      expect(controller.error, isNotNull);
+
+      expect(await controller.prepareForRecording(), isNull);
+      expect(service.loadCalls, 0);
+    },
+  );
+
+  test(
     'prepare refreshes and rejects an explicitly unavailable microphone',
     () async {
       bool locked = false;
@@ -416,6 +434,14 @@ class _FakeService implements AudioSourceService {
     if (pendingPreview != null) return pendingPreview!.future;
     return previews[source.id]!;
   }
+}
+
+class _UnsupportedService extends _FakeService {
+  @override
+  bool get isSupported => false;
+
+  @override
+  String? get unavailableReason => 'Audio source selection needs Linux.';
 }
 
 class _FakePreview implements AudioLevelPreview {
