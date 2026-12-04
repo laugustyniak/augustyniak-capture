@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../logs/domain/log_event.dart';
 import '../../recordings/domain/capture_type.dart';
+import '../../recordings/domain/upload_grouping.dart';
 import '../../recordings/presentation/recordings_controller.dart';
 import '../../timer/presentation/focus_timer_controller.dart';
 import '../domain/hotkey_binding.dart';
@@ -20,7 +21,9 @@ class ShortcutsCoordinator {
   ShortcutsCoordinator({
     required RecordingsController recordings,
     required Future<void> Function() composeTextNote,
+    UploadGroupingChooser? chooseUploadGrouping,
     Future<void> Function()? onToggleClipboardHistory,
+    Future<void> Function()? onQuickCapture,
     FocusTimerController? focusTimer,
     Future<void> Function()? revealQueue,
     Future<void> Function()? revealTimer,
@@ -29,7 +32,9 @@ class ShortcutsCoordinator {
     LogSink logSink = const NoopLogSink(),
   }) : _recordings = recordings,
        _composeTextNote = composeTextNote,
+       _chooseUploadGrouping = chooseUploadGrouping,
        _onToggleClipboardHistory = onToggleClipboardHistory,
+       _onQuickCapture = onQuickCapture,
        _focusTimer = focusTimer,
        _revealQueue = revealQueue,
        _revealTimer = revealTimer,
@@ -39,7 +44,12 @@ class ShortcutsCoordinator {
 
   final RecordingsController _recordings;
   final Future<void> Function() _composeTextNote;
+
+  /// Null in a host without a sheet to ask with; several picked files then
+  /// import as separate captures.
+  final UploadGroupingChooser? _chooseUploadGrouping;
   final Future<void> Function()? _onToggleClipboardHistory;
+  final Future<void> Function()? _onQuickCapture;
 
   /// Null in a host with no timer — every pure-Dart shortcut test, and any
   /// build where the tab is absent. The action then does nothing rather than
@@ -61,6 +71,7 @@ class ShortcutsCoordinator {
   Set<ShortcutAction> _rejected = const <ShortcutAction>{};
   bool _composingNote = false;
   bool _showingClipboard = false;
+  bool _showingQuickCapture = false;
   bool _suspended = false;
   bool _disposed = false;
 
@@ -179,8 +190,16 @@ class ShortcutsCoordinator {
       _composingNote = true;
     }
     if (isClipboard) {
-      if (_showingClipboard) return;
+      if (_showingClipboard || _showingQuickCapture) return;
       _showingClipboard = true;
+    }
+    // The two overlays are one window wearing different geometry, so a second
+    // one opened over the first would save and restore the wrong bounds. Each
+    // press is therefore dropped while the other is open.
+    final bool isQuickCapture = action == ShortcutAction.quickCapture;
+    if (isQuickCapture) {
+      if (_showingQuickCapture || _showingClipboard) return;
+      _showingQuickCapture = true;
     }
 
     // Logged before dispatch, not after: a cancelled file dialog and a capture
@@ -216,11 +235,20 @@ class ShortcutsCoordinator {
         case ShortcutAction.newTextNote:
           await _composeTextNote();
         case ShortcutAction.uploadAudio:
-          await _recordings.addUpload(CaptureType.audioUpload);
+          await _recordings.addUpload(
+            CaptureType.audioUpload,
+            chooseGrouping: _chooseUploadGrouping,
+          );
         case ShortcutAction.uploadImage:
-          await _recordings.addUpload(CaptureType.image);
+          await _recordings.addUpload(
+            CaptureType.image,
+            chooseGrouping: _chooseUploadGrouping,
+          );
         case ShortcutAction.uploadVideo:
-          await _recordings.addUpload(CaptureType.video);
+          await _recordings.addUpload(
+            CaptureType.video,
+            chooseGrouping: _chooseUploadGrouping,
+          );
         case ShortcutAction.toggleTimer:
           final FocusTimerController? timer = _focusTimer;
           if (timer == null) break;
@@ -239,6 +267,27 @@ class ShortcutsCoordinator {
           // window it will paste back into; raising the app here would take
           // that focus before anything could write it down.
           await _onToggleClipboardHistory?.call();
+        case ShortcutAction.quickCapture:
+          // No `present()` either: the callback opens the compact overlay
+          // itself. Unlike the clipboard palette nothing is pasted back, so
+          // there is no paste target to record first.
+          await _onQuickCapture?.call();
+        case ShortcutAction.screenshotCapture:
+          // No window either side: before, it would be in the picture; after,
+          // the capture is already persisted and raising the app would pull
+          // the user off the screen they were pointing at.
+          await _recordings.captureScreenshot();
+        case ShortcutAction.screenshotWithVoiceComment:
+          final String? id = await _recordings.captureScreenshot(
+            withVoiceComment: true,
+          );
+          // Surfaced once the comment is being recorded, on the rule
+          // `toggleRecording` follows: the running SAVE control lives on the
+          // Queue tab. A cancelled selection raises nothing.
+          if (id != null && _recordings.isRecording) {
+            await _windowPresenter.present();
+            await _revealQueue?.call();
+          }
       }
     } catch (exception) {
       _logSink.log(
@@ -250,6 +299,7 @@ class ShortcutsCoordinator {
       // cannot release a lock it never took.
       if (isNote) _composingNote = false;
       if (isClipboard) _showingClipboard = false;
+      if (isQuickCapture) _showingQuickCapture = false;
     }
   }
 

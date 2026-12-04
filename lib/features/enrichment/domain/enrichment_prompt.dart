@@ -40,6 +40,16 @@ String buildEnrichmentSystemPrompt({
     ..writeln(
       '- "priorityReason": one sentence, max 160 characters, naming the goal '
       'or rule that decided the priority.',
+    )
+    ..writeln(
+      '- "commitments": a list of promises the speaker made or accepted '
+      '("I\'ll send the offer by Friday"), each {"text": what was promised, '
+      'max 200 characters, in the input language; "due": the deadline exactly '
+      'as stated, as an ISO date "YYYY-MM-DD" when a calendar date was named, '
+      'otherwise the phrase in English such as "friday", "tomorrow", '
+      '"next week" or "in 3 days", or null; "who": the other person involved, '
+      'or null}. Do not compute dates from relative phrases. Use [] when '
+      'there are none.',
     );
   if (hasProjects) {
     buffer.writeln(
@@ -84,7 +94,8 @@ String buildEnrichmentSystemPrompt({
     ..writeln()
     ..writeln(
       'Judge priority against the goals, anti-goals and priority rules in the '
-      'user profile below when it states them; without them, judge by urgency '
+      'user profile${resolved.prioritiesText == null ? '' : ' and priorities'} '
+      'below when it states them; without them, judge by urgency '
       'and consequence.',
     );
 
@@ -125,6 +136,16 @@ void _appendContext(StringBuffer buffer, EnrichmentContext context) {
       ..writeln('--- BEGIN USER PROFILE ---')
       ..writeln(profile)
       ..writeln('--- END USER PROFILE ---');
+  }
+
+  final String? priorities = context.prioritiesText;
+  if (priorities != null) {
+    final String source = context.prioritiesSource ?? 'priorities note';
+    buffer
+      ..writeln()
+      ..writeln('--- BEGIN PRIORITIES ($source) ---')
+      ..writeln(priorities)
+      ..writeln('--- END PRIORITIES ---');
   }
 
   final String? project = context.project;
@@ -185,6 +206,7 @@ void _appendContext(StringBuffer buffer, EnrichmentContext context) {
       'Also include "route", and pick its "kind" only from the route list.',
     );
   }
+  buffer.writeln('Also include "commitments", as a list (possibly empty).');
 }
 
 String _describeRoute(SuggestedRouteKind kind) => switch (kind) {

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../app/ui_kit.dart';
 
@@ -37,6 +37,7 @@ class CaptureNavBar extends StatelessWidget {
     required this.busy,
     required this.onRecord,
     required this.onOpenCaptureMenu,
+    this.onRecordWithCamera,
   });
 
   final List<CaptureNavDestination> destinations;
@@ -45,6 +46,10 @@ class CaptureNavBar extends StatelessWidget {
   final bool busy;
   final VoidCallback onRecord;
   final VoidCallback onOpenCaptureMenu;
+
+  /// Starts a voice note with the camera on. Null hides the action — the
+  /// platform has no camera behind it.
+  final VoidCallback? onRecordWithCamera;
 
   @override
   Widget build(BuildContext context) {
@@ -62,7 +67,8 @@ class CaptureNavBar extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(6, 6, 8, 6),
           child: LayoutBuilder(
             builder: (BuildContext context, BoxConstraints constraints) {
-              const double fixedActionsWidth = 44 + 4 + 52 + 4;
+              final double fixedActionsWidth =
+                  44 + 4 + 52 + 4 + (onRecordWithCamera == null ? 0 : 44 + 4);
               final double sharedWidth =
                   (constraints.maxWidth - fixedActionsWidth) /
                   destinations.length;
@@ -103,6 +109,14 @@ class CaptureNavBar extends StatelessWidget {
                     onTap: onOpenCaptureMenu,
                   ),
                   const SizedBox(width: 4),
+                  if (onRecordWithCamera != null) ...<Widget>[
+                    _CaptureButton(
+                      icon: Icons.videocam_outlined,
+                      label: 'Record voice note with camera',
+                      onTap: busy ? null : onRecordWithCamera!,
+                    ),
+                    const SizedBox(width: 4),
+                  ],
                   _RecordButton(busy: busy, onTap: busy ? null : onRecord),
                 ],
               );
@@ -179,7 +193,7 @@ class _CaptureButton extends StatelessWidget {
 
   final IconData icon;
   final String label;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:augustyniak_capture/app/ui_kit.dart';
 import 'package:augustyniak_capture/features/settings/domain/app_settings.dart';
@@ -8,6 +8,11 @@ import 'package:augustyniak_capture/features/transcription/data/whisper_model_st
 import 'package:augustyniak_capture/features/settings/presentation/settings_controller.dart';
 
 import '../support/harness.dart';
+
+class _EncryptedSettingsRepository extends FakeSettingsRepository {
+  @override
+  bool get encryptsTokens => true;
+}
 
 /// Guards the profile list before the destructive-confirm dialog and the
 /// icon-tile pattern are extracted into `ui_kit.dart`.
@@ -205,6 +210,104 @@ void main() {
     expect(controller.settings.activeProfileId, transcriptionActive);
   });
 
+  testWidgets('live dictation is the third section, activated apart', (
+    WidgetTester tester,
+  ) async {
+    final SettingsController controller = await controllerWithProfiles(1);
+    final ProviderProfile one = await controller.addProfile(
+      name: 'Deepgram',
+      endpoint: 'wss://api.deepgram.com/v1/listen',
+      kind: ProfileKind.liveTranscription,
+      model: 'nova-3',
+    );
+    await controller.addProfile(
+      name: 'Soniox',
+      endpoint: 'wss://stt-rt.soniox.com/transcribe-websocket',
+      kind: ProfileKind.liveTranscription,
+    );
+    await controller.setActiveLiveProfile(one.id);
+    final String transcriptionActive = controller.settings.activeProfileId!;
+    await pumpModels(tester, controller);
+
+    await scrollTo(tester, find.text('LIVE DICTATION PROFILES'));
+    expect(find.text('LIVE DICTATION PROFILES'), findsOneWidget);
+    await scrollTo(tester, find.text('Soniox'));
+    await tester.ensureVisible(find.text('Soniox'));
+    await tester.pump();
+    await tester.tap(
+      find.descendant(
+        of: find.ancestor(
+          of: find.text('Soniox'),
+          matching: find.byType(ConsoleCard),
+        ),
+        matching: find.byIcon(Icons.radio_button_unchecked),
+      ),
+    );
+    await tester.pump();
+
+    expect(controller.activeLiveProfile?.name, 'Soniox');
+    expect(controller.settings.activeProfileId, transcriptionActive);
+  });
+
+  testWidgets('with no live profile the section says live dictation is off', (
+    WidgetTester tester,
+  ) async {
+    final SettingsController controller = buildSettingsController();
+    await controller.initialize();
+    await pumpModels(tester, controller);
+
+    await scrollTo(tester, find.text('No live dictation profiles.'));
+    expect(find.text('Live dictation disabled'), findsOneWidget);
+  });
+
+  testWidgets('the live presets are offered and fill the live form', (
+    WidgetTester tester,
+  ) async {
+    final SettingsController controller = buildSettingsController();
+    await controller.initialize();
+    await pumpModels(tester, controller);
+
+    await scrollTo(tester, find.text('ADD LIVE DICTATION PROFILE'));
+    await tester.ensureVisible(find.text('ADD LIVE DICTATION PROFILE'));
+    await tester.pump();
+    await tester.tap(find.text('ADD LIVE DICTATION PROFILE'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.text('NEW LIVE DICTATION PROFILE'), findsOneWidget);
+    // The chips scroll horizontally and build lazily, so only the first ones
+    // are asserted; the full list is pinned in live_profile_test.dart.
+    expect(find.widgetWithText(ActionChip, 'Deepgram Nova-3'), findsOneWidget);
+    expect(find.widgetWithText(ActionChip, 'Soniox'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(ActionChip, 'Deepgram Nova-3'));
+    await tester.pump();
+
+    expect(
+      find.widgetWithText(TextFormField, 'wss://api.deepgram.com/v1/listen'),
+      findsOneWidget,
+    );
+    expect(find.widgetWithText(TextFormField, 'nova-3'), findsOneWidget);
+    expect(find.widgetWithText(TextFormField, 'pl'), findsOneWidget);
+    expect(find.text('Deepgram API key'), findsOneWidget);
+  });
+
+  testWidgets('a public plain ws live endpoint is visibly blocked', (
+    WidgetTester tester,
+  ) async {
+    final SettingsController controller = buildSettingsController();
+    await controller.initialize();
+    await controller.addProfile(
+      name: 'Leaky live',
+      endpoint: 'ws://api.example.com/listen',
+      kind: ProfileKind.liveTranscription,
+    );
+    await pumpModels(tester, controller);
+    await scrollTo(tester, find.text('Leaky live'));
+
+    expect(find.text('BLOCKED · USE WSS'), findsWidgets);
+  });
+
   // The enrichment profile is also the only OCR engine. So the three
   // vision-capable presets have
   // to be reachable in the sheet, not merely present in `ProviderPreset.all`:
@@ -290,21 +393,18 @@ void main() {
     expect(find.textContaining('plaintext'), findsNothing);
   });
 
-  testWidgets('the storage note names neither settings.json nor the keyring', (
+  testWidgets('the storage note names the OS keyring, not settings.json', (
     WidgetTester tester,
   ) async {
-    // Both claims went stale under the same pair of commits: settings moved to
-    // SQLite, and the master key moved to a file beside it because the keyring
-    // keys access to a code signature an ad-hoc build changes on every build.
-    // A note about where a reader's secrets live is the one place that must not
-    // be approximately right.
-    final SettingsController controller = buildSettingsController();
+    final SettingsController controller = SettingsController(
+      repository: _EncryptedSettingsRepository(),
+    );
     await controller.initialize();
     await pumpModels(tester, controller);
 
-    await scrollTo(tester, find.textContaining('plaintext'));
+    await scrollTo(tester, find.textContaining('OS keyring'));
     expect(find.textContaining('settings.json'), findsNothing);
-    expect(find.textContaining('keyring'), findsNothing);
+    expect(find.textContaining('OS keyring'), findsOneWidget);
   });
 
   testWidgets('a sealed token is not advertised as set', (
@@ -384,10 +484,7 @@ void main() {
     expect(find.textContaining('cannot be decrypted'), findsNothing);
   });
 
-  /// The endpoint is free text behind a `hasScheme` guard, so `http://` is
-  /// accepted as readily as `https://` — and then the token, the audio and the
-  /// transcript all go out in the clear with nothing on screen saying so.
-  testWidgets('a plain-http endpoint says so on the profile', (
+  testWidgets('a public plain-http endpoint is visibly blocked', (
     WidgetTester tester,
   ) async {
     final SettingsController controller = buildSettingsController();
@@ -398,7 +495,7 @@ void main() {
     );
     await pumpModels(tester, controller);
 
-    expect(find.text('NO TLS'), findsWidgets);
+    expect(find.text('BLOCKED · USE HTTPS'), findsWidgets);
   });
 
   testWidgets('a local model server is not accused of anything', (
@@ -414,7 +511,7 @@ void main() {
     );
     await pumpModels(tester, controller);
 
-    expect(find.text('NO TLS'), findsNothing);
+    expect(find.text('BLOCKED · USE HTTPS'), findsNothing);
   });
 
   testWidgets('a text-only enrichment profile renders NO OCR pill', (

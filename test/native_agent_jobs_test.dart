@@ -711,6 +711,9 @@ while :; do sleep 1; done
 
     final NativeAgentJob enforced = await jobs.read(handle.id);
     expect(enforced.status, NativeAgentJobStatus.failed);
+    // The supervisor is still tearing the child down and writing its final
+    // markers; let it finish before tearDown deletes the directory.
+    await _pollFile(File(p.join(jobsRoot.path, handle.id, 'exit-code')));
   });
 
   test('watch shares one poller and stops with the last listener', () async {

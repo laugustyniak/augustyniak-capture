@@ -16,13 +16,16 @@ import '../../shortcuts/domain/shortcut_action.dart';
 import '../../timer/domain/alarm_sound.dart';
 import '../../timer/domain/timer_defaults.dart';
 import '../../transcription/data/local_transcription_service.dart';
+import '../../transcription/data/live/live_provider_factory.dart';
 import '../../transcription/data/transcription_service.dart';
+import '../../transcription/domain/live_transcription.dart';
 import '../../transcription/domain/local_transcription_engine.dart';
 import '../data/settings_repository.dart';
 import '../domain/app_settings.dart';
 import '../domain/app_theme_mode.dart';
 import '../domain/audio_config.dart';
 import '../domain/provider_profile.dart';
+import '../domain/animation_speed.dart';
 import '../domain/queue_density.dart';
 import '../domain/queue_sort.dart';
 import '../domain/token_cipher.dart';
@@ -91,12 +94,15 @@ class SettingsController extends ChangeNotifier {
   /// [_error]: a later unrelated `_persist` failure also sets `_error`
   /// without meaning settings were never loaded.
   bool _loaded = false;
+  Future<void>? _initialization;
 
   // Cached so that unrelated changes (audio params, profile reordering) don't
   // spawn a fresh HttpWhisperTranscriptionService — and with it a fresh
   // http.Client — on every notification.
   TranscriptionService? _service;
   String? _serviceSignature;
+  LiveTranscriptionService? _liveService;
+  String? _liveServiceSignature;
   EnrichmentService? _enrichment;
   EmbeddingService? _embedding;
   String? _embeddingSignature;
@@ -126,6 +132,7 @@ class SettingsController extends ChangeNotifier {
   /// Row height in the Queue's master list.
   QueueDensity get queueDensity => _settings.queueDensity;
   QueueSort get queueSort => _settings.queueSort;
+  AnimationSpeed get animationSpeed => _settings.animationSpeed;
 
   /// Whether the wide shell's rail is expanded to show labels.
   bool get navRailExpanded => _settings.navRailExpanded;
@@ -133,6 +140,56 @@ class SettingsController extends ChangeNotifier {
   Future<void> setNavRailExpanded(bool value) async {
     if (value == _settings.navRailExpanded) return;
     await _persist(_settings.copyWith(navRailExpanded: value));
+  }
+
+  double get navRailWidth => _settings.navRailWidth;
+  double get queueSplitRatio => _settings.queueSplitRatio;
+  double get detailReadingWidth => _settings.detailReadingWidth;
+  double get detailMetaWidth => _settings.detailMetaWidth;
+  double get pageMaxWidth => _settings.pageMaxWidth;
+  bool get hasCustomLayoutSizes => _settings.hasCustomLayoutSizes;
+
+  Future<void> setNavRailWidth(double value) async {
+    final double clamped = AppSettings.clampNavRailWidth(value);
+    if ((clamped - _settings.navRailWidth).abs() < 0.5) return;
+    await _persist(_settings.copyWith(navRailWidth: clamped));
+  }
+
+  Future<void> setQueueSplitRatio(double value) async {
+    final double clamped = AppSettings.clampQueueSplitRatio(value);
+    if ((clamped - _settings.queueSplitRatio).abs() < 0.005) return;
+    await _persist(_settings.copyWith(queueSplitRatio: clamped));
+  }
+
+  Future<void> setDetailReadingWidth(double value) async {
+    final double clamped = AppSettings.clampDetailReadingWidth(value);
+    if ((clamped - _settings.detailReadingWidth).abs() < 0.5) return;
+    await _persist(_settings.copyWith(detailReadingWidth: clamped));
+  }
+
+  Future<void> setDetailMetaWidth(double value) async {
+    final double clamped = AppSettings.clampDetailMetaWidth(value);
+    if ((clamped - _settings.detailMetaWidth).abs() < 0.5) return;
+    await _persist(_settings.copyWith(detailMetaWidth: clamped));
+  }
+
+  Future<void> setPageMaxWidth(double value) async {
+    final double clamped = AppSettings.clampPageMaxWidth(value);
+    if ((clamped - _settings.pageMaxWidth).abs() < 0.5) return;
+    await _persist(_settings.copyWith(pageMaxWidth: clamped));
+  }
+
+  Future<void> resetLayoutSizes() async {
+    if (!_settings.hasCustomLayoutSizes) return;
+    await _persist(
+      _settings.copyWith(
+        resetNavRailWidth: true,
+        resetQueueSplitRatio: true,
+        resetDetailReadingWidth: true,
+        resetDetailMetaWidth: true,
+        resetPageMaxWidth: true,
+      ),
+    );
   }
 
   /// Never null: an untouched install resolves to the shipped default.
@@ -144,8 +201,9 @@ class SettingsController extends ChangeNotifier {
       _settings.hasCustomEnrichmentInstructions;
   String? get error => _error;
 
-  /// Whether tokens written to disk are actually encrypted. False on the
-  /// plaintext fallback (no master key) so the Models/Config tabs can say so.
+  /// Whether tokens written to disk are actually encrypted. False when the
+  /// master key is unavailable so the Models/Config tabs can explain why new
+  /// credentials cannot be saved.
   bool get tokenEncryptionActive => _repository.encryptsTokens;
 
   /// What the key store said when it refused, for the Models tab. Null when
@@ -164,14 +222,9 @@ class SettingsController extends ChangeNotifier {
   /// a stored value still carries the `enc:v1:` marker after [initialize] has
   /// run the cipher over it.
   ///
-  /// **This is a failure, not the plaintext fallback, and the two must not
-  /// share a message.** With no master key an install simply never encrypts and
-  /// every token keeps working; here they were encrypted, the key is out of
-  /// reach, and `ProviderProfile.usableBearerToken` drops each blob rather than
-  /// putting it in an `Authorization` header. The observable result is a 401
-  /// reading "you didn't provide an API key" on every capture, with the amber
-  /// "stored as plaintext" note — which is the opposite of what happened —
-  /// as the only thing on screen.
+  /// This is distinct from a legacy plaintext token: here the token is
+  /// protected but unusable until the key returns. `usableBearerToken` drops
+  /// the sealed blob rather than putting it in an `Authorization` header.
   bool get sealedTokensUnreadable {
     if (tokenEncryptionActive) return false;
     bool sealed(String? value) => value != null && TokenCipher.isSealed(value);
@@ -208,6 +261,52 @@ class SettingsController extends ChangeNotifier {
       _serviceSignature = signature;
     }
     return _service!;
+  }
+
+  ProviderProfile? get activeLiveProfile => _settings.activeLiveProfile;
+
+  /// The live-dictation service the recordings controller should use for the
+  /// next take. Disabled when no live profile is active, its endpoint is not a
+  /// usable `wss://` (or own-network `ws://`) address, or its host is not one
+  /// of the supported providers. Cached by connection details, like
+  /// [transcriptionService].
+  LiveTranscriptionService get liveTranscriptionService {
+    final ProviderProfile? active = _settings.activeLiveProfile;
+    final String signature = active == null
+        ? 'disabled'
+        : <String?>[
+            active.kind.name,
+            active.id,
+            active.endpoint,
+            active.model,
+            active.language,
+            active.bearerToken,
+          ].join('|');
+    if (_liveService == null || _liveServiceSignature != signature) {
+      _liveService = _buildLiveService(active);
+      _liveServiceSignature = signature;
+    }
+    return _liveService!;
+  }
+
+  LiveTranscriptionService _buildLiveService(ProviderProfile? active) {
+    if (active == null || active.kind != ProfileKind.liveTranscription) {
+      return const DisabledLiveTranscriptionService();
+    }
+    final Uri? uri = active.endpoint.trim().isEmpty
+        ? null
+        : Uri.tryParse(active.endpoint.trim());
+    if (uri == null || !uri.hasScheme || !liveEndpointIsAllowed(uri)) {
+      return const DisabledLiveTranscriptionService();
+    }
+    final String? model = active.model?.trim();
+    final String? language = active.language?.trim();
+    return buildLiveTranscriptionService(
+      endpoint: uri,
+      bearerToken: active.usableBearerToken,
+      model: model == null || model.isEmpty ? null : model,
+      language: language == null || language.isEmpty ? null : language,
+    );
   }
 
   /// A local profile is built here rather than in `ProviderProfile.toService`,
@@ -351,7 +450,9 @@ class SettingsController extends ChangeNotifier {
   CommandClient? _command;
   String? _commandSignature;
 
-  Future<void> initialize() async {
+  Future<void> initialize() => _initialization ??= _initialize();
+
+  Future<void> _initialize() async {
     try {
       final AppSettings? stored = await _repository.load();
       if (stored != null) {
@@ -359,9 +460,18 @@ class SettingsController extends ChangeNotifier {
       } else {
         // First run: build-time defines seed the first profile, then the saved
         // file wins forever after.
-        _settings = _seedFromEnvironment();
-        if (_settings.profiles.isNotEmpty) {
-          await _repository.save(_settings);
+        final AppSettings seed = _seedFromEnvironment();
+        if (seed.profiles.isNotEmpty) {
+          try {
+            await _repository.save(seed);
+            _settings = seed;
+          } catch (exception) {
+            // A build-time token must not become a usable, memory-only
+            // credential after secure storage refused it. The empty settings
+            // keep local capture usable and the error tells the user what to
+            // repair before adding a remote provider.
+            _error = exception.toString();
+          }
         }
       }
       _loaded = true;
@@ -380,6 +490,9 @@ class SettingsController extends ChangeNotifier {
     String? language,
     String? bearerToken,
   }) async {
+    if ((bearerToken?.trim().isNotEmpty ?? false) && !_loaded) {
+      await initialize();
+    }
     final ProviderProfile profile = ProviderProfile(
       id: _uuid.v4(),
       name: name.trim().isEmpty ? 'Profile' : name.trim(),
@@ -401,12 +514,18 @@ class SettingsController extends ChangeNotifier {
         activeEnrichmentProfileId: kind == ProfileKind.enrichment
             ? profile.id
             : _settings.activeEnrichmentProfileId,
+        activeLiveProfileId: kind == ProfileKind.liveTranscription
+            ? profile.id
+            : _settings.activeLiveProfileId,
       ),
     );
     return profile;
   }
 
   Future<void> updateProfile(ProviderProfile updated) async {
+    if ((updated.bearerToken?.trim().isNotEmpty ?? false) && !_loaded) {
+      await initialize();
+    }
     await _persist(
       _settings.copyWith(
         profiles: _settings.profiles
@@ -446,6 +565,10 @@ class SettingsController extends ChangeNotifier {
       _settings.activeEnrichmentProfileId,
       ProfileKind.enrichment,
     );
+    final String? nextLive = resolve(
+      _settings.activeLiveProfileId,
+      ProfileKind.liveTranscription,
+    );
 
     await _persist(
       _settings.copyWith(
@@ -454,6 +577,8 @@ class SettingsController extends ChangeNotifier {
         clearActiveProfileId: nextActive == null,
         activeEnrichmentProfileId: nextEnrichment,
         clearActiveEnrichmentProfileId: nextEnrichment == null,
+        activeLiveProfileId: nextLive,
+        clearActiveLiveProfileId: nextLive == null,
       ),
     );
   }
@@ -518,6 +643,15 @@ class SettingsController extends ChangeNotifier {
     );
   }
 
+  Future<void> setActiveLiveProfile(String? id) async {
+    await _persist(
+      _settings.copyWith(
+        activeLiveProfileId: id,
+        clearActiveLiveProfileId: id == null,
+      ),
+    );
+  }
+
   /// Replace the user's enrichment profile text.
   ///
   /// A blank value is **stored as blank**, not cleared: it means "send no
@@ -556,16 +690,15 @@ class SettingsController extends ChangeNotifier {
   /// saves has a moment on disk where the token belongs to an address that is
   /// no longer there.
   ///
-  /// **A public `http://` address is refused, not reported.** A provider
-  /// profile gets a `NO TLS` pill because `http://localhost` model servers are
-  /// shipped presets; the fleet token is a different kind of secret — it opens
-  /// a host that can run agents on the user's repositories — and nothing on a
-  /// public host answers over plain HTTP on purpose. Loopback and private IPv4
-  /// stay allowed, exactly as for providers. Throws [InsecureCommandAddress]
+  /// A public `http://` address is refused, as it is for provider profiles.
+  /// Loopback and private IPv4 stay allowed. Throws [InsecureCommandAddress]
   /// before anything is written, so the stored pair is untouched.
   Future<void> setCommandConfig({String? baseUrl, String? token}) async {
     if (baseUrl != null && commandAddressIsInsecure(baseUrl)) {
       throw InsecureCommandAddress(baseUrl.trim());
+    }
+    if ((token?.trim().isNotEmpty ?? false) && !_loaded) {
+      await initialize();
     }
     await _persist(
       _settings.copyWith(
@@ -585,6 +718,9 @@ class SettingsController extends ChangeNotifier {
     String? secretAccessKey,
     String? prefix,
   }) async {
+    if ((secretAccessKey?.trim().isNotEmpty ?? false) && !_loaded) {
+      await initialize();
+    }
     await _persist(
       _settings.copyWith(
         s3Endpoint: endpoint,
@@ -692,6 +828,22 @@ class SettingsController extends ChangeNotifier {
     }
     if (trimmed == _settings.soulPath) return;
     await _persist(_settings.copyWith(soulPath: trimmed));
+  }
+
+  /// The user's priorities note, or null when none is configured.
+  String? get prioritiesPath => _settings.prioritiesPath;
+
+  /// Point the priorities at a file, or clear it with a blank value. Same
+  /// contract as [setSoulPath]: stored as typed, read per capture.
+  Future<void> setPrioritiesPath(String? value) async {
+    final String trimmed = value?.trim() ?? '';
+    if (trimmed.isEmpty) {
+      if (_settings.prioritiesPath == null) return;
+      await _persist(_settings.copyWith(clearPrioritiesPath: true));
+      return;
+    }
+    if (trimmed == _settings.prioritiesPath) return;
+    await _persist(_settings.copyWith(prioritiesPath: trimmed));
   }
 
   /// Where captures are mirrored as markdown, or null when nothing is.
@@ -836,6 +988,11 @@ class SettingsController extends ChangeNotifier {
     await _persist(_settings.copyWith(queueSort: value));
   }
 
+  Future<void> setAnimationSpeed(AnimationSpeed value) async {
+    if (value == _settings.animationSpeed) return;
+    await _persist(_settings.copyWith(animationSpeed: value));
+  }
+
   /// Change the font and UI text scale across the app.
   Future<void> setTextScale(double value) async {
     final double clamped = AppSettings.clampTextScale(value);
@@ -883,12 +1040,37 @@ class SettingsController extends ChangeNotifier {
       _persist(_settings.copyWith(resetShortcuts: true));
 
   Future<void> _persist(AppSettings next) async {
+    if (!_loaded && _repository.requiresLoadBeforeSave) {
+      // `next` was built from the pre-load empty snapshot. Waiting here and
+      // saving it afterwards would overwrite whatever initialize() discovers;
+      // saving immediately could also initialize the key store before sealed
+      // settings announce that their old key must already exist. Refuse this
+      // transient write and let the UI retry from the loaded snapshot.
+      _error = 'Settings are still loading. Try again.';
+      notifyListeners();
+      return;
+    }
+    try {
+      _repository.validateCredentialsForSave(next);
+    } on CredentialStorageUnavailableException catch (exception) {
+      _error = exception.toString();
+      notifyListeners();
+      return;
+    }
+    final AppSettings previous = _settings;
     _settings = next;
     _error = null;
     notifyListeners();
     try {
       await _repository.save(next);
     } catch (exception) {
+      if (exception is CredentialStorageUnavailableException &&
+          identical(_settings, next)) {
+        // A refused credential must not become a usable memory-only secret.
+        // The identity check avoids undoing a newer optimistic update if two
+        // setters overlap.
+        _settings = previous;
+      }
       _error = exception.toString();
       notifyListeners();
     }

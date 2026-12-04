@@ -1,7 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show ValueListenable;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../app/ui_kit.dart';
 import '../domain/capture_category.dart';
@@ -240,7 +240,22 @@ String metaLineFor(Recording recording, String filename) {
       formatDuration(Duration(milliseconds: recording.totalDurationMs)),
     extension,
     formatDateTime(recording.createdAt),
+    ?scheduleLabelFor(recording, DateTime.now()),
   ].join(' · ');
+}
+
+/// `Returns 2026-11-07 09:00 · every 7 d` while a capture waits for its date,
+/// `Repeats every 7 d` once a repeating one is back, null otherwise (#383).
+String? scheduleLabelFor(Recording recording, DateTime now) {
+  final int? every = recording.repeatEveryDays;
+  final String? repeat = every == null ? null : 'every $every d';
+  if (recording.isScheduledAt(now)) {
+    return <String>[
+      'Returns ${formatDateTime(recording.resurfaceAt!)}',
+      ?repeat,
+    ].join(' · ');
+  }
+  return repeat == null ? null : 'Repeats $repeat';
 }
 
 /// What a capture is doing right now, drawn while it does it: a moving glyph, a
@@ -370,7 +385,7 @@ IconData typeIconFor(CaptureType type) => switch (type) {
 /// are different facts and the whole reason a failed refresh keeps the previous
 /// answer instead of clearing it.
 String outcomeLineFor(RouteOutcome outcome) {
-  final StringBuffer buffer = StringBuffer(_stateLabel(outcome.state));
+  final StringBuffer buffer = StringBuffer(commandStateLabel(outcome.state));
   if (outcome.issues.isNotEmpty) {
     final String numbers = outcome.issues
         .take(3)
@@ -385,7 +400,9 @@ String outcomeLineFor(RouteOutcome outcome) {
   return buffer.toString();
 }
 
-String _stateLabel(CommandState state) => switch (state) {
+/// The one label for a Command outcome state: the card line and the THREAD
+/// both read it, so a new state cannot be named two ways.
+String commandStateLabel(CommandState state) => switch (state) {
   CommandState.submitted => 'SUBMITTED',
   CommandState.planned => 'PLANNED',
   CommandState.inProgress => 'IN PROGRESS',

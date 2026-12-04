@@ -1,8 +1,13 @@
 import 'dart:convert';
+import 'dart:io';
 
+import '../../../core/security/record_id.dart';
 import '../../projects/domain/project.dart';
+import '../../recordings/domain/agent_decision.dart';
 import '../../recordings/domain/recording.dart';
+import '../../recordings/domain/recording_version.dart';
 import '../../recordings/domain/route_record.dart';
+import '../data/decision_store.dart';
 import 'capture_source.dart';
 
 /// A malformed call: unknown tool, missing or mistyped argument. Surfaces as
@@ -20,13 +25,33 @@ class _ToolFailure implements Exception {
 }
 
 class CaptureTools {
-  CaptureTools(this._source, {void Function(String)? log})
-    : _log = log ?? ((String _) {});
+  CaptureTools(
+    this._source, {
+    DecisionStore? decisions,
+    this.allowDecisions = false,
+    this.maxDecisions,
+    this.receiptsFile,
+    void Function(String)? log,
+  }) : _decisions = decisions,
+       _log = log ?? ((String _) {});
 
   final CaptureSource _source;
+  final DecisionStore? _decisions;
+
+  /// Whether `submit_decision` is listed and callable (`--allow-decisions`).
+  final bool allowDecisions;
+
+  /// Per-run cap on landed decisions, counted from [receiptsFile] (one line per
+  /// landed write) so a restarted server shares the budget. Null = unlimited.
+  final int? maxDecisions;
+  final String? receiptsFile;
+  int _inFlight = 0;
+  // Decisions that landed but whose receipt could not be written: still spent.
+  int _unrecorded = 0;
   final void Function(String) _log;
 
   static const int _defaultLimit = 20;
+  static const int _nextOpenDefaultLimit = 10;
   static const int _maxLimit = 100;
   static const int _snippetLength = 300;
 
@@ -103,6 +128,79 @@ class CaptureTools {
         <String>['project'],
       ),
     },
+    <String, dynamic>{
+      'name': 'next_open_captures',
+      'description':
+          'The work queue: completed captures the user has not marked '
+          'processed, oldest first, with full transcript and enrichment. '
+          'Each carries a version (sha256 of the capture\'s canonical JSON, the '
+          'token submit_decision expects). Captures with a decision waiting '
+          'for the app, and captures scheduled for later, are skipped. Pass '
+          'the returned next as after for the following page; next is absent '
+          'on the last page. Read-only.',
+      'inputSchema': _schema(<String, dynamic>{
+        'limit': <String, dynamic>{
+          'type': 'integer',
+          'minimum': 1,
+          'maximum': _maxLimit,
+          'default': _nextOpenDefaultLimit,
+          'description':
+              'Maximum results (default $_nextOpenDefaultLimit, '
+              'max $_maxLimit).',
+        },
+        'after': <String, dynamic>{
+          'type': 'string',
+          'description': 'Opaque cursor: the next value of the previous page.',
+        },
+        'project': <String, dynamic>{
+          'type': 'string',
+          'description': _projectDescription,
+        },
+      }, <String>[]),
+    },
+    if (allowDecisions)
+      <String, dynamic>{
+        'name': 'submit_decision',
+        'description':
+            'Close a capture: record what you decided and why. The decision '
+            'is written to a file; the app applies it later and may reject it '
+            '(stale version, capture gone). Use the version from '
+            'next_open_captures. done: you already acted, did says what. '
+            'route_file / route_command: ask the app to deliver it. skip: '
+            'leave it open (only logged). Does not read or change the '
+            'capture database.',
+        'inputSchema': _schema(
+          <String, dynamic>{
+            'id': <String, dynamic>{'type': 'string'},
+            'version': <String, dynamic>{
+              'type': 'string',
+              'description': 'The version of the capture as you read it.',
+            },
+            'action': <String, dynamic>{
+              'type': 'string',
+              'enum': <String>[
+                for (final AgentDecisionAction a in AgentDecisionAction.values)
+                  a.wireName,
+              ],
+            },
+            'reason': <String, dynamic>{
+              'type': 'string',
+              'maxLength': AgentDecision.maxTextChars,
+            },
+            'did': <String, dynamic>{
+              'type': 'string',
+              'maxLength': AgentDecision.maxTextChars,
+              'description': 'What you did, for action done.',
+            },
+            'target': <String, dynamic>{'type': 'string'},
+            'agent': <String, dynamic>{
+              'type': 'string',
+              'description': 'Your name: letters, digits, . _ - (max 40).',
+            },
+          },
+          <String>['id', 'version', 'action', 'reason', 'agent'],
+        ),
+      },
   ];
 
   Future<Map<String, dynamic>> call(
@@ -117,6 +215,10 @@ class CaptureTools {
         handler = _get;
       case 'list_project_captures':
         handler = _listProject;
+      case 'next_open_captures':
+        handler = _nextOpen;
+      case 'submit_decision' when allowDecisions && _decisions != null:
+        handler = _submitDecision;
       default:
         throw InvalidParams('Unknown tool: $name');
     }
@@ -202,6 +304,189 @@ class CaptureTools {
     ].take(limit).toList();
   }
 
+  Future<Object> _nextOpen(Map<String, dynamic> args) async {
+    final int limit = _limit(args, defaultLimit: _nextOpenDefaultLimit);
+    final String? afterRaw = _string(args, 'after');
+    final ({int ms, String id})? cursor = afterRaw == null
+        ? null
+        : _decodeCursor(afterRaw);
+    final String? projectRef = _string(args, 'project');
+    final List<Project> projects = await _source.projects();
+    final Project? project = projectRef == null
+        ? null
+        : _resolve(projects, projectRef);
+    final Set<String> pending =
+        await _decisions?.pendingCaptureIds() ?? const <String>{};
+    final DateTime now = DateTime.now();
+    final List<({Recording recording, String payload})> rows =
+        <({Recording recording, String payload})>[
+          for (final ({Recording recording, String payload}) e
+              in await _source.recordingsWithPayload())
+            if (e.recording.status == RecordingStatus.completed &&
+                !e.recording.isProcessedByUser &&
+                !pending.contains(e.recording.id) &&
+                // Parked until later: the desk does not show it yet, so an
+                // agent must not close it.
+                !(e.recording.resurfaceAt?.isAfter(now) ?? false) &&
+                (project == null || e.recording.projectId == project.id))
+              e,
+        ];
+    int byOrder(
+      ({Recording recording, String payload}) a,
+      ({Recording recording, String payload}) b,
+    ) {
+      final int c = a.recording.createdAt.millisecondsSinceEpoch.compareTo(
+        b.recording.createdAt.millisecondsSinceEpoch,
+      );
+      return c != 0 ? c : a.recording.id.compareTo(b.recording.id);
+    }
+
+    rows.sort(byOrder);
+    final List<({Recording recording, String payload})> page =
+        <({Recording recording, String payload})>[
+          for (final ({Recording recording, String payload}) e in rows)
+            if (cursor == null ||
+                e.recording.createdAt.millisecondsSinceEpoch > cursor.ms ||
+                (e.recording.createdAt.millisecondsSinceEpoch == cursor.ms &&
+                    e.recording.id.compareTo(cursor.id) > 0))
+              e,
+        ];
+    final bool more = page.length > limit;
+    final List<({Recording recording, String payload})> taken = page
+        .take(limit)
+        .toList();
+    return <String, dynamic>{
+      'captures': <Map<String, dynamic>>[
+        for (final ({Recording recording, String payload}) e in taken)
+          <String, dynamic>{
+            ..._capture(e.recording, projects),
+            'version': recordingVersion(e.recording),
+          },
+      ],
+      if (more)
+        'next': base64Url.encode(
+          utf8.encode(
+            '${taken.last.recording.createdAt.millisecondsSinceEpoch}:'
+            '${taken.last.recording.id}',
+          ),
+        ),
+    };
+  }
+
+  Future<Object> _submitDecision(Map<String, dynamic> args) async {
+    final String id = _string(args, 'id', required: true)!;
+    if (!isSafeRecordId(id)) {
+      throw InvalidParams('id is not a valid capture id');
+    }
+    final String version = _string(args, 'version', required: true)!;
+    final AgentDecisionAction? action = AgentDecisionAction.fromName(
+      args['action'],
+    );
+    if (action == null) {
+      throw InvalidParams(
+        'action must be one of '
+        '${AgentDecisionAction.values.map((AgentDecisionAction a) => a.wireName).join(', ')}',
+      );
+    }
+    final String reason = _string(args, 'reason', required: true)!;
+    final String agent = _string(args, 'agent', required: true)!;
+    if (!AgentDecision.isValidAgent(agent)) {
+      throw InvalidParams('agent must match [A-Za-z0-9._-]{1,40}');
+    }
+    final String? did = _string(args, 'did');
+    final String? target = _string(args, 'target');
+    for (final String? text in <String?>[reason, did, target]) {
+      if (text != null && text.length > AgentDecision.maxTextChars) {
+        throw InvalidParams(
+          'reason, did and target are at most '
+          '${AgentDecision.maxTextChars} characters',
+        );
+      }
+    }
+    final AgentDecision decision = AgentDecision(
+      decisionId: DecisionStore.newDecisionId(),
+      captureId: id,
+      version: version,
+      action: action,
+      reason: reason,
+      did: did,
+      target: target,
+      agent: agent,
+      submittedAt: DateTime.now().toUtc(),
+    );
+    // The app reads this file back through fromJson; refuse here whatever it
+    // would refuse there (blank reason or version, an overlong version).
+    if (AgentDecision.fromJson(decision.toJson()) == null) {
+      throw InvalidParams(
+        'version and reason must be non-blank; version is at most 128 '
+        'characters',
+      );
+    }
+    final int? cap = maxDecisions;
+    final String? receipts = receiptsFile;
+    final bool capped = cap != null && receipts != null;
+    // Reserve synchronously (no await between the count and the increment), so
+    // concurrent calls cannot both take the last slot.
+    if (capped) {
+      int landed = 0;
+      try {
+        final File f = File(receipts);
+        if (f.existsSync()) {
+          landed = f
+              .readAsLinesSync()
+              .where((String l) => l.trim().isNotEmpty)
+              .length;
+        }
+      } on FileSystemException catch (e) {
+        _log('submit_decision: $e');
+        throw _ToolFailure('Could not read the decision budget.');
+      }
+      if (landed + _unrecorded + _inFlight >= cap) {
+        throw _ToolFailure(
+          'Decision cap reached ($cap per run); no further decisions.',
+        );
+      }
+      _inFlight++;
+    }
+    try {
+      await _decisions!.submit(decision);
+      if (capped) {
+        try {
+          File(receipts).writeAsStringSync(
+            '${decision.decisionId} $id ${action.wireName}\n',
+            mode: FileMode.append,
+            flush: true,
+          );
+        } on FileSystemException catch (e) {
+          // The decision landed: keep its slot spent in this process.
+          _unrecorded++;
+          _log('submit_decision: receipt not written: $e');
+        }
+      }
+    } on FileSystemException catch (e) {
+      // Names a path: stderr only.
+      _log('submit_decision: $e');
+      throw _ToolFailure('Could not record the decision.');
+    } finally {
+      if (capped) _inFlight--;
+    }
+    return <String, dynamic>{
+      'decisionId': decision.decisionId,
+      'status': 'submitted',
+    };
+  }
+
+  ({int ms, String id}) _decodeCursor(String raw) {
+    try {
+      final String decoded = utf8.decode(base64Url.decode(raw));
+      final int sep = decoded.indexOf(':');
+      final int? ms = sep < 0 ? null : int.tryParse(decoded.substring(0, sep));
+      final String id = sep < 0 ? '' : decoded.substring(sep + 1);
+      if (ms != null && id.isNotEmpty) return (ms: ms, id: id);
+    } catch (_) {}
+    throw InvalidParams('after is not a valid cursor');
+  }
+
   DateTime? _parseSince(String raw) {
     // A bare date has no zone; read it as UTC midnight so the answer does not
     // depend on the machine the server runs on.
@@ -261,14 +546,24 @@ class CaptureTools {
       'priority': ?r.priority?.name,
       'priorityReason': ?r.priorityReason,
       'category': ?r.category?.name,
+      'resurfaceAt': ?r.resurfaceAt?.toUtc().toIso8601String(),
+      'repeatEveryDays': ?r.repeatEveryDays,
       if (project != null)
         'project': <String, dynamic>{'id': project.id, 'name': project.name},
+      if (r.suggestedRoute != null)
+        'suggestedRoute': <String, dynamic>{
+          'kind': r.suggestedRoute!.kind.name,
+          'ruleId': ?r.suggestedRoute!.ruleId,
+          'reason': ?r.suggestedRoute!.reason,
+          'auto': r.suggestedRoute!.auto,
+        },
       'routes': <Map<String, dynamic>>[
         for (final RouteRecord route in r.routes)
           <String, dynamic>{
             'kind': route.kind.name,
             'target': route.target,
             'at': route.at.toUtc().toIso8601String(),
+            if (route.decision != null) 'decision': route.decision!.toJson(),
             if (route.outcome != null)
               'outcome': <String, dynamic>{
                 'state': route.outcome!.state.name,
@@ -295,9 +590,9 @@ class CaptureTools {
     return value;
   }
 
-  int _limit(Map<String, dynamic> args) {
+  int _limit(Map<String, dynamic> args, {int defaultLimit = _defaultLimit}) {
     final Object? value = args['limit'];
-    if (value == null) return _defaultLimit;
+    if (value == null) return defaultLimit;
     if (value is! int) throw InvalidParams('limit must be an integer');
     return value.clamp(1, _maxLimit);
   }
