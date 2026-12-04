@@ -154,7 +154,9 @@ class SystemWindowPresenter implements WindowPresenter {
       } else if (_wasMinimized) {
         await _window.minimize();
       }
-    } catch (_) {}
+    } catch (_) {
+      // Best effort: a failed restore must not fail the finished overlay.
+    }
     final String? previousWindow = _previousWindow;
     _previousWindow = null;
     if (previousWindow == null) return;

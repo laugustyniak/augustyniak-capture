@@ -134,7 +134,9 @@ class _QuickCapturePanelState extends State<QuickCapturePanel> {
     );
     if (input != null && !await _save(input.body)) return;
     if (!mounted) return;
-    Navigator.maybePop(context, action);
+    // `pop`, not `maybePop`: the PopScope built while the save was in flight is
+    // stale (`_saving` is cleared without a rebuild) and would veto the close.
+    Navigator.pop(context, action);
   }
 
   QuickCaptureAction? _chordAction(KeyEvent event) {

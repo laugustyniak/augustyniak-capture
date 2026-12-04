@@ -208,6 +208,9 @@ class ShortcutsCoordinator {
     // one opened over the first would save and restore the wrong bounds. Each
     // press is therefore dropped while the other is open.
     final bool isQuickCapture = action == ShortcutAction.quickCapture;
+    // True once the nested dispatch took the lock back, so `finally` leaves a
+    // lock a later overlay may own alone.
+    var released = false;
     if (isQuickCapture) {
       if (_showingQuickCapture || _showingClipboard) return;
       _showingQuickCapture = true;
@@ -287,6 +290,7 @@ class ShortcutsCoordinator {
           // Released before the nested dispatch: the overlay is already gone,
           // and the chosen capture must not be dropped as a re-entrant press.
           _showingQuickCapture = false;
+          released = true;
           await _runQuickCaptureAction(picked);
         case ShortcutAction.screenshotCapture:
           // No window either side: before, it would be in the picture; after,
@@ -315,15 +319,20 @@ class ShortcutsCoordinator {
       // cannot release a lock it never took.
       if (isNote) _composingNote = false;
       if (isClipboard) _showingClipboard = false;
-      if (isQuickCapture) _showingQuickCapture = false;
+      if (isQuickCapture && !released) _showingQuickCapture = false;
     }
   }
+
+  /// Lets the compositor drop the panel's frame before a screenshot is taken.
+  static const Duration _overlaySettle = Duration(milliseconds: 80);
 
   Future<void> _runQuickCaptureAction(QuickCaptureAction action) async {
     switch (action) {
       case QuickCaptureAction.screenshot:
+        await Future<void>.delayed(_overlaySettle);
         await handle(ShortcutAction.screenshotCapture);
       case QuickCaptureAction.screenshotWithVoice:
+        await Future<void>.delayed(_overlaySettle);
         await handle(ShortcutAction.screenshotWithVoiceComment);
       case QuickCaptureAction.voice:
         // Start only: a running recording is never stopped from the panel.
