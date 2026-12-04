@@ -11,12 +11,12 @@ void main() {
   late bool closed;
 
   setUp(() {
-    gate = Completer<bool>();
     result = null;
     closed = false;
   });
 
   Future<void> open(WidgetTester tester) async {
+    gate = Completer<bool>();
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -59,6 +59,7 @@ void main() {
     gate.complete(true);
     await tester.pumpAndSettle();
 
+    expect(closed, isTrue);
     expect(result, QuickCaptureAction.screenshot);
     expect(find.byType(QuickCapturePanel), findsNothing);
   });
