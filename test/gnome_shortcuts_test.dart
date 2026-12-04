@@ -64,9 +64,13 @@ esac
   Map<ShortcutAction, String> expected() {
     final Map<ShortcutAction, String> out = <ShortcutAction, String>{};
     ShortcutDefaults.bindings.forEach((ShortcutAction action, binding) {
-      final String key = LogicalKeyboardKey(
+      final LogicalKeyboardKey logical = LogicalKeyboardKey(
         binding.logicalKeyId,
-      ).keyLabel.toLowerCase();
+      );
+      // GNOME names Space, it does not accept a literal blank.
+      final String key = logical == LogicalKeyboardKey.space
+          ? 'space'
+          : logical.keyLabel.toLowerCase();
       out[action] = '<Control><Alt>$key';
     });
     return out;
@@ -77,7 +81,7 @@ esac
     expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
 
     final Map<ShortcutAction, String> want = expected();
-    expect(want.keys, hasLength(4));
+    expect(want.keys, hasLength(5));
     for (final MapEntry<ShortcutAction, String> e in want.entries) {
       expect(entry(e.key, 'binding'), e.value, reason: e.key.name);
       expect(
@@ -118,6 +122,6 @@ esac
         "['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/', ",
       ),
     );
-    expect(RegExp('ai-augustyniak-capture-').allMatches(list()), hasLength(4));
+    expect(RegExp('ai-augustyniak-capture-').allMatches(list()), hasLength(5));
   });
 }

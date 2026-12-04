@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../app/ui_kit.dart';
 import '../../projects/data/native_agent_jobs.dart';
 import '../../settings/domain/queue_density.dart';
+import '../../transcription/data/transcription_service.dart';
 import '../domain/capture_type.dart';
 import '../domain/recording.dart';
 import 'agent_runs.dart';
@@ -71,7 +72,10 @@ class QueueListRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool comfortable = density == QueueDensity.comfortable;
-    final bool failed = recording.status == RecordingStatus.failed;
+    // Silence is a failed capture (retryable) but not an error to look at.
+    final bool failed =
+        recording.status == RecordingStatus.failed &&
+        recording.error?.trim() != noSpeechMessage;
     final bool processing =
         isEnriching || recording.status == RecordingStatus.transcribing;
     final TextStyle monoStyle = ConsoleText.cardMeta.copyWith(
