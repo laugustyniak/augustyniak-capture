@@ -11,6 +11,7 @@ import 'package:augustyniak_capture/features/recordings/data/recordings_reposito
 import 'package:augustyniak_capture/features/recordings/domain/capture_type.dart';
 import 'package:augustyniak_capture/features/recordings/domain/recording.dart';
 import 'package:augustyniak_capture/features/recordings/domain/screenshot_taker.dart';
+import 'package:augustyniak_capture/features/recordings/domain/upload_grouping.dart';
 import 'package:augustyniak_capture/features/recordings/presentation/recordings_controller.dart';
 import 'package:augustyniak_capture/features/shortcuts/domain/hotkey_binding.dart';
 import 'package:augustyniak_capture/features/shortcuts/domain/hotkey_registrar.dart';
@@ -19,6 +20,7 @@ import 'package:augustyniak_capture/features/shortcuts/domain/shortcut_link.dart
 import 'package:augustyniak_capture/features/shortcuts/domain/shortcut_link_source.dart';
 import 'package:augustyniak_capture/features/shortcuts/presentation/shortcut_link_dispatcher.dart';
 import 'package:augustyniak_capture/features/shortcuts/domain/window_presenter.dart';
+import 'package:augustyniak_capture/features/shortcuts/presentation/quick_capture_panel.dart';
 import 'package:augustyniak_capture/features/shortcuts/presentation/shortcuts_coordinator.dart';
 import 'package:augustyniak_capture/features/timer/presentation/focus_timer_controller.dart';
 import 'package:augustyniak_capture/features/transcription/data/transcription_service.dart';
@@ -171,6 +173,63 @@ class _ShotTaker implements ScreenshotTaker {
     presentsAtCapture = presenter.presents;
     await Future<void>.delayed(Duration.zero);
     if (!cancel) await destination.writeAsBytes(<int>[0x89, 0x50, 1, 2]);
+  }
+}
+
+/// Records the controller entry points a quick-capture action may reach, so a
+/// test can assert exactly one call with the right arguments.
+class _SpyController extends RecordingsController {
+  _SpyController({required super.repository, required super.mediaPicker})
+    : super(
+        transcriptionService: const DisabledTranscriptionService(),
+        recorder: _DenyingRecorder(),
+        player: _FakePlayer(),
+      );
+
+  final List<String> calls = <String>[];
+  bool recording = false;
+
+  @override
+  bool get isRecording => recording;
+
+  @override
+  Future<String?> captureScreenshot({bool withVoiceComment = false}) async {
+    calls.add('screenshot(voice=$withVoiceComment)');
+    if (withVoiceComment) recording = true;
+    return 'id';
+  }
+
+  @override
+  Future<void> startRecording({String? appendTo}) async {
+    calls.add('startRecording');
+    recording = true;
+  }
+
+  @override
+  Future<void> stopRecording() async {
+    calls.add('stopRecording');
+    recording = false;
+  }
+
+  @override
+  Future<void> addUpload(
+    CaptureType type, {
+    String? appendTo,
+    UploadGroupingChooser? chooseGrouping,
+  }) async {
+    calls.add('addUpload(${type.name})');
+  }
+
+  @override
+  Future<String?> capturePhoto() async {
+    calls.add('capturePhoto');
+    return null;
+  }
+
+  @override
+  Future<String?> captureVideo({bool fromVoice = false}) async {
+    calls.add('captureVideo');
+    return null;
   }
 }
 
@@ -832,6 +891,135 @@ void main() {
         ShortcutDefaults.bindings.containsKey(ShortcutAction.screenshotCapture),
         isFalse,
       );
+    });
+  });
+
+  group('quickCapture returned action', () {
+    late _SpyController spy;
+
+    setUp(() {
+      spy = _SpyController(repository: repository, mediaPicker: picker);
+    });
+
+    tearDown(() => spy.dispose());
+
+    ShortcutsCoordinator buildWith(
+      QuickCaptureAction? Function() action, {
+      Future<CaptureType?> Function()? chooseUploadType,
+    }) => ShortcutsCoordinator(
+      recordings: spy,
+      composeTextNote: () async {},
+      onQuickCapture: () async => action(),
+      // Assumed new injectable: the same audio/image/video choice the + menu
+      // offers; null means cancelled.
+      chooseUploadType: chooseUploadType ?? () async => CaptureType.image,
+      revealQueue: () async => queueReveals++,
+      registrar: registrar,
+      windowPresenter: presenter,
+    );
+
+    test('screenshot -> captureScreenshot() once', () async {
+      await buildWith(
+        () => QuickCaptureAction.screenshot,
+      ).handle(ShortcutAction.quickCapture);
+
+      expect(spy.calls, <String>['screenshot(voice=false)']);
+      expect(presenter.presents, 0);
+    });
+
+    test(
+      'screenshotWithVoice -> voice comment, then present + reveal',
+      () async {
+        await buildWith(
+          () => QuickCaptureAction.screenshotWithVoice,
+        ).handle(ShortcutAction.quickCapture);
+
+        expect(spy.calls, <String>['screenshot(voice=true)']);
+        expect(presenter.presents, 1);
+        expect(queueReveals, 1);
+      },
+    );
+
+    test('voice -> startRecording + present + reveal', () async {
+      await buildWith(
+        () => QuickCaptureAction.voice,
+      ).handle(ShortcutAction.quickCapture);
+
+      expect(spy.calls, <String>['startRecording']);
+      expect(presenter.presents, 1);
+      expect(queueReveals, 1);
+    });
+
+    test('voice while already recording does not stop it', () async {
+      spy.recording = true;
+
+      await buildWith(
+        () => QuickCaptureAction.voice,
+      ).handle(ShortcutAction.quickCapture);
+
+      expect(spy.calls, isEmpty);
+      expect(spy.isRecording, isTrue);
+    });
+
+    test('upload -> type choice then addUpload(chosen)', () async {
+      await buildWith(
+        () => QuickCaptureAction.upload,
+        chooseUploadType: () async => CaptureType.audioUpload,
+      ).handle(ShortcutAction.quickCapture);
+
+      expect(spy.calls, <String>['addUpload(audioUpload)']);
+    });
+
+    test('upload with a cancelled type choice does nothing', () async {
+      await buildWith(
+        () => QuickCaptureAction.upload,
+        chooseUploadType: () async => null,
+      ).handle(ShortcutAction.quickCapture);
+
+      expect(spy.calls, isEmpty);
+    });
+
+    test('photo -> capturePhoto', () async {
+      await buildWith(
+        () => QuickCaptureAction.photo,
+      ).handle(ShortcutAction.quickCapture);
+
+      expect(spy.calls, <String>['capturePhoto']);
+    });
+
+    test('video -> captureVideo', () async {
+      await buildWith(
+        () => QuickCaptureAction.video,
+      ).handle(ShortcutAction.quickCapture);
+
+      expect(spy.calls, <String>['captureVideo']);
+    });
+
+    test('a null result dispatches nothing', () async {
+      await buildWith(() => null).handle(ShortcutAction.quickCapture);
+
+      expect(spy.calls, isEmpty);
+    });
+
+    test('the flag is released before the nested dispatch', () async {
+      int quickCalls = 0;
+      late final ShortcutsCoordinator coordinator;
+      coordinator = buildWith(
+        () {
+          quickCalls++;
+          return quickCalls == 1 ? QuickCaptureAction.upload : null;
+        },
+        chooseUploadType: () async {
+          // Runs inside the nested dispatch: a second press must not be dropped.
+          await coordinator.handle(ShortcutAction.quickCapture);
+          return CaptureType.image;
+        },
+      );
+
+      await coordinator.handle(ShortcutAction.quickCapture);
+
+      expect(quickCalls, 2);
+      expect(spy.calls, <String>['addUpload(image)']);
     });
   });
 }

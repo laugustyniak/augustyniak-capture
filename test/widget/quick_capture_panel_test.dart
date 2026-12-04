@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:augustyniak_capture/features/shortcuts/domain/window_presenter.dart';
 import 'package:augustyniak_capture/features/shortcuts/presentation/quick_capture_panel.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -251,4 +252,341 @@ void main() {
 
     expect(saved, isEmpty);
   });
+
+  group('action strip', () {
+    late Object? result;
+    late bool closed;
+
+    Future<void> openWith(
+      WidgetTester tester, {
+      bool cameraAvailable = false,
+    }) async {
+      result = null;
+      closed = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (BuildContext context) => TextButton(
+                onPressed: () async {
+                  result = await showDialog<Object?>(
+                    context: context,
+                    barrierDismissible: false,
+                    builder: (BuildContext _) => QuickCapturePanel(
+                      cameraAvailable: cameraAvailable,
+                      onSave: (String body) async {
+                        saved.add(body);
+                        return saveOverride == null
+                            ? true
+                            : await saveOverride!(body);
+                      },
+                    ),
+                  );
+                  closed = true;
+                },
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> chord(
+      WidgetTester tester,
+      LogicalKeyboardKey key, {
+      bool ctrl = true,
+      bool shift = false,
+      bool alt = false,
+    }) async {
+      if (ctrl) await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      if (shift) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      if (alt) await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+      await tester.sendKeyEvent(key);
+      if (alt) await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+      if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      if (ctrl) await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+    }
+
+    Finder chip(QuickCaptureAction action) =>
+        find.byKey(Key('quick-capture-chip-${action.name}'));
+
+    int chipCount() => QuickCaptureAction.values
+        .where((QuickCaptureAction a) => chip(a).evaluate().isNotEmpty)
+        .length;
+
+    final Map<String, (LogicalKeyboardKey, bool, QuickCaptureAction)>
+    chords = <String, (LogicalKeyboardKey, bool, QuickCaptureAction)>{
+      'Ctrl+R': (LogicalKeyboardKey.keyR, false, QuickCaptureAction.voice),
+      'Ctrl+S': (LogicalKeyboardKey.keyS, false, QuickCaptureAction.screenshot),
+      'Ctrl+Shift+S': (
+        LogicalKeyboardKey.keyS,
+        true,
+        QuickCaptureAction.screenshotWithVoice,
+      ),
+      'Ctrl+U': (LogicalKeyboardKey.keyU, false, QuickCaptureAction.upload),
+      'Ctrl+P': (LogicalKeyboardKey.keyP, false, QuickCaptureAction.photo),
+      'Ctrl+Shift+V': (LogicalKeyboardKey.keyV, true, QuickCaptureAction.video),
+    };
+
+    for (final MapEntry<String, (LogicalKeyboardKey, bool, QuickCaptureAction)>
+        e
+        in chords.entries) {
+      testWidgets('${e.key} pops ${e.value.$3.name} without saving', (
+        tester,
+      ) async {
+        await openWith(tester, cameraAvailable: true);
+        await chord(tester, e.value.$1, shift: e.value.$2);
+
+        expect(result, e.value.$3);
+        expect(saved, isEmpty);
+        expect(find.byType(QuickCapturePanel), findsNothing);
+      });
+    }
+
+    testWidgets('typed text is saved before the action is returned', (
+      tester,
+    ) async {
+      await openWith(tester);
+      await tester.enterText(find.byType(TextField).first, 'note first');
+      await chord(tester, LogicalKeyboardKey.keyS);
+
+      expect(saved, <String>['note first']);
+      expect(result, QuickCaptureAction.screenshot);
+    });
+
+    testWidgets('a failed draft save keeps the panel and returns no action', (
+      tester,
+    ) async {
+      saveOverride = (_) async => false;
+      await openWith(tester);
+      await tester.enterText(find.byType(TextField).first, 'keep me');
+      await chord(tester, LogicalKeyboardKey.keyR);
+
+      expect(saved, <String>['keep me']);
+      expect(closed, isFalse);
+      expect(find.byType(QuickCapturePanel), findsOneWidget);
+      expect(find.text('Not saved. Try again.'), findsOneWidget);
+    });
+
+    testWidgets('plain Ctrl+V still pastes and the panel stays open', (
+      tester,
+    ) async {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (MethodCall call) async {
+          if (call.method == 'Clipboard.getData') {
+            return <String, Object?>{'text': 'pasted'};
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+      await openWith(tester, cameraAvailable: true);
+      await chord(tester, LogicalKeyboardKey.keyV);
+
+      expect(find.text('pasted'), findsOneWidget);
+      expect(closed, isFalse);
+      expect(saved, isEmpty);
+    });
+
+    testWidgets('Ctrl+Shift+R, Ctrl+Alt+S and plain s fire nothing', (
+      tester,
+    ) async {
+      await openWith(tester, cameraAvailable: true);
+      await chord(tester, LogicalKeyboardKey.keyR, shift: true);
+      await chord(tester, LogicalKeyboardKey.keyS, alt: true);
+      await chord(tester, LogicalKeyboardKey.keyS, ctrl: false);
+
+      expect(closed, isFalse);
+      expect(find.byType(QuickCapturePanel), findsOneWidget);
+      expect(saved, isEmpty);
+    });
+
+    testWidgets('camera chords and chips are inert without a camera', (
+      tester,
+    ) async {
+      await openWith(tester);
+      expect(chipCount(), 4);
+      expect(chip(QuickCaptureAction.photo), findsNothing);
+      expect(chip(QuickCaptureAction.video), findsNothing);
+
+      await chord(tester, LogicalKeyboardKey.keyP);
+      await chord(tester, LogicalKeyboardKey.keyV, shift: true);
+      expect(closed, isFalse);
+      expect(find.byType(QuickCapturePanel), findsOneWidget);
+    });
+
+    testWidgets('six chips with a camera', (tester) async {
+      await openWith(tester, cameraAvailable: true);
+      expect(chipCount(), 6);
+    });
+
+    testWidgets('tapping a chip pops its action', (tester) async {
+      await openWith(tester, cameraAvailable: true);
+      await tester.tap(chip(QuickCaptureAction.photo));
+      await tester.pumpAndSettle();
+
+      expect(result, QuickCaptureAction.photo);
+    });
+
+    testWidgets('an action is ignored while a save is in progress', (
+      tester,
+    ) async {
+      final Completer<bool> gate = Completer<bool>();
+      saveOverride = (_) => gate.future;
+      await open(tester);
+      await tester.enterText(find.byType(TextField).first, 'busy');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+
+      await chord(tester, LogicalKeyboardKey.keyR);
+      expect(find.byType(QuickCapturePanel), findsOneWidget);
+      expect(saved, <String>['busy']);
+
+      gate.complete(true);
+      await tester.pumpAndSettle();
+      expect(popped, isTrue);
+    });
+
+    testWidgets('a chip tap is ignored while a save is in progress', (
+      tester,
+    ) async {
+      final Completer<bool> gate = Completer<bool>();
+      saveOverride = (_) => gate.future;
+      await openWith(tester);
+      await tester.enterText(find.byType(TextField).first, 'busy');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+
+      await tester.tap(chip(QuickCaptureAction.voice));
+      await tester.pump();
+      expect(closed, isFalse);
+
+      gate.complete(true);
+      await tester.pumpAndSettle();
+      expect(result, isTrue);
+    });
+
+    testWidgets('6 chips + Name field + failed-save line fit the overlay', (
+      tester,
+    ) async {
+      tester.view.physicalSize = quickCaptureOverlaySize;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      saveOverride = (_) async => false;
+      await openWith(tester, cameraAvailable: true);
+      await tester.enterText(
+        find.byType(TextField).first,
+        'https://example.com',
+      );
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Name'), findsOneWidget);
+      expect(find.text('Not saved. Try again.'), findsOneWidget);
+      expect(chipCount(), 6);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('showQuickCaptureOverlay', () {
+    late _LogPresenter presenter;
+    late Future<QuickCaptureAction?>? launched;
+
+    setUp(() => presenter = _LogPresenter());
+
+    Future<void> launch(WidgetTester tester) async {
+      launched = null;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (BuildContext context) => TextButton(
+                onPressed: () => launched = showQuickCaptureOverlay(
+                  context,
+                  presenter,
+                  onSave: (String _) async => true,
+                  cameraAvailable: true,
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('enters, shows, exits in order and returns the action', (
+      tester,
+    ) async {
+      await launch(tester);
+      expect(presenter.log, <String>['enter']);
+      expect(find.byType(QuickCapturePanel), findsOneWidget);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyR);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+
+      expect(presenter.log, <String>['enter', 'exit']);
+      expect(presenter.enteredSize, quickCaptureOverlaySize);
+      expect(await launched, QuickCaptureAction.voice);
+    });
+
+    testWidgets('does not complete until exitOverlay is released', (
+      tester,
+    ) async {
+      final Completer<void> gate = Completer<void>();
+      presenter.exitGate = gate;
+      await launch(tester);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyS);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+
+      bool done = false;
+      unawaited(launched!.then((_) => done = true));
+      await tester.pumpAndSettle();
+      expect(done, isFalse);
+
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(done, isTrue);
+      expect(await launched, QuickCaptureAction.screenshot);
+    });
+  });
+}
+
+class _LogPresenter implements WindowPresenter {
+  final List<String> log = <String>[];
+  Size? enteredSize;
+  Completer<void>? exitGate;
+
+  @override
+  Future<void> present() async => log.add('present');
+
+  @override
+  Future<void> enterOverlay(Size size) async {
+    enteredSize = size;
+    log.add('enter');
+  }
+
+  @override
+  Future<void> exitOverlay() async {
+    log.add('exit');
+    await exitGate?.future;
+  }
 }
