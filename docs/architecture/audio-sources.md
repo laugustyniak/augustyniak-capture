@@ -26,12 +26,19 @@ local selection is reported, so a failed read cannot silently substitute a mic.
 
 `RecordingsController.recordingInput` is an optional asynchronous resolver,
 called by the ordinary capture entry point before microphone permission and
-recorder startup. The capture busy lock spans the resolver and native startup,
-so hotkeys cannot race a check or a second start. In the shell it resolves
-through `AudioSourcesController.prepareForRecording`: stop checks, verify the
-explicitly chosen microphone still exists, then supply its `InputDevice` to
-the existing AAC-LC recorder. A missing selected microphone blocks startup with
-an error. A null resolver preserves existing callers and test fakes.
+before any recorder start. The start guard (`isStartingRecording`, set by
+`startRecording` before its first await) spans the resolver and native startup,
+so hotkeys cannot race a second start, and `AudioSourcesController` treats
+`isRecording || isStartingRecording` as locked so a check cannot open a device
+in that window. In the shell it resolves through
+`AudioSourcesController.prepareForRecording`: stop checks, verify the explicitly
+chosen microphone still exists, then supply its `InputDevice` to every recorder
+start of the take — the AAC-LC `start`, the live-dictation `startStream`, the
+m4a fallback when a live start fails, and an appended fragment. A missing
+selected microphone blocks startup with an error before any file exists. Where
+the service is unsupported (every platform but Linux) the resolver answers null
+before reading the selection, so a damaged `audio-sources.json` cannot refuse a
+capture there. A null resolver preserves existing callers and test fakes.
 
 The existing save, pause/resume and persist-before-process paths remain the
 recording implementation. Device choices cannot change during an active
