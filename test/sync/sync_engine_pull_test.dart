@@ -208,6 +208,32 @@ void main() {
       );
     });
 
+    test('a push-conflict batch over the threshold holds every delete', () async {
+      final List<String> ids = <String>[for (int i = 0; i < 12; i++) 'c$i'];
+      await engine.run(
+        SyncSnapshot(recordings: <Recording>[for (final String id in ids) recording(id: id, title: 't')]),
+      );
+      await transport.push(SyncTable.recordings, [
+        for (final String id in ids)
+          {'id': id, 'version': 2, 'deleted_at': t0.toIso8601String()},
+      ]);
+      advance(const Duration(minutes: 1));
+      // Every row was edited here too, so all twelve tombstones arrive as
+      // one push-conflict batch. The hold is decided for the batch, not
+      // row by row: the first ten must not slip through unheld.
+      final r = await engine.run(
+        SyncSnapshot(
+          recordings: <Recording>[for (final String id in ids) recording(id: id, title: 'edited')],
+        ),
+      );
+
+      expect(r.conflicts, 12);
+      expect(r.tombstonesApplied, 12);
+      expect(r.tombstonesHeld, 12);
+      expect(applier.deletedWithHold, hasLength(12));
+      expect(applier.deletedWithHold.every(((String, bool) e) => e.$2), isTrue);
+    });
+
     test('the count starts over on the next run', () async {
       await pullTombstones(serverDeletes: 6, localPresent: 6);
       applier.deletedWithHold.clear();

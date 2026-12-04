@@ -270,7 +270,11 @@ gathers the pages before applying), and the conflict rows returned by the push
 draw on the same budget, so splitting a bulk delete across pages or across
 push and pull does not slip under the cap. The conflict batch is applied first:
 if it is within budget it is not held, and it is not retroactively held when
-the pull then pushes the run's total over the threshold. The counter starts
+the pull then pushes the run's total over the threshold. The conflict batch is
+applied one row at a time (so a failure part-way keeps only the outcomes that
+landed), but its hold is decided once for the whole batch before the first row
+— a batch of twelve present tombstones holds all twelve, not the last two. The
+counter starts
 over at the top of each run, so a slow drip of ten or fewer per run across many
 runs is **not** covered; a rolling window needs persisted bookkeeping and is a
 follow-up.
@@ -306,6 +310,13 @@ through the same path as a pulled row above, so the editing device adopts
 the tombstone and deletes locally on its next pull (or immediately, via the
 conflict-resolution path in the same run). There is no path through the
 engine where an edit lands on a row another device already tombstoned.
+
+A pulled tombstone over a locally **dirty** recording (edited here since its
+last push) counts as a conflict: `conflicts` goes up by one and the result
+carries a `serverDeleted` detail naming the fields `_overwritten` recorded as
+lost. Before the conflict report (#221) such a delete was counted only in
+`tombstonesApplied`, so the same run now reports one more conflict per dirty
+row it deletes. A tombstone over a clean row is still not a conflict.
 
 **`transcript` never shrinks.** It accumulates per the segments rule
 (`docs/architecture/capture-pipeline.md`) and a pull may never shorten it. A

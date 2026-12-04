@@ -480,11 +480,19 @@ class SyncEngine {
 
     switch (table) {
       case SyncTable.recordings:
+        // Rows are applied one at a time so each outcome is accounted only
+        // once it has landed, but the tombstone hold is a property of the
+        // whole batch: count it once here and hand every row the same
+        // decision, exactly as one batched `_applyRecordings` call would.
+        // Deciding per row would let the first [_tombstoneHoldThreshold]
+        // deletes through before the budget tripped.
+        final bool hold = _countPresentTombstones(rows, localRecordings);
         await resolveRows(
           (Map<String, Object?> row) => _applyRecordings(
             <Map<String, Object?>>[row],
             localRecordings,
             out,
+            hold: hold,
           ),
         );
       case SyncTable.projects:
@@ -680,24 +688,37 @@ class SyncEngine {
     }
   }
 
-  Future<void> _applyRecordings(
+  /// Adds [rows]' tombstones that will actually remove a local file to the
+  /// run's budget and answers whether deletes from this batch are held. One
+  /// for a row this device never had is a no-op and says nothing about the
+  /// blast radius. Cumulative within the run, so splitting a bulk delete
+  /// across a conflict batch and pulled pages cannot slip under the
+  /// threshold. An earlier batch that was within budget is not
+  /// retroactively held.
+  bool _countPresentTombstones(
     List<Map<String, Object?>> rows,
     Map<String, Recording> local,
-    _PullOutcome out,
-  ) async {
-    final Map<String, SyncRowState> known = _bookkeeping.loadTable(
-      SyncTable.recordings.serverName,
-    );
-    // Tombstones that will actually remove a local file; one for a row this
-    // device never had is a no-op and says nothing about the blast radius.
+  ) {
     final int present = rows
         .where((Map<String, Object?> r) => r['deleted_at'] != null && local.containsKey(r['id']))
         .length;
-    // Cumulative within the run, so splitting a bulk delete across a conflict
-    // batch and pulled pages cannot slip under the threshold. An earlier batch
-    // that was within budget is not retroactively held.
     _presentTombstonesThisRun += present;
-    final bool hold = _presentTombstonesThisRun > _tombstoneHoldThreshold;
+    return _presentTombstonesThisRun > _tombstoneHoldThreshold;
+  }
+
+  /// [hold], when given, is a decision the caller already made for a larger
+  /// batch these rows belong to (see `_resolvePushConflicts`); the rows are
+  /// then not counted again.
+  Future<void> _applyRecordings(
+    List<Map<String, Object?>> rows,
+    Map<String, Recording> local,
+    _PullOutcome out, {
+    bool? hold,
+  }) async {
+    final Map<String, SyncRowState> known = _bookkeeping.loadTable(
+      SyncTable.recordings.serverName,
+    );
+    final bool holdDeletes = hold ?? _countPresentTombstones(rows, local);
     final List<Recording> upserts = [];
     final List<RecordingRevision> revisions = [];
     final List<SyncConflictDetail> conflictDetails = <SyncConflictDetail>[];
@@ -740,9 +761,9 @@ class SyncEngine {
         if (dirty) {
           if (lost.isNotEmpty) await _applier.appendRevisions(lost);
         }
-        await _applier.deleteRecording(id, hold: hold);
+        await _applier.deleteRecording(id, hold: holdDeletes);
         out.tombstones++;
-        if (hold) out.tombstonesHeld++;
+        if (holdDeletes) out.tombstonesHeld++;
         if (dirty) {
           out.conflicts++;
           out.details.add(
