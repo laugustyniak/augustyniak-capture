@@ -32,6 +32,7 @@ Future<void> showHandoffSheet(
   required RecordingsController controller,
   required Recording recording,
   String? projectName,
+  String? preselectAgentId,
 }) async {
   final List<HandoffAgent> agents = controller.handoffAgents(recording);
   // Read before the sheet exists so it never has to render a loading state:
@@ -50,6 +51,7 @@ Future<void> showHandoffSheet(
       projectName: projectName,
       agents: agents,
       targets: targets,
+      preselectAgentId: preselectAgentId,
     ),
   );
 }
@@ -61,6 +63,7 @@ class _HandoffSheet extends StatefulWidget {
     required this.projectName,
     required this.agents,
     required this.targets,
+    this.preselectAgentId,
   });
 
   final RecordingsController controller;
@@ -68,6 +71,9 @@ class _HandoffSheet extends StatefulWidget {
   final String? projectName;
   final List<HandoffAgent> agents;
   final List<SendTarget> targets;
+
+  /// The agent a suggestion named, used only while it is still offered.
+  final String? preselectAgentId;
 
   @override
   State<_HandoffSheet> createState() => _HandoffSheetState();
@@ -103,14 +109,18 @@ class _HandoffSheetState extends State<_HandoffSheet> {
   @override
   void initState() {
     super.initState();
-    // The project's default agent, or simply the first: launching the usual
-    // agent has to stay one tap, and a sheet that opens with nothing selected
-    // would make the common case cost two.
+    // The suggested agent while it is still offered, else the resolved default
+    // (the project's, then this device's primary), or simply the first:
+    // launching the usual agent has to stay one tap, and a sheet that opens
+    // with nothing selected would make the common case cost two.
     if (widget.agents.isNotEmpty) {
       _agentId = widget.agents
           .firstWhere(
-            (HandoffAgent agent) => agent.isDefault,
-            orElse: () => widget.agents.first,
+            (HandoffAgent agent) => agent.id == widget.preselectAgentId,
+            orElse: () => widget.agents.firstWhere(
+              (HandoffAgent agent) => agent.isDefault,
+              orElse: () => widget.agents.first,
+            ),
           )
           .id;
     }

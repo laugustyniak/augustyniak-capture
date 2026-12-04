@@ -64,6 +64,8 @@ class CaptureResultHeader extends StatelessWidget {
       switch (action.kind) {
         SuggestedRouteKind.command => 'Send to Command',
         SuggestedRouteKind.file => 'Send to inbox',
+        SuggestedRouteKind.agent when action.ruleId != null =>
+          'Switchboard → ${action.agentLabel ?? 'agent'} (${action.ruleId})',
         SuggestedRouteKind.agent =>
           'Hand off to ${action.agentLabel ?? 'agent'}',
         SuggestedRouteKind.none => '',

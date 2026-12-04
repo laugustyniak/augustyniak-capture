@@ -554,6 +554,7 @@ class CaptureTools {
         'suggestedRoute': <String, dynamic>{
           'kind': r.suggestedRoute!.kind.name,
           'ruleId': ?r.suggestedRoute!.ruleId,
+          'agent': ?r.suggestedRoute!.agent,
           'reason': ?r.suggestedRoute!.reason,
           'auto': r.suggestedRoute!.auto,
         },
