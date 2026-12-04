@@ -97,16 +97,18 @@ class RecordingUsageSink implements UsageSink {
     );
   }
 
-  /// A daily review has no single capture owner. Its synthetic id keeps the
-  /// call in overall costs without charging any capture's detail panel.
+  /// A connections review has no single capture owner. Its synthetic id keeps
+  /// the call in overall costs without charging any capture's detail panel.
   void recordConnections({
     required DateTime day,
+    bool openCaptures = false,
     required String provider,
     required String model,
     required MeasuredUsage usage,
   }) {
     _recordFor(
-      captureId: 'daily-connections:${_localDate(day)}',
+      captureId:
+          '${openCaptures ? 'open-connections' : 'daily-connections'}:${_localDate(day)}',
       stage: UsageStage.connections,
       provider: provider,
       model: model,
