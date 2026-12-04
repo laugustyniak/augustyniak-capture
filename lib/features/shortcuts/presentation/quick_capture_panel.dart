@@ -3,6 +3,50 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../app/ui_kit.dart';
 import '../domain/quick_capture_input.dart';
+import '../domain/window_presenter.dart';
+
+/// What the panel can hand back besides a saved note: the capture the user
+/// picked with a chord or a chip. The coordinator runs it once the overlay is
+/// gone, so the panel is never in the picture.
+enum QuickCaptureAction {
+  voice,
+  screenshot,
+  screenshotWithVoice,
+  upload,
+  photo,
+  video,
+}
+
+/// Tall enough for six chips, the Name field and the failed-save line.
+const Size quickCaptureOverlaySize = Size(560, 460);
+
+/// Opens the panel as the overlay window and returns the action picked, or null
+/// for a saved note or a cancel. [WindowPresenter.exitOverlay] is awaited before
+/// returning, so a screenshot dispatched on the result never sees the panel.
+Future<QuickCaptureAction?> showQuickCaptureOverlay(
+  BuildContext context,
+  WindowPresenter presenter, {
+  required Future<bool> Function(String body) onSave,
+  bool cameraAvailable = false,
+}) async {
+  await presenter.enterOverlay(quickCaptureOverlaySize);
+  try {
+    if (!context.mounted) return null;
+    final Object? result = await showDialog<Object?>(
+      context: context,
+      // Only Esc closes the panel (and never mid-save): a stray click on the
+      // barrier must not discard what was typed.
+      barrierDismissible: false,
+      builder: (BuildContext context) => ConsolePaletteScope(
+        builder: (BuildContext context) =>
+            QuickCapturePanel(onSave: onSave, cameraAvailable: cameraAvailable),
+      ),
+    );
+    return result is QuickCaptureAction ? result : null;
+  } finally {
+    await presenter.exitOverlay();
+  }
+}
 
 /// Compact panel behind the `quickCapture` hotkey: one text field, plus an
 /// optional Name field once the input is a single http(s) URL.
@@ -10,13 +54,22 @@ import '../domain/quick_capture_input.dart';
 /// Enter saves, Shift+Enter is a newline, Esc closes and persists nothing.
 /// [onSave] persists the body and reports whether it landed; the panel pops
 /// `true` only after that, so the capture is on disk before the window moves.
+/// A chip, or its Ctrl chord, pops a [QuickCaptureAction] instead; a non-empty
+/// draft is saved first, and if that save fails the panel stays open.
 /// A `false` or a throw keeps the panel open with the text intact and a line of
 /// error. The route must be opened with `barrierDismissible: false`: only Esc
 /// closes the panel, and never while a save is in flight.
 class QuickCapturePanel extends StatefulWidget {
-  const QuickCapturePanel({required this.onSave, super.key});
+  const QuickCapturePanel({
+    required this.onSave,
+    this.cameraAvailable = false,
+    super.key,
+  });
 
   final Future<bool> Function(String body) onSave;
+
+  /// Photo and video chips (and chords) exist only when a camera does.
+  final bool cameraAvailable;
 
   @override
   State<QuickCapturePanel> createState() => _QuickCapturePanelState();
@@ -68,6 +121,66 @@ class _QuickCapturePanelState extends State<QuickCapturePanel> {
     }
   }
 
+  /// The one way an action leaves the panel, for chips and chords alike.
+  Future<void> _selectAction(QuickCaptureAction action) async {
+    if (_saving) return;
+    final QuickCaptureInput? input = QuickCaptureInput.parse(
+      _text.text,
+      _name.text,
+    );
+    if (input != null) {
+      setState(() {
+        _saving = true;
+        _failed = false;
+      });
+      bool saved = false;
+      try {
+        saved = await widget.onSave(input.body);
+      } catch (_) {
+        // Surfaced as the inline error below; the caller owns logging.
+      } finally {
+        _saving = false;
+      }
+      if (!mounted) return;
+      if (!saved) {
+        setState(() => _failed = true);
+        return;
+      }
+    }
+    if (!mounted) return;
+    Navigator.maybePop(context, action);
+  }
+
+  QuickCaptureAction? _chordAction(KeyEvent event) {
+    final HardwareKeyboard keyboard = HardwareKeyboard.instance;
+    if (!keyboard.isControlPressed ||
+        keyboard.isAltPressed ||
+        keyboard.isMetaPressed) {
+      return null;
+    }
+    final bool shift = keyboard.isShiftPressed;
+    final LogicalKeyboardKey key = event.logicalKey;
+    if (key == LogicalKeyboardKey.keyR && !shift) {
+      return QuickCaptureAction.voice;
+    }
+    if (key == LogicalKeyboardKey.keyS) {
+      return shift
+          ? QuickCaptureAction.screenshotWithVoice
+          : QuickCaptureAction.screenshot;
+    }
+    if (key == LogicalKeyboardKey.keyU && !shift) {
+      return QuickCaptureAction.upload;
+    }
+    if (!widget.cameraAvailable) return null;
+    if (key == LogicalKeyboardKey.keyP && !shift) {
+      return QuickCaptureAction.photo;
+    }
+    if (key == LogicalKeyboardKey.keyV && shift) {
+      return QuickCaptureAction.video;
+    }
+    return null;
+  }
+
   /// Handled on one ancestor of both fields. Esc is closed here because a route
   /// with `barrierDismissible: false` disables the default dismiss shortcut;
   /// `maybePop` still honours the [PopScope] that blocks a close mid-save.
@@ -77,6 +190,11 @@ class _QuickCapturePanelState extends State<QuickCapturePanel> {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     if (event.logicalKey == LogicalKeyboardKey.escape) {
       Navigator.maybePop(context);
+      return KeyEventResult.handled;
+    }
+    final QuickCaptureAction? action = _chordAction(event);
+    if (action != null) {
+      _selectAction(action);
       return KeyEventResult.handled;
     }
     if (event.logicalKey != LogicalKeyboardKey.enter) {
@@ -93,6 +211,16 @@ class _QuickCapturePanelState extends State<QuickCapturePanel> {
 
   void _clearError() {
     if (_failed) setState(() => _failed = false);
+  }
+
+  Widget _chip(QuickCaptureAction action, String label, String hint) {
+    return ActionChip(
+      key: Key('quick-capture-chip-${action.name}'),
+      label: Text('$label · $hint', style: ConsoleText.micro),
+      visualDensity: VisualDensity.compact,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      onPressed: () => _selectAction(action),
+    );
   }
 
   @override
@@ -141,6 +269,29 @@ class _QuickCapturePanelState extends State<QuickCapturePanel> {
                       ),
                     ),
                   ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: <Widget>[
+                    _chip(QuickCaptureAction.voice, 'Voice', 'Ctrl+R'),
+                    _chip(
+                      QuickCaptureAction.screenshot,
+                      'Screenshot',
+                      'Ctrl+S',
+                    ),
+                    _chip(
+                      QuickCaptureAction.screenshotWithVoice,
+                      'Screenshot + voice',
+                      'Ctrl+Shift+S',
+                    ),
+                    _chip(QuickCaptureAction.upload, 'Upload', 'Ctrl+U'),
+                    if (widget.cameraAvailable) ...<Widget>[
+                      _chip(QuickCaptureAction.photo, 'Photo', 'Ctrl+P'),
+                      _chip(QuickCaptureAction.video, 'Video', 'Ctrl+Shift+V'),
+                    ],
+                  ],
+                ),
                 const SizedBox(height: 8),
                 if (_failed)
                   Text(

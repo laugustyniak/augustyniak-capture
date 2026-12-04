@@ -9,6 +9,7 @@ import '../domain/hotkey_binding.dart';
 import '../domain/hotkey_registrar.dart';
 import '../domain/shortcut_action.dart';
 import '../domain/window_presenter.dart';
+import 'quick_capture_panel.dart';
 
 /// Turns a global hotkey press into exactly one capture action, and owns the
 /// lifecycle of the OS registrations.
@@ -23,7 +24,8 @@ class ShortcutsCoordinator {
     required Future<void> Function() composeTextNote,
     UploadGroupingChooser? chooseUploadGrouping,
     Future<void> Function()? onToggleClipboardHistory,
-    Future<void> Function()? onQuickCapture,
+    Future<dynamic> Function()? onQuickCapture,
+    Future<CaptureType?> Function()? chooseUploadType,
     FocusTimerController? focusTimer,
     Future<void> Function()? revealQueue,
     Future<void> Function()? revealTimer,
@@ -35,6 +37,7 @@ class ShortcutsCoordinator {
        _chooseUploadGrouping = chooseUploadGrouping,
        _onToggleClipboardHistory = onToggleClipboardHistory,
        _onQuickCapture = onQuickCapture,
+       _chooseUploadType = chooseUploadType,
        _focusTimer = focusTimer,
        _revealQueue = revealQueue,
        _revealTimer = revealTimer,
@@ -49,7 +52,15 @@ class ShortcutsCoordinator {
   /// import as separate captures.
   final UploadGroupingChooser? _chooseUploadGrouping;
   final Future<void> Function()? _onToggleClipboardHistory;
-  final Future<void> Function()? _onQuickCapture;
+
+  /// Resolves to the [QuickCaptureAction] the panel returned, or anything else
+  /// (null, a plain `void` future) when nothing was picked. Typed loosely so a
+  /// host that has nothing to return can still pass a `Future<void>` closure.
+  final Future<dynamic> Function()? _onQuickCapture;
+
+  /// The + menu's audio/image/video choice, for the quick-capture Upload chip.
+  /// Null result means cancelled.
+  final Future<CaptureType?> Function()? _chooseUploadType;
 
   /// Null in a host with no timer — every pure-Dart shortcut test, and any
   /// build where the tab is absent. The action then does nothing rather than
@@ -271,7 +282,12 @@ class ShortcutsCoordinator {
           // No `present()` either: the callback opens the compact overlay
           // itself. Unlike the clipboard palette nothing is pasted back, so
           // there is no paste target to record first.
-          await _onQuickCapture?.call();
+          final dynamic picked = await _onQuickCapture?.call();
+          if (picked is! QuickCaptureAction) break;
+          // Released before the nested dispatch: the overlay is already gone,
+          // and the chosen capture must not be dropped as a re-entrant press.
+          _showingQuickCapture = false;
+          await _runQuickCaptureAction(picked);
         case ShortcutAction.screenshotCapture:
           // No window either side: before, it would be in the picture; after,
           // the capture is already persisted and raising the app would pull
@@ -300,6 +316,32 @@ class ShortcutsCoordinator {
       if (isNote) _composingNote = false;
       if (isClipboard) _showingClipboard = false;
       if (isQuickCapture) _showingQuickCapture = false;
+    }
+  }
+
+  Future<void> _runQuickCaptureAction(QuickCaptureAction action) async {
+    switch (action) {
+      case QuickCaptureAction.screenshot:
+        await handle(ShortcutAction.screenshotCapture);
+      case QuickCaptureAction.screenshotWithVoice:
+        await handle(ShortcutAction.screenshotWithVoiceComment);
+      case QuickCaptureAction.voice:
+        // Start only: a running recording is never stopped from the panel.
+        if (_recordings.isRecording) return;
+        await _recordings.startRecording();
+        await _windowPresenter.present();
+        await _revealQueue?.call();
+      case QuickCaptureAction.upload:
+        final CaptureType? type = await _chooseUploadType?.call();
+        if (type == null) return;
+        await _recordings.addUpload(
+          type,
+          chooseGrouping: _chooseUploadGrouping,
+        );
+      case QuickCaptureAction.photo:
+        await _recordings.capturePhoto();
+      case QuickCaptureAction.video:
+        await _recordings.captureVideo();
     }
   }
 

@@ -690,9 +690,10 @@ class _RecordingsPageState extends State<RecordingsPage>
         await _showClipboardHistory(context);
       },
       onQuickCapture: () async {
-        if (!mounted) return;
-        await _showQuickCapture(context);
+        if (!mounted) return null;
+        return _showQuickCapture(context);
       },
+      chooseUploadType: _chooseUploadType,
       // The capture screen overlays whichever tab is showing, so a
       // hotkey-started recording is visible immediately. This still runs, so
       // that stopping leaves the user on the Queue — where the capture they
@@ -1242,26 +1243,14 @@ class _RecordingsPageState extends State<RecordingsPage>
 
   /// The quick-capture panel. Same overlay window as the clipboard palette, but
   /// nothing is pasted back, so no paste target is recorded.
-  Future<void> _showQuickCapture(BuildContext context) async {
-    await windowPresenter.enterOverlay(_quickCaptureOverlaySize);
-    try {
-      if (!context.mounted) return;
-      await showDialog<bool>(
-        context: context,
-        // Only Esc closes the panel (and never mid-save): a stray click on the
-        // barrier must not discard what was typed.
-        barrierDismissible: false,
-        builder: (BuildContext context) => ConsolePaletteScope(
-          builder: (BuildContext context) =>
-              QuickCapturePanel(onSave: controller.addTextNote),
-        ),
-      );
-    } finally {
-      await windowPresenter.exitOverlay();
-    }
+  Future<QuickCaptureAction?> _showQuickCapture(BuildContext context) {
+    return showQuickCaptureOverlay(
+      context,
+      windowPresenter,
+      onSave: controller.addTextNote,
+      cameraAvailable: controller.canCaptureCamera,
+    );
   }
-
-  static const Size _quickCaptureOverlaySize = Size(560, 260);
 
   /// Wide enough to stay clear of [Console.compactBreakpoint], so the palette
   /// keeps the list-beside-preview layout instead of collapsing into the phone
@@ -1301,6 +1290,25 @@ class _RecordingsPageState extends State<RecordingsPage>
       case _CaptureAction.recordVideo:
         await controller.captureVideo();
     }
+  }
+
+  /// The + menu's upload rows, asked before the picker opens. Null when
+  /// cancelled.
+  Future<CaptureType?> _chooseUploadType() async {
+    if (!mounted) return null;
+    final _CaptureAction? action = await showModalBottomSheet<_CaptureAction>(
+      context: context,
+      builder: (BuildContext context) => ConsolePaletteScope(
+        builder: (BuildContext context) =>
+            _CaptureMenuSheet(cameraAvailable: false, uploadsOnly: true),
+      ),
+    );
+    return switch (action) {
+      _CaptureAction.audioUpload => CaptureType.audioUpload,
+      _CaptureAction.imageUpload => CaptureType.image,
+      _CaptureAction.videoUpload => CaptureType.video,
+      _ => null,
+    };
   }
 
   /// Asked by the controller once the picker returned more than one file.
@@ -2018,9 +2026,16 @@ class _UploadGroupingSheet extends StatelessWidget {
 }
 
 class _CaptureMenuSheet extends StatelessWidget {
-  const _CaptureMenuSheet({required this.cameraAvailable});
+  const _CaptureMenuSheet({
+    required this.cameraAvailable,
+    this.uploadsOnly = false,
+  });
 
   final bool cameraAvailable;
+
+  /// Hides the text-note row and the camera rows: the quick-capture Upload chip
+  /// only needs the audio/image/video choice.
+  final bool uploadsOnly;
 
   @override
   Widget build(BuildContext context) {
@@ -2053,13 +2068,14 @@ class _CaptureMenuSheet extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 8),
-              _row(
-                context,
-                Icons.description_outlined,
-                'New text note',
-                'typed · passthrough',
-                _CaptureAction.textNote,
-              ),
+              if (!uploadsOnly)
+                _row(
+                  context,
+                  Icons.description_outlined,
+                  'New text note',
+                  'typed · passthrough',
+                  _CaptureAction.textNote,
+                ),
               _row(
                 context,
                 Icons.audio_file_outlined,
@@ -2081,7 +2097,7 @@ class _CaptureMenuSheet extends StatelessWidget {
                 'audio track · transcribed',
                 _CaptureAction.videoUpload,
               ),
-              if (cameraAvailable) ...<Widget>[
+              if (cameraAvailable && !uploadsOnly) ...<Widget>[
                 _row(
                   context,
                   Icons.photo_camera_outlined,
