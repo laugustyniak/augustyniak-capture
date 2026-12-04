@@ -40,10 +40,10 @@ void main() {
         'usage': <String, dynamic>{'type': 'duration', 'seconds': 3},
       }).transcribe(audio),
       throwsA(
-        isA<FormatException>().having(
-          (FormatException e) => e.message,
+        isA<NoSpeechException>().having(
+          (NoSpeechException e) => e.toString(),
           'message',
-          contains('no speech'),
+          'No speech detected',
         ),
       ),
     );
@@ -53,10 +53,10 @@ void main() {
     await expectLater(
       serviceReturning(<String, dynamic>{'text': '   \n '}).transcribe(audio),
       throwsA(
-        isA<FormatException>().having(
-          (FormatException e) => e.message,
+        isA<NoSpeechException>().having(
+          (NoSpeechException e) => e.toString(),
           'message',
-          contains('no speech'),
+          'No speech detected',
         ),
       ),
     );
