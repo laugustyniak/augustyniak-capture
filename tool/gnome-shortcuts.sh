@@ -10,10 +10,10 @@
 #
 # which a second process forwards to the running instance (or starts the app
 # with, when it is not running). The combinations are `ShortcutDefaults` —
-# Ctrl+Alt+A/R/N/V — and `test/gnome_shortcuts_test.dart` fails if they drift.
+# Ctrl+Alt+A/R/N/V/Space — and `test/gnome_shortcuts_test.dart` fails if they drift.
 #
 # Idempotent: each action owns one fixed dconf path, so a second run rewrites
-# the same four entries rather than adding four more. Every other custom
+# the same five entries rather than adding five more. Every other custom
 # keybinding in the list is left exactly where it was.
 #
 # The application identifier is read from `linux/CMakeLists.txt`, never
@@ -46,6 +46,7 @@ bindings=(
   "toggleRecording:r"
   "newTextNote:n"
   "toggleClipboardHistory:v"
+  "quickCapture:space"
 )
 
 # The current list, one path per line. `@as []` (never set) yields nothing.
