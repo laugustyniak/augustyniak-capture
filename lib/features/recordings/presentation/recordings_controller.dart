@@ -475,11 +475,27 @@ class RecordingsController extends ChangeNotifier {
   /// Captures whose WAV was cut short by a failed disk write and whose text
   /// then came from the batch processor: the transcript covers only the saved
   /// prefix. Value is the seconds that were saved; read once, at completion.
+  ///
+  /// Entries are kept on a failure or a cancel, because a retry needs them; a
+  /// delete drops them, and a restart loses them.
   final Map<String, int> _truncatedBatch = <String, int>{};
 
   /// Same fact for a capture whose complete live text was used: the audio is
   /// cut but the transcript is not.
   final Map<String, int> _truncatedLive = <String, int>{};
+
+  /// Captures whose PCM stream errored mid-take and whose text then came from
+  /// the batch processor: the WAV may have silent gaps. Value is the error
+  /// count. Held like [_truncatedBatch].
+  final Map<String, int> _gapBatch = <String, int>{};
+
+  /// Every in-memory completion warning starts with one of these, which is how
+  /// a later `clearError` (retry, append, enrichment) knows to keep it.
+  static const String _truncationPrefix = 'Audio truncated at ~';
+  static const String _gapPrefix = 'Audio stream errors';
+  static bool _isCaptureWarning(String? error) =>
+      error != null &&
+      (error.startsWith(_truncationPrefix) || error.startsWith(_gapPrefix));
   bool _loggedLiveAppend = false;
   StreamSubscription<Amplitude>? _amplitudeSub;
   Timer? _timer;
@@ -1667,6 +1683,21 @@ class RecordingsController extends ChangeNotifier {
       );
       if (orphans.isEmpty || _disposed) return;
 
+      // The scan awaited IO, so both facts are read now, not before it: the
+      // take still being recorded has its file on disk with bytes in it, and a
+      // capture persisted during the scan owns its file by name already.
+      final Set<String> claimed = <String>{
+        if (_isRecording && _activeFilePath != null)
+          p.basename(_activeFilePath!),
+        for (final Recording item in _recordings)
+          for (final CaptureSegment segment in item.segments)
+            p.basename(segment.filePath),
+      };
+      orphans.removeWhere(
+        (Recording orphan) => claimed.contains(p.basename(orphan.filePath)),
+      );
+      if (orphans.isEmpty) return;
+
       _recordings = <Recording>[
         ..._recordings,
         ...orphans,
@@ -2201,11 +2232,14 @@ class RecordingsController extends ChangeNotifier {
       }, onError: (Object _) {});
       take.audioSub = stream.listen(
         (Uint8List chunk) => _onLiveChunk(take!, chunk, id),
-        onError: (Object exception) => _logSink.log(
-          'Live audio stream error: $exception',
-          level: LogLevel.warn,
-          recordingId: id,
-        ),
+        onError: (Object exception) {
+          take!.audioErrors++;
+          _logSink.log(
+            'Live audio stream error: $exception',
+            level: LogLevel.warn,
+            recordingId: id,
+          );
+        },
         onDone: () {
           if (!take!.audioDone.isCompleted) take.audioDone.complete();
         },
@@ -2479,6 +2513,14 @@ class RecordingsController extends ChangeNotifier {
           );
         }
       }
+      if (take != null && take.audioErrors > 0) {
+        _logSink.log(
+          '${take.audioErrors} audio stream errors during the take; the WAV '
+          'may have gaps.',
+          level: LogLevel.error,
+          recordingId: _activeId,
+        );
+      }
       // Stopped here rather than in the teardown below so `durationMs` is the
       // length of the audio, not of the audio plus the two `stat` calls that
       // verify it.
@@ -2598,6 +2640,7 @@ class RecordingsController extends ChangeNotifier {
               return null;
             },
           ),
+          audioErrors: take.audioErrors,
         );
       }
 
@@ -2831,6 +2874,9 @@ class RecordingsController extends ChangeNotifier {
     required Future<void> Function(Recording item) dispose,
   }) async {
     _dropLiveResult(id);
+    _truncatedBatch.remove(id);
+    _truncatedLive.remove(id);
+    _gapBatch.remove(id);
     if (_indexUnreadable) {
       _error =
           'Deletion is disabled — the recordings index could not be read, so '
@@ -5286,7 +5332,7 @@ class RecordingsController extends ChangeNotifier {
       id,
       (Recording item) => item.copyWith(
         status: RecordingStatus.pendingTranscription,
-        clearError: true,
+        clearError: !_isCaptureWarning(item.error),
       ),
     );
     _logSink.log('Queued for processing.', recordingId: id);
@@ -5441,7 +5487,7 @@ class RecordingsController extends ChangeNotifier {
             id,
             (Recording item) => item.copyWith(
               status: RecordingStatus.completed,
-              clearError: true,
+              clearError: !_isCaptureWarning(item.error),
             ),
           );
           return;
@@ -5539,28 +5585,35 @@ class RecordingsController extends ChangeNotifier {
         // view show `error` whatever the status, so the cut is not silent.
         final int? truncated = _truncatedBatch.remove(id);
         final int? truncatedLive = _truncatedLive.remove(id);
-        await _update(
-          id,
-          (Recording item) => truncated != null
-              ? item.copyWith(
-                  status: RecordingStatus.completed,
-                  error:
-                      'Audio truncated at ~$truncated s (disk write failed); '
-                      'the transcript covers only the saved part.',
-                )
+        final int? gaps = _gapBatch.remove(id);
+        final String? gapWarning = gaps == null
+            ? null
+            : '$_gapPrefix ($gaps) while recording; the audio may have gaps '
+                  'and the transcript may be missing those stretches.';
+        await _update(id, (Recording item) {
+          final String? warning = truncated != null
+              ? '$_truncationPrefix$truncated s (disk write failed); '
+                    'the transcript covers only the saved part.'
               : truncatedLive != null
+              ? '$_truncationPrefix$truncatedLive s (disk write '
+                    'failed); the transcript is complete but the audio '
+                    'covers only the saved part.'
+              : null;
+          final String? combined = warning == null
+              ? gapWarning
+              : gapWarning == null
+              ? warning
+              : '$warning $gapWarning';
+          return combined != null
               ? item.copyWith(
                   status: RecordingStatus.completed,
-                  error:
-                      'Audio truncated at ~$truncatedLive s (disk write '
-                      'failed); the transcript is complete but the audio '
-                      'covers only the saved part.',
+                  error: combined,
                 )
               : item.copyWith(
                   status: RecordingStatus.completed,
-                  clearError: true,
-                ),
-        );
+                  clearError: !_isCaptureWarning(item.error),
+                );
+        });
         // Re-read *after* the write, never across it: `_update` awaits the
         // persist, and a delete landing in that window shrinks the list — an
         // index taken beforehand then points past the end. The same rule the
@@ -5674,6 +5727,7 @@ class RecordingsController extends ChangeNotifier {
     if (text == null || text.trim().isEmpty) {
       final int? saved = pending.truncatedSeconds;
       if (saved != null) _truncatedBatch[id] = saved;
+      if (pending.audioErrors > 0) _gapBatch[id] = pending.audioErrors;
       _logSink.log(
         'No usable live transcript — transcribing the recording.',
         recordingId: id,
@@ -6756,7 +6810,15 @@ class RecordingsController extends ChangeNotifier {
 /// A finished take's pending live text, with the session that will produce it
 /// so that dropping the result can also close the socket.
 class _LiveResult {
-  _LiveResult(this.truncatedSeconds, this.session, this.text);
+  _LiveResult(
+    this.truncatedSeconds,
+    this.session,
+    this.text, {
+    this.audioErrors = 0,
+  });
+
+  /// Errors the PCM stream reported during the take.
+  final int audioErrors;
 
   /// Seconds saved when the WAV write failed; null for a complete file.
   final int? truncatedSeconds;
@@ -6791,6 +6853,9 @@ class _LiveTake {
   bool writeFailureLogged = false;
   bool sessionFailureLogged = false;
   bool deathLogged = false;
+
+  /// Errors on the PCM stream; each may have cost the WAV a chunk.
+  int audioErrors = 0;
 
   /// The session was finished or cancelled by whoever took it from here.
   bool handedOff = false;
