@@ -81,6 +81,7 @@ import '../../shortcuts/domain/hotkey_registrar.dart';
 import '../../shortcuts/domain/shortcut_action.dart';
 import '../../shortcuts/domain/shortcut_link_source.dart';
 import '../../shortcuts/domain/window_presenter.dart';
+import '../../shortcuts/presentation/quick_capture_flow.dart';
 import '../../shortcuts/presentation/quick_capture_panel.dart';
 import '../../shortcuts/presentation/shortcut_link_dispatcher.dart';
 import '../../shortcuts/presentation/shortcuts_coordinator.dart';
@@ -1243,26 +1244,39 @@ class _RecordingsPageState extends State<RecordingsPage>
 
   /// The quick-capture panel. Same overlay window as the clipboard palette, but
   /// nothing is pasted back, so no paste target is recorded.
-  Future<void> _showQuickCapture(BuildContext context) async {
-    await windowPresenter.enterOverlay(_quickCaptureOverlaySize);
-    try {
-      if (!context.mounted) return;
-      await showDialog<bool>(
-        context: context,
-        // Only Esc closes the panel (and never mid-save): a stray click on the
-        // barrier must not discard what was typed.
-        barrierDismissible: false,
-        builder: (BuildContext context) => ConsolePaletteScope(
-          builder: (BuildContext context) =>
-              QuickCapturePanel(onSave: controller.addTextNote),
-        ),
-      );
-    } finally {
-      await windowPresenter.exitOverlay();
-    }
-  }
-
-  static const Size _quickCaptureOverlaySize = Size(560, 260);
+  Future<void> _showQuickCapture(BuildContext context) => showQuickCapture(
+    context: context,
+    windowPresenter: windowPresenter,
+    onSave: (String body) async {
+      try {
+        return await controller.addTextNote(body);
+      } catch (error) {
+        logs.log('Quick capture save failed: $error', level: LogLevel.error);
+        rethrow;
+      }
+    },
+    // The same entry points the hotkeys and the FAB use; the panel starts
+    // nothing itself.
+    dispatch: (QuickCaptureAction action) async {
+      switch (action) {
+        case QuickCaptureAction.voice:
+          await shortcuts.handle(ShortcutAction.toggleRecording);
+        case QuickCaptureAction.screenshot:
+          await shortcuts.handle(ShortcutAction.screenshotCapture);
+        case QuickCaptureAction.screenshotVoice:
+          await shortcuts.handle(ShortcutAction.screenshotWithVoiceComment);
+        case QuickCaptureAction.upload:
+          await shortcuts.handle(ShortcutAction.uploadAudio);
+        case QuickCaptureAction.photo:
+          await controller.capturePhoto();
+        case QuickCaptureAction.video:
+          await controller.captureVideo();
+      }
+    },
+    screenshotAvailable: controller.canCaptureScreenshot,
+    cameraAvailable: controller.canCaptureCamera,
+    voiceAvailable: !controller.isRecording,
+  );
 
   /// Wide enough to stay clear of [Console.compactBreakpoint], so the palette
   /// keeps the list-beside-preview layout instead of collapsing into the phone
