@@ -15,6 +15,9 @@ import 'package:augustyniak_capture/features/recordings/presentation/recordings_
 import 'package:augustyniak_capture/features/shortcuts/domain/hotkey_binding.dart';
 import 'package:augustyniak_capture/features/shortcuts/domain/hotkey_registrar.dart';
 import 'package:augustyniak_capture/features/shortcuts/domain/shortcut_action.dart';
+import 'package:augustyniak_capture/features/shortcuts/domain/shortcut_link.dart';
+import 'package:augustyniak_capture/features/shortcuts/domain/shortcut_link_source.dart';
+import 'package:augustyniak_capture/features/shortcuts/presentation/shortcut_link_dispatcher.dart';
 import 'package:augustyniak_capture/features/shortcuts/domain/window_presenter.dart';
 import 'package:augustyniak_capture/features/shortcuts/presentation/shortcuts_coordinator.dart';
 import 'package:augustyniak_capture/features/timer/presentation/focus_timer_controller.dart';
@@ -89,6 +92,13 @@ class _GrantingRecorder implements AudioRecorder {
 
   @override
   dynamic noSuchMethod(Invocation invocation) async => null;
+}
+
+class _StreamSource implements ShortcutLinkSource {
+  _StreamSource(this.links);
+
+  @override
+  final Stream<Uri> links;
 }
 
 class _FakeRegistrar implements HotkeyRegistrar {
@@ -176,6 +186,7 @@ void main() {
   late int queueReveals;
   late int timerReveals;
   late int clipboardHistoryCalls;
+  late int quickCaptureCalls;
   late Completer<void>? noteGate;
   late bool noteThrows;
 
@@ -189,6 +200,9 @@ void main() {
     },
     onToggleClipboardHistory: () async {
       clipboardHistoryCalls++;
+    },
+    onQuickCapture: () async {
+      quickCaptureCalls++;
     },
     revealQueue: () async {
       // A real suspension point, like the presenter: the shell's version
@@ -233,6 +247,7 @@ void main() {
     queueReveals = 0;
     timerReveals = 0;
     clipboardHistoryCalls = 0;
+    quickCaptureCalls = 0;
     noteGate = null;
     noteThrows = false;
   });
@@ -396,6 +411,144 @@ void main() {
       await first;
       await coordinator.handle(ShortcutAction.toggleClipboardHistory);
       expect(clipboardHistoryCalls, 2);
+    });
+
+    test('quickCapture runs the callback without raising the app', () async {
+      final ShortcutsCoordinator coordinator = build();
+
+      await coordinator.handle(ShortcutAction.quickCapture);
+
+      expect(quickCaptureCalls, 1);
+      expect(ShortcutAction.quickCapture.needsWindow, isFalse);
+      // The shell shows the compact overlay itself; present() would raise the
+      // whole app first.
+      expect(presenter.presents, 0);
+    });
+
+    test('the quickCapture name resolves to the action and has a default', () {
+      expect(
+        ShortcutAction.fromName('quickCapture'),
+        ShortcutAction.quickCapture,
+      );
+      expect(
+        ShortcutDefaults.bindings.containsKey(ShortcutAction.quickCapture),
+        isTrue,
+      );
+    });
+
+    test('a second quickCapture press while the panel is open is dropped', () async {
+      final Completer<void> open = Completer<void>();
+      final ShortcutsCoordinator coordinator = ShortcutsCoordinator(
+        recordings: recordings,
+        composeTextNote: () async {},
+        onQuickCapture: () async {
+          quickCaptureCalls++;
+          await open.future;
+        },
+        registrar: registrar,
+        windowPresenter: presenter,
+      );
+
+      final Future<void> first = coordinator.handle(
+        ShortcutAction.quickCapture,
+      );
+      await Future<void>.delayed(Duration.zero);
+      await coordinator.handle(ShortcutAction.quickCapture);
+
+      expect(quickCaptureCalls, 1);
+
+      open.complete();
+      await first;
+      await coordinator.handle(ShortcutAction.quickCapture);
+      expect(quickCaptureCalls, 2);
+    });
+
+    test('quickCapture is dropped while the clipboard palette is open, and vice versa', () async {
+      final Completer<void> open = Completer<void>();
+      int clipboard = 0;
+      int quick = 0;
+      final ShortcutsCoordinator coordinator = ShortcutsCoordinator(
+        recordings: recordings,
+        composeTextNote: () async {},
+        onToggleClipboardHistory: () async {
+          clipboard++;
+          await open.future;
+        },
+        onQuickCapture: () async {
+          quick++;
+          await open.future;
+        },
+        registrar: registrar,
+        windowPresenter: presenter,
+      );
+
+      // Both share the one overlay window, so only one may be up.
+      final Future<void> palette = coordinator.handle(
+        ShortcutAction.toggleClipboardHistory,
+      );
+      await Future<void>.delayed(Duration.zero);
+      await coordinator.handle(ShortcutAction.quickCapture);
+      expect(quick, 0);
+      open.complete();
+      await palette;
+
+      await coordinator.handle(ShortcutAction.quickCapture);
+      expect(quick, 1);
+
+      final Completer<void> second = Completer<void>();
+      final ShortcutsCoordinator reversed = ShortcutsCoordinator(
+        recordings: recordings,
+        composeTextNote: () async {},
+        onToggleClipboardHistory: () async => clipboard++,
+        onQuickCapture: () async => second.future,
+        registrar: registrar,
+        windowPresenter: presenter,
+      );
+      final Future<void> panel = reversed.handle(ShortcutAction.quickCapture);
+      await Future<void>.delayed(Duration.zero);
+      await reversed.handle(ShortcutAction.toggleClipboardHistory);
+      expect(clipboard, 1);
+      second.complete();
+      await panel;
+      await reversed.handle(ShortcutAction.toggleClipboardHistory);
+      expect(clipboard, 2);
+    });
+
+    test('the quickCapture flag is released when the callback throws', () async {
+      int calls = 0;
+      final ShortcutsCoordinator coordinator = ShortcutsCoordinator(
+        recordings: recordings,
+        composeTextNote: () async {},
+        onQuickCapture: () async {
+          calls++;
+          throw StateError('panel blew up');
+        },
+        registrar: registrar,
+        windowPresenter: presenter,
+      );
+
+      await coordinator.handle(ShortcutAction.quickCapture);
+      await coordinator.handle(ShortcutAction.quickCapture);
+
+      expect(calls, 2);
+    });
+
+    test('the quickCapture deep link reaches onQuickCapture', () async {
+      final StreamController<Uri> links = StreamController<Uri>();
+      final ShortcutsCoordinator coordinator = build();
+      final ShortcutLinkDispatcher dispatcher = ShortcutLinkDispatcher(
+        source: _StreamSource(links.stream),
+        handle: coordinator.handle,
+      )..start();
+      await dispatcher.markReady();
+
+      links.add(ShortcutLink.forAction(ShortcutAction.quickCapture));
+      await pumpEventQueue();
+
+      expect(quickCaptureCalls, 1);
+      expect(presenter.presents, 0);
+      await dispatcher.dispose();
+      await links.close();
     });
 
     test('upload shortcuts route to the matching capture type', () async {
