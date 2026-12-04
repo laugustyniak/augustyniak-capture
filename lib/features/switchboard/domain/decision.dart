@@ -10,6 +10,7 @@ class Decision {
     required this.kind,
     required this.reason,
     required this.facts,
+    this.agent,
     this.context = ContextFacts.none,
   });
 
@@ -17,6 +18,9 @@ class Decision {
   final SuggestedRouteKind kind;
   final String reason;
   final CaptureFacts facts;
+
+  /// The agent this rule names, set by R20 only; null otherwise.
+  final String? agent;
 
   /// What the priorities note contributed. No rule reads it yet.
   final ContextFacts context;

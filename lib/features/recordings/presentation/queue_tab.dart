@@ -1746,12 +1746,13 @@ class _QueueTabState extends State<QueueTab> {
   /// The handoff is the one queue action that asks a question before it acts —
   /// which agent, and with what opening line — so it opens a sheet where every
   /// other control here fires on the tap.
-  void _openHandoff(Recording recording) {
+  void _openHandoff(Recording recording, {String? preselectAgentId}) {
     showHandoffSheet(
       context,
       controller: widget.controller,
       recording: recording,
       projectName: _projectName(recording.projectId),
+      preselectAgentId: preselectAgentId,
     );
   }
 
@@ -1765,7 +1766,7 @@ class _QueueTabState extends State<QueueTab> {
     );
     if (action == null) return;
     if (action.kind == SuggestedRouteKind.agent) {
-      _openHandoff(recording);
+      _openHandoff(recording, preselectAgentId: action.agentId);
     } else {
       await widget.controller.route(recording.id);
     }

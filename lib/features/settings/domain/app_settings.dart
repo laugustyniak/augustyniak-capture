@@ -1,6 +1,7 @@
 import '../../costs/domain/model_price.dart';
 import '../../costs/domain/price_book.dart';
 import '../../enrichment/domain/enrichment_defaults.dart';
+import '../../projects/domain/project.dart';
 import '../../recordings/domain/note_vault.dart';
 import '../../shortcuts/domain/hotkey_binding.dart';
 import '../../shortcuts/domain/shortcut_action.dart';
@@ -23,6 +24,7 @@ class AppSettings {
     String? enrichmentInstructions,
     this.soulPath,
     this.prioritiesPath,
+    this.primaryAgent,
     this.autoCleanup = false,
     this.autoInstruction = true,
     this.asrGlossary = '',
@@ -161,6 +163,12 @@ class AppSettings {
   /// configured. Device-local, like [soulPath]; only the path is stored, never
   /// the note's text.
   final String? prioritiesPath;
+
+  /// The coding agent this device prefers for a handoff when a project names no
+  /// default of its own. Null means no preference. Device-local like
+  /// [prioritiesPath] and never synced; the key stays out of the JSON while
+  /// null, so a file that never set it is unchanged.
+  final AgentKind? primaryAgent;
 
   /// Whether every finished speech or OCR capture gets a clean-up proposal
   /// (#258). Off by default — it is one more model call per capture — and
@@ -337,6 +345,8 @@ class AppSettings {
     bool clearSoulPath = false,
     String? prioritiesPath,
     bool clearPrioritiesPath = false,
+    AgentKind? primaryAgent,
+    bool clearPrimaryAgent = false,
     bool? autoCleanup,
     bool? autoInstruction,
     String? asrGlossary,
@@ -409,6 +419,9 @@ class AppSettings {
       prioritiesPath: clearPrioritiesPath
           ? null
           : (prioritiesPath ?? this.prioritiesPath),
+      primaryAgent: clearPrimaryAgent
+          ? null
+          : (primaryAgent ?? this.primaryAgent),
       autoCleanup: autoCleanup ?? this.autoCleanup,
       autoInstruction: autoInstruction ?? this.autoInstruction,
       asrGlossary: asrGlossary ?? this.asrGlossary,
@@ -526,6 +539,7 @@ class AppSettings {
         'enrichmentInstructions': _enrichmentInstructions,
       if (soulPath != null) 'soulPath': soulPath,
       if (prioritiesPath != null) 'prioritiesPath': prioritiesPath,
+      if (primaryAgent != null) 'primaryAgent': primaryAgent!.name,
       if (autoCleanup) 'autoCleanup': true,
       if (!autoInstruction) 'autoInstruction': false,
       if (asrGlossary.trim().isNotEmpty) 'asrGlossary': asrGlossary,
@@ -666,6 +680,9 @@ class AppSettings {
           : null,
       prioritiesPath: json['prioritiesPath'] is String
           ? json['prioritiesPath'] as String
+          : null,
+      primaryAgent: json['primaryAgent'] is String
+          ? AgentKind.fromName(json['primaryAgent'] as String)
           : null,
       vaultPath: json['vaultPath'] is String
           ? json['vaultPath'] as String

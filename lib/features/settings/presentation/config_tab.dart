@@ -26,6 +26,7 @@ import 'backup_section.dart';
 import 'byoc_storage_section.dart';
 import 'command_section.dart';
 import 'enrichment_context_section.dart';
+import 'primary_agent_section.dart';
 import 'settings_controller.dart';
 import 'vault_section.dart';
 import '../../momentum/domain/closure_event.dart';
@@ -911,6 +912,8 @@ class _ConfigTabState extends State<ConfigTab> {
       ),
       const SizedBox(height: 22),
       CommandSection(controller: widget.controller),
+      const SizedBox(height: 22),
+      PrimaryAgentSection(controller: widget.controller),
       const SizedBox(height: 22),
       ByocStorageSection(controller: widget.controller),
     ];
