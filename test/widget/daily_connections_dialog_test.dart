@@ -176,6 +176,53 @@ void main() {
     expect(find.text('2 text-ready captures on this day'), findsOneWidget);
   });
 
+  testWidgets('AC-B4: capped open scope says how many were reviewed', (
+    WidgetTester tester,
+  ) async {
+    Recording text(int i) => Recording(
+      id: 'c$i',
+      filePath: '/tmp/c$i.txt',
+      createdAt: DateTime(2026, 1, 1).add(Duration(minutes: i)),
+      durationMs: 0,
+      status: RecordingStatus.completed,
+      type: CaptureType.text,
+      title: 'c$i',
+      transcript: 'Text of c$i',
+    );
+    Future<void> openDialog(List<Recording> all) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (BuildContext context) => TextButton(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => DailyConnectionsDialog(
+                    service: _ReviewService(),
+                    captures: () => all,
+                    onOpenCapture: (_) {},
+                  ),
+                ),
+                child: const Text('Open review'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open review'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Not done yet'));
+      await tester.pumpAndSettle();
+    }
+
+    await openDialog(<Recording>[for (int i = 0; i < 1000; i++) text(i)]);
+    expect(find.text('300 of 1000 reviewed'), findsOneWidget);
+
+    // Under the cap there is no such note.
+    await openDialog(<Recording>[for (int i = 0; i < 3; i++) text(i)]);
+    expect(find.textContaining('reviewed'), findsNothing);
+  });
+
   testWidgets('Queue opens a suggested source on a phone', (
     WidgetTester tester,
   ) async {
