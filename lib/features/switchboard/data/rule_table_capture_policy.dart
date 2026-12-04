@@ -31,14 +31,19 @@ class RuleTableCapturePolicy implements CapturePolicy {
     final List<SuggestedRouteKind> available = facts.availableRouteKinds;
     final bool agentTask = commandCategories.contains(category);
 
-    Decision decision(String ruleId, SuggestedRouteKind kind, String reason) =>
-        Decision(
-          ruleId: ruleId,
-          kind: kind,
-          reason: reason,
-          facts: facts,
-          context: context,
-        );
+    Decision decision(
+      String ruleId,
+      SuggestedRouteKind kind,
+      String reason, {
+      String? agent,
+    }) => Decision(
+      ruleId: ruleId,
+      kind: kind,
+      reason: reason,
+      agent: agent,
+      facts: facts,
+      context: context,
+    );
 
     if (agentTask && available.contains(SuggestedRouteKind.command)) {
       return decision(
@@ -52,6 +57,7 @@ class RuleTableCapturePolicy implements CapturePolicy {
         'R20',
         SuggestedRouteKind.agent,
         'Agent task with a coding agent available',
+        agent: facts.preferredAgent,
       );
     }
     if (agentTask && available.contains(SuggestedRouteKind.file)) {

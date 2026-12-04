@@ -1,10 +1,63 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:audioplayers/audioplayers.dart';
+import 'package:augustyniak_capture/features/recordings/data/media_picker.dart';
+import 'package:augustyniak_capture/features/recordings/data/recordings_repository.dart';
+import 'package:augustyniak_capture/features/recordings/domain/capture_type.dart';
+import 'package:augustyniak_capture/features/recordings/domain/recording.dart';
+import 'package:augustyniak_capture/features/recordings/presentation/recordings_controller.dart';
 import 'package:augustyniak_capture/features/shortcuts/presentation/quick_capture_panel.dart';
+import 'package:augustyniak_capture/features/transcription/data/transcription_service.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+import 'package:record/record.dart';
+
+/// In-memory index, source files in a temp dir. `saveAll` throws once any row
+/// is `pendingTranscription` (the enqueue step), keyed on status because the
+/// unawaited content-hash backfill does its own `saveAll`.
+class _FailOnQueuedRepository extends RecordingsRepository {
+  _FailOnQueuedRepository(this.directory);
+
+  final Directory directory;
+  List<Recording> saved = <Recording>[];
+
+  @override
+  Future<File> createSourceFile(String id, String extension) async =>
+      File(p.join(directory.path, '$id.$extension'));
+
+  @override
+  Future<List<Recording>> loadAll() async => <Recording>[];
+
+  @override
+  Future<void> saveAll(List<Recording> recordings) async {
+    if (recordings.any(
+      (Recording r) => r.status == RecordingStatus.pendingTranscription,
+    )) {
+      throw const FileSystemException('disk full');
+    }
+    saved = List<Recording>.from(recordings);
+  }
+}
+
+class _NoPicker implements MediaPicker {
+  @override
+  Future<List<PickedMedia>> pick(CaptureType type) async => <PickedMedia>[];
+}
+
+class _FakePlayer implements AudioPlayer {
+  @override
+  Stream<void> get onPlayerComplete => const Stream<void>.empty();
+  @override
+  dynamic noSuchMethod(Invocation invocation) async => null;
+}
+
+class _FakeRecorder implements AudioRecorder {
+  @override
+  dynamic noSuchMethod(Invocation invocation) async => null;
+}
 
 void main() {
   late List<String> saved;
@@ -259,6 +312,81 @@ void main() {
     await submit(tester);
 
     expect(saved, isEmpty);
+  });
+
+  // AC-2: the panel is bound to the real controller, whose enqueue step fails
+  // after the note is persisted. That is a save, so the panel closes and offers
+  // no retry; the index holds exactly one row.
+  group('AC-2 panel bound to a real controller', () {
+    late Directory dir;
+    setUp(() {
+      dir = Directory.systemTemp.createTempSync('augustyniak_capture_panel_');
+    });
+    tearDown(() => dir.deleteSync(recursive: true));
+
+    testWidgets('AC-2 a failed enqueue leaves one row and no retry prompt', (
+      tester,
+    ) async {
+      final _FailOnQueuedRepository repo = _FailOnQueuedRepository(dir);
+      final RecordingsController controller = RecordingsController(
+        repository: repo,
+        transcriptionService: const DisabledTranscriptionService(),
+        mediaPicker: _NoPicker(),
+        recorder: _FakeRecorder(),
+        player: _FakePlayer(),
+      );
+      await tester.runAsync(controller.initialize);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (BuildContext context) => TextButton(
+                onPressed: () async {
+                  popped = await showDialog<bool>(
+                    context: context,
+                    barrierDismissible: false,
+                    builder: (BuildContext _) =>
+                        QuickCapturePanel(onSave: controller.addTextNote),
+                  );
+                },
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, 'one thought');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+
+      // The save does real file IO: alternate real-time waits with pumps so
+      // the microtasks each await queues get flushed. Poll for the answer.
+      for (int i = 0; i < 300 && popped == null; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+
+      expect(find.text('Not saved. Try again.'), findsNothing);
+      expect(find.byType(QuickCapturePanel), findsNothing);
+      expect(popped, isTrue);
+      expect(repo.saved, hasLength(1));
+      expect(controller.recordings, hasLength(1));
+
+      // No panel is left to retry from; one row is the final state.
+      for (int i = 0; i < 10; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+      expect(repo.saved, hasLength(1));
+      controller.dispose();
+    });
   });
 
   // ---- #485 action strip -------------------------------------------------

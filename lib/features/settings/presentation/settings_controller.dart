@@ -10,6 +10,7 @@ import '../../command/data/http_command_client.dart';
 import '../../command/domain/command_client.dart';
 import '../../enrichment/domain/embedding_service.dart';
 import '../../enrichment/domain/enrichment_service.dart';
+import '../../projects/domain/project.dart';
 import '../../processing/data/ocr_service.dart';
 import '../../shortcuts/domain/hotkey_binding.dart';
 import '../../shortcuts/domain/shortcut_action.dart';
@@ -27,6 +28,7 @@ import '../domain/audio_config.dart';
 import '../domain/provider_profile.dart';
 import '../domain/animation_speed.dart';
 import '../domain/queue_density.dart';
+import '../domain/queue_sort.dart';
 import '../domain/token_cipher.dart';
 
 /// [SettingsController.setCommandConfig] refused a plain `http://` address to
@@ -130,6 +132,7 @@ class SettingsController extends ChangeNotifier {
 
   /// Row height in the Queue's master list.
   QueueDensity get queueDensity => _settings.queueDensity;
+  QueueSort get queueSort => _settings.queueSort;
   AnimationSpeed get animationSpeed => _settings.animationSpeed;
 
   /// Whether the wide shell's rail is expanded to show labels.
@@ -844,6 +847,18 @@ class SettingsController extends ChangeNotifier {
     await _persist(_settings.copyWith(prioritiesPath: trimmed));
   }
 
+  /// The agent this device prefers for a handoff, or null for no preference.
+  AgentKind? get primaryAgent => _settings.primaryAgent;
+
+  Future<void> setPrimaryAgent(AgentKind? value) async {
+    if (value == _settings.primaryAgent) return;
+    await _persist(
+      value == null
+          ? _settings.copyWith(clearPrimaryAgent: true)
+          : _settings.copyWith(primaryAgent: value),
+    );
+  }
+
   /// Where captures are mirrored as markdown, or null when nothing is.
   String? get vaultPath => _settings.vaultPath;
   String get vaultFolder => _settings.vaultFolder;
@@ -978,6 +993,12 @@ class SettingsController extends ChangeNotifier {
   Future<void> setQueueDensity(QueueDensity value) async {
     if (value == _settings.queueDensity) return;
     await _persist(_settings.copyWith(queueDensity: value));
+  }
+
+  /// Set from the Queue's priority menu; the tab opens in this order.
+  Future<void> setQueueSort(QueueSort value) async {
+    if (value == _settings.queueSort) return;
+    await _persist(_settings.copyWith(queueSort: value));
   }
 
   Future<void> setAnimationSpeed(AnimationSpeed value) async {

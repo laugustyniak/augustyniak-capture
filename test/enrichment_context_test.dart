@@ -203,6 +203,25 @@ void main() {
       expect(document.text, 'claude');
     });
 
+    test('an import-only CLAUDE.md is skipped for the real AGENTS.md', () async {
+      await file('CLAUDE.md').writeAsString('@AGENTS.md\n');
+      await file('AGENTS.md').writeAsString('real agent brief');
+
+      final ProjectContextDocument document =
+          (await const ProjectContextReader().read(repo.path))!;
+      expect(document.fileName, 'AGENTS.md');
+      expect(document.text, 'real agent brief');
+    });
+
+    test('a CLAUDE.md with content beside an import line still wins', () async {
+      await file('CLAUDE.md').writeAsString('@AGENTS.md\nextra guidance\n');
+      await file('AGENTS.md').writeAsString('real agent brief');
+
+      final ProjectContextDocument document =
+          (await const ProjectContextReader().read(repo.path))!;
+      expect(document.fileName, 'CLAUDE.md');
+    });
+
     test('an empty candidate is skipped, not returned blank', () async {
       await file('CLAUDE.md').writeAsString('   \n  ');
       await file('README.md').writeAsString('real content');

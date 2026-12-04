@@ -54,6 +54,7 @@ class FileDecisionLog implements DecisionLog {
       'ruleId': decision.ruleId,
       'kind': decision.kind.name,
       'reason': decision.reason,
+      if (decision.agent != null) 'agent': decision.agent,
       'applied': applied,
       'skipReason': ?skipReason,
       'facts': decision.facts.toJson(),

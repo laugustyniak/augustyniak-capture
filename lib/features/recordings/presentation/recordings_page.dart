@@ -554,6 +554,7 @@ class _RecordingsPageState extends State<RecordingsPage>
               projectById: _projectById,
               launcher: launcher,
               sessionsRoot: () => _sessionsRoot,
+              primaryAgent: () => settings.primaryAgent,
             ),
       agentJobs: launcher == null ? null : agentJobs,
       // The fourth way out, and the only one that needs no project: a
@@ -1543,6 +1544,8 @@ class _RecordingsPageState extends State<RecordingsPage>
                                   ),
                                     density: settings.queueDensity,
                                     onDensityChanged: settings.setQueueDensity,
+                                    sort: settings.queueSort,
+                                    onSortChanged: settings.setQueueSort,
                                   onAppendRecording: (String id) =>
                                       _startRecording(appendTo: id),
                                   onRecordNew: _startRecording,
