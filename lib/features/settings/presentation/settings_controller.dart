@@ -27,6 +27,7 @@ import '../domain/audio_config.dart';
 import '../domain/provider_profile.dart';
 import '../domain/animation_speed.dart';
 import '../domain/queue_density.dart';
+import '../domain/queue_sort.dart';
 import '../domain/token_cipher.dart';
 
 /// [SettingsController.setCommandConfig] refused a plain `http://` address to
@@ -130,6 +131,7 @@ class SettingsController extends ChangeNotifier {
 
   /// Row height in the Queue's master list.
   QueueDensity get queueDensity => _settings.queueDensity;
+  QueueSort get queueSort => _settings.queueSort;
   AnimationSpeed get animationSpeed => _settings.animationSpeed;
 
   /// Whether the wide shell's rail is expanded to show labels.
@@ -978,6 +980,12 @@ class SettingsController extends ChangeNotifier {
   Future<void> setQueueDensity(QueueDensity value) async {
     if (value == _settings.queueDensity) return;
     await _persist(_settings.copyWith(queueDensity: value));
+  }
+
+  /// Set from the Queue's priority menu; the tab opens in this order.
+  Future<void> setQueueSort(QueueSort value) async {
+    if (value == _settings.queueSort) return;
+    await _persist(_settings.copyWith(queueSort: value));
   }
 
   Future<void> setAnimationSpeed(AnimationSpeed value) async {

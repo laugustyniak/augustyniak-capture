@@ -1529,6 +1529,8 @@ class _RecordingsPageState extends State<RecordingsPage>
                                   ),
                                     density: settings.queueDensity,
                                     onDensityChanged: settings.setQueueDensity,
+                                    sort: settings.queueSort,
+                                    onSortChanged: settings.setQueueSort,
                                   onAppendRecording: (String id) =>
                                       _startRecording(appendTo: id),
                                   onRecordNew: _startRecording,
