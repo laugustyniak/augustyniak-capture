@@ -218,6 +218,10 @@ void main() {
     await openDialog(<Recording>[for (int i = 0; i < 1000; i++) text(i)]);
     expect(find.text('300 of 1000 reviewed'), findsOneWidget);
 
+    // Close the first dialog so its barrier does not swallow the next tap.
+    await tester.tap(find.text('CLOSE'));
+    await tester.pumpAndSettle();
+
     // Under the cap there is no such note.
     await openDialog(<Recording>[for (int i = 0; i < 3; i++) text(i)]);
     expect(find.textContaining('reviewed'), findsNothing);
