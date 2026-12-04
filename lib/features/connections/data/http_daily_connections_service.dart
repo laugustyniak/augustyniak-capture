@@ -105,8 +105,8 @@ class HttpDailyConnectionsService implements DailyConnectionsService {
       for (final Recording capture in selected)
         <String, String>{
           'id': capture.id,
-          'title': capture.title ?? '',
-          'summary': capture.summary ?? '',
+          'title': _limit(capture.title ?? '', 200),
+          'summary': _limit(capture.summary ?? '', 200),
           'project': projectNames[capture.projectId] ?? '',
           // Each capture is represented, including the end of long dictations.
           'text': excerpt(capture.transcript!, excerptChars),

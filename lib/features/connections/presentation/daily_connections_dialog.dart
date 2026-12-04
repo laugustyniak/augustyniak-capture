@@ -81,6 +81,7 @@ class _DailyConnectionsDialogState extends State<DailyConnectionsDialog> {
   Widget build(BuildContext context) {
     final List<Recording> captures = widget.captures();
     final List<Recording> eligible = capturesInScope(captures, _scope);
+    final int openTotal = _openScope ? openCaptures(captures).length : 0;
     final Map<String, Recording> byId = <String, Recording>{
       for (final Recording capture in eligible) capture.id: capture,
     };
@@ -129,6 +130,8 @@ class _DailyConnectionsDialogState extends State<DailyConnectionsDialog> {
                     ? '${eligible.length} text-ready $noun not marked done'
                     : '${eligible.length} text-ready $noun on this day',
               ),
+              if (_openScope && openTotal > eligible.length)
+                Text('${eligible.length} of $openTotal reviewed'),
               if (_running) ...<Widget>[
                 const SizedBox(height: 16),
                 const LinearProgressIndicator(),

@@ -43,8 +43,22 @@ List<Recording> capturesInScope(
   ConnectionsScope scope,
 ) => switch (scope.day) {
   final DateTime day => capturesOnDay(recordings, day),
-  null => openCaptures(recordings),
+  null => capOpenCaptures(openCaptures(recordings)),
 };
+
+/// The open scope sends at most this many captures to the model.
+const int maxOpenCaptures = 300;
+
+/// At or under [maxOpenCaptures] the order is untouched; above it, the newest
+/// by `createdAt` are kept.
+List<Recording> capOpenCaptures(List<Recording> open) {
+  if (open.length <= maxOpenCaptures) return open;
+  return (List<Recording>.of(
+        open,
+      )..sort((Recording a, Recording b) => b.createdAt.compareTo(a.createdAt)))
+      .take(maxOpenCaptures)
+      .toList();
+}
 
 /// Uses the local calendar day, independent of the Queue's current filters.
 List<Recording> capturesOnDay(Iterable<Recording> recordings, DateTime day) =>
