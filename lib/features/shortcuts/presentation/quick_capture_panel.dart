@@ -94,6 +94,26 @@ class _QuickCapturePanelState extends State<QuickCapturePanel> {
     super.dispose();
   }
 
+  /// Persists [body]; true only when it landed. A failure leaves the inline
+  /// error showing, and an unmounted panel reports false without touching state.
+  Future<bool> _save(String body) async {
+    setState(() {
+      _saving = true;
+      _failed = false;
+    });
+    bool saved = false;
+    try {
+      saved = await widget.onSave(body);
+    } catch (_) {
+      // Surfaced as the inline error below; the caller owns logging.
+    } finally {
+      _saving = false;
+    }
+    if (!mounted) return false;
+    if (!saved) setState(() => _failed = true);
+    return saved;
+  }
+
   Future<void> _submit() async {
     if (_saving) return;
     final QuickCaptureInput? input = QuickCaptureInput.parse(
@@ -101,24 +121,8 @@ class _QuickCapturePanelState extends State<QuickCapturePanel> {
       _name.text,
     );
     if (input == null) return;
-    setState(() {
-      _saving = true;
-      _failed = false;
-    });
-    bool saved = false;
-    try {
-      saved = await widget.onSave(input.body);
-    } catch (_) {
-      // Surfaced as the inline error below; the caller owns logging.
-    } finally {
-      _saving = false;
-    }
-    if (!mounted) return;
-    if (saved) {
-      Navigator.pop(context, true);
-    } else {
-      setState(() => _failed = true);
-    }
+    if (!await _save(input.body) || !mounted) return;
+    Navigator.pop(context, true);
   }
 
   /// The one way an action leaves the panel, for chips and chords alike.
@@ -128,25 +132,7 @@ class _QuickCapturePanelState extends State<QuickCapturePanel> {
       _text.text,
       _name.text,
     );
-    if (input != null) {
-      setState(() {
-        _saving = true;
-        _failed = false;
-      });
-      bool saved = false;
-      try {
-        saved = await widget.onSave(input.body);
-      } catch (_) {
-        // Surfaced as the inline error below; the caller owns logging.
-      } finally {
-        _saving = false;
-      }
-      if (!mounted) return;
-      if (!saved) {
-        setState(() => _failed = true);
-        return;
-      }
-    }
+    if (input != null && !await _save(input.body)) return;
     if (!mounted) return;
     Navigator.maybePop(context, action);
   }
