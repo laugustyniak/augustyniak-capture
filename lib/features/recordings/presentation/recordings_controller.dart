@@ -42,11 +42,13 @@ import '../../sync/domain/sync_snapshot.dart';
 import '../../sync/domain/sync_table.dart';
 import '../../sync/domain/sync_transport.dart';
 import '../../transcription/data/transcription_service.dart';
+import '../../transcription/domain/live_transcription.dart';
 import '../../transcription/domain/transcription_limits.dart';
 import '../data/media_importer.dart';
 import '../data/media_picker.dart';
 import '../data/recordings_repository.dart';
 import '../data/revisions_repository.dart';
+import '../data/wav_stream_writer.dart';
 import '../../projects/data/projects_repository.dart';
 import '../../projects/data/native_agent_jobs.dart';
 import '../../projects/domain/agent_session_launcher.dart'
@@ -76,6 +78,7 @@ import '../domain/media_opener.dart';
 import '../domain/capture_session.dart';
 import '../domain/note_vault.dart';
 import '../domain/recording.dart';
+import '../domain/camera_capture.dart';
 import '../domain/screenshot_taker.dart';
 import '../domain/upload_grouping.dart';
 import '../domain/recording_revision.dart';
@@ -132,6 +135,7 @@ class RecordingsController extends ChangeNotifier {
     ProcessorRegistry? processorRegistry,
     MediaPicker? mediaPicker,
     ScreenshotTaker screenshotTaker = const UnavailableScreenshotTaker(),
+    CameraCapture cameraCapture = const UnavailableCameraCapture(),
     AudioRecorder? recorder,
     Future<InputDevice?> Function()? recordingInput,
     AudioPlayer? player,
@@ -173,10 +177,26 @@ class RecordingsController extends ChangeNotifier {
     })?
     syncBindingGate,
     Duration recorderTimeout = const Duration(seconds: 8),
+    // Live dictation (#481): a resolver, so a Models change reaches the next
+    // take and never one already running. The default is Disabled, which keeps
+    // every capture on the m4a path.
+    LiveTranscriptionService Function()? liveTranscription,
+    // How long a finished live take's processing waits for the provider's
+    // result before falling back to the batch processor on the WAV.
+    Duration liveResultTimeout = const Duration(seconds: 20),
+    // Test seam: opens the live take's WAV, so a failing disk can be injected.
+    @visibleForTesting
+    Future<WavStreamWriter> Function(File file, {required int sampleRate})?
+    liveWavOpener,
     // How long a hand edit waits before it is pushed, so a burst of field
     // edits is one sync run rather than one per blur.
     Duration editSyncDelay = const Duration(seconds: 2),
   }) : _recorderTimeout = recorderTimeout,
+       _liveTranscription =
+           liveTranscription ??
+           (() => const DisabledLiveTranscriptionService()),
+       _liveResultTimeout = liveResultTimeout,
+       _liveWavOpener = liveWavOpener ?? _openLiveWav,
        _editSyncDelay = editSyncDelay,
        _repository = repository,
        _commandClient = commandClient,
@@ -229,6 +249,7 @@ class RecordingsController extends ChangeNotifier {
        _mediaPicker = mediaPicker ?? const FilePickerMediaPicker(),
        _importer = MediaImporter(repository),
        _screenshotTaker = screenshotTaker,
+       _cameraCapture = cameraCapture,
        _recorder = recorder ?? AudioRecorder(),
        _recordingInput = recordingInput,
        _player = player ?? AudioPlayer(),
@@ -381,6 +402,7 @@ class RecordingsController extends ChangeNotifier {
   final MediaPicker _mediaPicker;
   final MediaImporter _importer;
   final ScreenshotTaker _screenshotTaker;
+  final CameraCapture _cameraCapture;
   late final ProcessorRegistry _registry;
 
   // All swappable at runtime from the Models/Config tabs. A swap only affects
@@ -431,10 +453,64 @@ class RecordingsController extends ChangeNotifier {
     Duration.zero,
   );
   final ValueNotifier<double> _levelTicker = ValueNotifier<double>(0);
+
+  final LiveTranscriptionService Function() _liveTranscription;
+  final Duration _liveResultTimeout;
+  final Future<WavStreamWriter> Function(File file, {required int sampleRate})
+  _liveWavOpener;
+
+  static Future<WavStreamWriter> _openLiveWav(
+    File file, {
+    required int sampleRate,
+  }) => WavStreamWriter.open(file, sampleRate: sampleRate);
+
+  /// What the capture screen shows while a live take runs; null when the take
+  /// in progress is not live. Its own notifier for the reason [elapsedTicker]
+  /// is: partials arrive several times a second.
+  final ValueNotifier<LiveTranscript?> _liveTicker =
+      ValueNotifier<LiveTranscript?>(null);
+
+  /// The live take in progress. One holder per take, so nothing about a take
+  /// can leak into the next one through shared fields.
+  _LiveTake? _liveTake;
+
+  /// A finished live take's text, by capture id, awaited by [_processOne]. A
+  /// restart loses it and the item falls back to the batch processor by itself.
+  /// Null in a value means the session could not vouch for its text.
+  final Map<String, _LiveResult> _liveResults = <String, _LiveResult>{};
+
+  /// Captures whose WAV was cut short by a failed disk write and whose text
+  /// then came from the batch processor: the transcript covers only the saved
+  /// prefix. Value is the seconds that were saved; read once, at completion.
+  ///
+  /// Entries are kept on a failure or a cancel, because a retry needs them; a
+  /// delete drops them, and a restart loses them.
+  final Map<String, int> _truncatedBatch = <String, int>{};
+
+  /// Same fact for a capture whose complete live text was used: the audio is
+  /// cut but the transcript is not.
+  final Map<String, int> _truncatedLive = <String, int>{};
+
+  /// Captures whose PCM stream errored mid-take and whose text then came from
+  /// the batch processor: the WAV may have silent gaps. Value is the error
+  /// count. Held like [_truncatedBatch].
+  final Map<String, int> _gapBatch = <String, int>{};
+
+  /// Every in-memory completion warning starts with one of these, which is how
+  /// a later `clearError` (retry, append, enrichment) knows to keep it.
+  static const String _truncationPrefix = 'Audio truncated at ~';
+  static const String _gapPrefix = 'Audio stream errors';
+  static bool _isCaptureWarning(String? error) =>
+      error != null &&
+      (error.startsWith(_truncationPrefix) || error.startsWith(_gapPrefix));
+  bool _loggedLiveAppend = false;
   StreamSubscription<Amplitude>? _amplitudeSub;
   Timer? _timer;
   List<Recording> _recordings = <Recording>[];
   bool _isRecording = false;
+  bool _isStartingRecording = false;
+  bool _cameraCaptureActive = false;
+  static const String _cameraOpenError = 'Close the camera first.';
   bool _isRecordingPaused = false;
   bool _isBusy = false;
   String? _activeFilePath;
@@ -594,6 +670,10 @@ class RecordingsController extends ChangeNotifier {
   String? get recordingInputLabel => _recordingInputLabel;
   bool get isBusy => _isBusy;
 
+  /// True from the moment a take is requested until its recorder has opened
+  /// (or the start failed) — the window `isRecording` does not cover yet.
+  bool get isStartingRecording => _isStartingRecording;
+
   /// Whether the background processing loop is currently running a job.
   bool get isProcessing => _isDraining;
 
@@ -623,6 +703,9 @@ class RecordingsController extends ChangeNotifier {
   /// controller when all you render is the running time — it repaints one label
   /// rather than the whole page.
   ValueListenable<Duration> get elapsedTicker => _elapsedTicker;
+
+  /// Live transcript of the take in progress, or null when it is not live.
+  ValueListenable<LiveTranscript?> get liveTicker => _liveTicker;
 
   /// Ticks every 500 ms while a processing job is in flight. Listen to this
   /// instead of the controller when all you render is the running time — it
@@ -1612,6 +1695,21 @@ class RecordingsController extends ChangeNotifier {
       );
       if (orphans.isEmpty || _disposed) return;
 
+      // The scan awaited IO, so both facts are read now, not before it: the
+      // take still being recorded has its file on disk with bytes in it, and a
+      // capture persisted during the scan owns its file by name already.
+      final Set<String> claimed = <String>{
+        if (_isRecording && _activeFilePath != null)
+          p.basename(_activeFilePath!),
+        for (final Recording item in _recordings)
+          for (final CaptureSegment segment in item.segments)
+            p.basename(segment.filePath),
+      };
+      orphans.removeWhere(
+        (Recording orphan) => claimed.contains(p.basename(orphan.filePath)),
+      );
+      if (orphans.isEmpty) return;
+
       _recordings = <Recording>[
         ..._recordings,
         ...orphans,
@@ -1905,6 +2003,26 @@ class RecordingsController extends ChangeNotifier {
   }
 
   Future<void> startRecording({String? appendTo}) async {
+    // The camera page owns the microphone while it is open; two takers on one
+    // input fail in ways the user cannot act on, so say it instead.
+    if (_cameraCaptureActive) {
+      _error = _cameraOpenError;
+      notifyListeners();
+      return;
+    }
+    if (_isStartingRecording) return;
+    // Set before the first await: `_isRecording` only flips after the
+    // recorder has opened, and a camera capture started in that gap would
+    // otherwise find nothing to refuse.
+    _isStartingRecording = true;
+    try {
+      await _startRecording(appendTo: appendTo);
+    } finally {
+      _isStartingRecording = false;
+    }
+  }
+
+  Future<void> _startRecording({String? appendTo}) async {
     // Before the first load the list is empty, not right: persisting now would
     // overwrite recordings.json with just this capture (see addTextNote).
     if (!_initialized) {
@@ -1916,29 +2034,24 @@ class RecordingsController extends ChangeNotifier {
     }
     if (_disposed || _isRecording || _isBusy) return;
     _error = null;
-    _isBusy = true;
-    notifyListeners();
+
+    // Resolved before permission or any recorder start: the resolver stops a
+    // running signal check, which holds the device this take is about to open.
+    // A failure here refuses the take before any file exists.
+    final InputDevice? input;
     try {
-      final InputDevice? input = await _recordingInput?.call();
-      if (_disposed) return;
-      await _startRecordingWithInput(appendTo, input);
+      input = await _recordingInput?.call();
     } catch (exception) {
       if (!_disposed) {
         _error = 'Could not prepare recording: $exception';
         _logSink.log(_error!, level: LogLevel.error);
+        notifyListeners();
       }
-    } finally {
-      _isBusy = false;
-      if (!_disposed) notifyListeners();
+      return;
     }
-  }
-
-  Future<void> _startRecordingWithInput(
-    String? appendTo,
-    InputDevice? input,
-  ) async {
-    final bool allowed = await _recorder.hasPermission();
     if (_disposed) return;
+
+    final bool allowed = await _recorder.hasPermission();
     if (!allowed) {
       _error = 'Microphone permission denied.';
       _logSink.log('Microphone access refused.', level: LogLevel.error);
@@ -1962,7 +2075,21 @@ class RecordingsController extends ChangeNotifier {
     _activeSegmentIndex = appendIndex;
 
     final String id = const Uuid().v4();
-    final File audioFile = appendTo == null
+    // A fragment appended to an existing capture stays m4a: its parent's
+    // segment 0 may be anything, and one live text stream per fragment would
+    // need merging into the parent's transcript. Logged once.
+    final LiveTranscriptionService liveService = _liveTranscription();
+    bool useLive = appendTo == null && liveService.isAvailable;
+    if (appendTo != null && liveService.isAvailable && !_loggedLiveAppend) {
+      _loggedLiveAppend = true;
+      _logSink.log(
+        'Live dictation is not used for appended fragments — they record '
+        'as m4a and are transcribed after stop.',
+      );
+    }
+    File audioFile = useLive
+        ? await _repository.createSourceFile(id, 'wav')
+        : appendTo == null
         ? await _repository.createAudioFile(id)
         : await _repository.createSegmentFile(appendTo, appendIndex!, 'm4a');
     _activeFilePath = audioFile.path;
@@ -1998,18 +2125,43 @@ class RecordingsController extends ChangeNotifier {
     // nothing. The mic is unrecoverable in-process either way; saying so is the
     // part that is fixable.
     try {
-      await _recorder
-          .start(
-            RecordConfig(
-              encoder: AudioEncoder.aacLc,
-              device: input,
-              sampleRate: _audioConfig.sampleRate,
-              numChannels: _audioConfig.numChannels,
-              bitRate: _audioConfig.bitRate,
-            ),
-            path: audioFile.path,
-          )
-          .timeout(_recorderTimeout);
+      if (useLive) {
+        try {
+          _liveTake = await _startLiveTake(liveService, audioFile, id, input);
+        } catch (exception) {
+          // Live text is a bonus on top of the recording, so a live start that
+          // fails must not cost the take: record it as m4a on a fresh file and
+          // transcribe it after stop. `_startLiveTake` already tore down the
+          // session and the writer; the half-open WAV goes so the orphan sweep
+          // does not adopt a take that never started.
+          _logSink.log(
+            'Live dictation could not start — recording as m4a instead: '
+            '$exception',
+            level: LogLevel.warn,
+            recordingId: id,
+          );
+          try {
+            if (await audioFile.exists()) await audioFile.delete();
+          } catch (_) {}
+          useLive = false;
+          audioFile = await _repository.createAudioFile(id);
+          _activeFilePath = audioFile.path;
+        }
+      }
+      if (!useLive) {
+        await _recorder
+            .start(
+              RecordConfig(
+                encoder: AudioEncoder.aacLc,
+                device: input,
+                sampleRate: _audioConfig.sampleRate,
+                numChannels: _audioConfig.numChannels,
+                bitRate: _audioConfig.bitRate,
+              ),
+              path: audioFile.path,
+            )
+            .timeout(_recorderTimeout);
+      }
     } catch (exception) {
       // Two different failures, and "restart the app" is only right for one of
       // them: a timeout here means the platform recorder is still wedged by the
@@ -2035,8 +2187,10 @@ class RecordingsController extends ChangeNotifier {
       return;
     }
     _logSink.log(
-      'Recording started · ${_audioConfig.sampleRate} Hz · '
-      '${_audioConfig.numChannels} channel(s) · ${_audioConfig.bitRate ~/ 1000} kbps',
+      useLive
+          ? 'Live recording started · ${liveService.sampleRate} Hz · mono PCM'
+          : 'Recording started · ${_audioConfig.sampleRate} Hz · '
+                '${_audioConfig.numChannels} channel(s) · ${_audioConfig.bitRate ~/ 1000} kbps',
       recordingId: id,
     );
 
@@ -2057,6 +2211,148 @@ class RecordingsController extends ChangeNotifier {
     _recordingInputLabel = input?.label;
     _isRecording = true;
     notifyListeners();
+  }
+
+  /// Opens the live session, the WAV and the PCM stream for one take.
+  ///
+  /// The WAV is open before the first chunk arrives and every chunk is written
+  /// to it **before** it is offered to the session, so the live text can only
+  /// ever be a bonus on top of audio that is already on disk. On failure the
+  /// take is torn down here and the exception rethrown to the caller.
+  Future<_LiveTake> _startLiveTake(
+    LiveTranscriptionService service,
+    File file,
+    String id,
+    InputDevice? input,
+  ) async {
+    final LiveTranscriptionSession session = service.start();
+    WavStreamWriter? writer;
+    _LiveTake? take;
+    try {
+      writer = await _liveWavOpener(file, sampleRate: service.sampleRate);
+      take = _LiveTake(
+        session: session,
+        writer: writer,
+        file: file,
+        sampleRate: service.sampleRate,
+      );
+      final Stream<Uint8List> stream = await _recorder
+          .startStream(
+            RecordConfig(
+              encoder: AudioEncoder.pcm16bits,
+              device: input,
+              sampleRate: service.sampleRate,
+              numChannels: 1,
+            ),
+          )
+          .timeout(_recorderTimeout);
+      _liveTicker.value = const LiveTranscript();
+      take.updatesSub = session.updates.listen((LiveTranscript update) {
+        _liveTicker.value = update;
+        // The first reason only: a dead session emits one failed update, and
+        // the log should say why live text stopped without repeating itself.
+        if (update.failed && !take!.deathLogged) {
+          take.deathLogged = true;
+          _logSink.log(
+            'Live transcription stopped — the take is still recorded and '
+            'will be transcribed after stop: '
+            '${update.reason ?? 'no reason given'}',
+            level: LogLevel.warn,
+            recordingId: id,
+          );
+        }
+      }, onError: (Object _) {});
+      take.audioSub = stream.listen(
+        (Uint8List chunk) => _onLiveChunk(take!, chunk, id),
+        onError: (Object exception) {
+          take!.audioErrors++;
+          _logSink.log(
+            'Live audio stream error: $exception',
+            level: LogLevel.warn,
+            recordingId: id,
+          );
+        },
+        onDone: () {
+          if (!take!.audioDone.isCompleted) take.audioDone.complete();
+        },
+      );
+      return take;
+    } catch (_) {
+      if (take != null) {
+        await _abandonLiveTake(take);
+        // A `startStream` that timed out may still be mid-start; the m4a
+        // fallback's `start()` would then race it. Best effort and bounded.
+        try {
+          await _recorder.stop().timeout(_recorderTimeout);
+        } catch (_) {}
+      } else {
+        unawaited(session.cancel().catchError((Object _) {}));
+        try {
+          await writer?.close();
+        } catch (_) {}
+      }
+      _liveTicker.value = null;
+      rethrow;
+    }
+  }
+
+  void _onLiveChunk(_LiveTake take, Uint8List chunk, String id) {
+    // Copied: the writer flushes later and the recorder may reuse its buffer.
+    unawaited(
+      take.writer.write(Uint8List.fromList(chunk)).catchError((Object e) {
+        if (take.writeFailureLogged) return;
+        take.writeFailureLogged = true;
+        _logSink.log(
+          'Live WAV write failed: $e',
+          level: LogLevel.error,
+          recordingId: id,
+        );
+      }),
+    );
+    try {
+      take.session.addAudio(chunk);
+    } catch (exception) {
+      if (take.sessionFailureLogged) return;
+      take.sessionFailureLogged = true;
+      _logSink.log(
+        'Live session refused audio — the take is still recorded: $exception',
+        level: LogLevel.warn,
+        recordingId: id,
+      );
+    }
+  }
+
+  /// Stops listening to the take's stream and closes its WAV. The session is
+  /// left alone: `stopRecording` finishes it, a discard cancels it.
+  Future<void> _closeLiveTakeAudio(_LiveTake take) async {
+    try {
+      await take.audioDone.future.timeout(_recorderTimeout);
+    } catch (_) {}
+    try {
+      await take.audioSub?.cancel();
+    } catch (_) {}
+    try {
+      await take.writer.close();
+    } catch (exception) {
+      _logSink.log('Live WAV close failed: $exception', level: LogLevel.warn);
+    }
+  }
+
+  /// Drops a take without a result: session cancelled, WAV closed.
+  Future<void> _abandonLiveTake(_LiveTake take) async {
+    take.handedOff = true;
+    try {
+      await take.audioSub?.cancel();
+    } catch (_) {}
+    try {
+      await take.updatesSub?.cancel();
+    } catch (_) {}
+    try {
+      await take.session.cancel();
+    } catch (_) {}
+    try {
+      await take.writer.close();
+    } catch (_) {}
   }
 
   /// Drives the capture clock and, where a cap applies, saves at it.
@@ -2174,6 +2470,8 @@ class RecordingsController extends ChangeNotifier {
     _isBusy = true;
     notifyListeners();
 
+    final _LiveTake? take = _liveTake;
+    int? truncatedSeconds;
     try {
       String? stoppedPath;
       // Held rather than dropped: if the salvage below finds nothing, this is
@@ -2228,6 +2526,33 @@ class RecordingsController extends ChangeNotifier {
               'saved, but restart the app before recording again.';
         }
       }
+      // A live take has no path from `stop()`: the stream drains, the WAV is
+      // closed (which patches its sizes), and the file is the one opened at
+      // start. Everything after this point is the ordinary save.
+      if (take != null) {
+        await _closeLiveTakeAudio(take);
+        stoppedPath = take.file.path;
+        if (take.writer.failed) {
+          truncatedSeconds = take.writer.bytesWritten ~/ (take.sampleRate * 2);
+          // The session kept hearing the take, so a complete live transcript is
+          // still the only full record of it and is used as usual.
+          _logSink.log(
+            'The audio file was truncated at ~$truncatedSeconds s — a disk write '
+            'failed and the rest of the take was not saved. Only the live '
+            'transcript, if complete, covers the whole take.',
+            level: LogLevel.error,
+            recordingId: _activeId,
+          );
+        }
+      }
+      if (take != null && take.audioErrors > 0) {
+        _logSink.log(
+          '${take.audioErrors} audio stream errors during the take; the WAV '
+          'may have gaps.',
+          level: LogLevel.error,
+          recordingId: _activeId,
+        );
+      }
       // Stopped here rather than in the teardown below so `durationMs` is the
       // length of the audio, not of the audio plus the two `stat` calls that
       // verify it.
@@ -2242,7 +2567,9 @@ class RecordingsController extends ChangeNotifier {
       // One `length()` call serves both jobs: it is the emptiness check that
       // gates persistence, and it is the size the card reports afterwards.
       final int sizeBytes = await file.exists() ? await file.length() : 0;
-      if (sizeBytes == 0) {
+      // A WAV that holds only its header is as empty as a zero-length file.
+      if (sizeBytes <= (take != null ? WavStreamWriter.headerBytes : 0)) {
+        if (take != null) await _abandonLiveTake(take);
         // Deleted rather than left where it is, and this is the one place in
         // the app that deletes a source outside `deleteRecording`. It does not
         // weaken persist-before-process: an empty file is not a capture the app
@@ -2324,6 +2651,31 @@ class RecordingsController extends ChangeNotifier {
 
       _addedCapture.value = (seq: ++_addedCaptureSeq, id: saved.id);
 
+      // The live text is asked for only now, after the audio is durably
+      // indexed: it is a shortcut around the batch processor, never a
+      // precondition of the save. A session that cannot vouch for its text
+      // answers null and `_processOne` runs the processor on the WAV.
+      if (take != null) {
+        take.handedOff = true;
+        _liveResults[saved.id] = _LiveResult(
+          truncatedSeconds,
+          take.session,
+          take.session.finish().then<String?>(
+            (String text) => text,
+            onError: (Object exception) {
+              _logSink.log(
+                'Live transcript unusable — transcribing after stop: '
+                '$exception',
+                level: LogLevel.warn,
+                recordingId: saved.id,
+              );
+              return null;
+            },
+          ),
+          audioErrors: take.audioErrors,
+        );
+      }
+
       // Processing is a separate step and starts only after durable save.
       // Enqueue for background processing and return; the drain loop runs the
       // job off the capture lock so it never blocks the next capture.
@@ -2347,6 +2699,12 @@ class RecordingsController extends ChangeNotifier {
       unawaited(_amplitudeSub?.cancel());
       _amplitudeSub = null;
       _levelTicker.value = 0;
+      _liveTake = null;
+      _liveTicker.value = null;
+      if (take != null) {
+        unawaited(take.updatesSub?.cancel());
+        if (!take.handedOff) unawaited(_abandonLiveTake(take));
+      }
       if (_stopwatch.isRunning) _stopwatch.stop();
       _isRecording = false;
       _isRecordingPaused = false;
@@ -2402,10 +2760,12 @@ class RecordingsController extends ChangeNotifier {
     notifyListeners();
 
     final String? id = _activeId;
+    final _LiveTake? take = _liveTake;
     try {
       final String? stoppedPath = await _stopCaptureRecorder();
       _isRecording = false;
       _isRecordingPaused = false;
+      if (take != null) await _abandonLiveTake(take);
 
       final String? path = stoppedPath ?? _activeFilePath;
       if (path != null) {
@@ -2432,6 +2792,11 @@ class RecordingsController extends ChangeNotifier {
       unawaited(_amplitudeSub?.cancel());
       _amplitudeSub = null;
       _levelTicker.value = 0;
+      _liveTake = null;
+      _liveTicker.value = null;
+      // Also when the recorder's stop threw: the session must not outlive a
+      // take nobody will ever finish.
+      if (take != null) unawaited(_abandonLiveTake(take));
       if (_stopwatch.isRunning) _stopwatch.stop();
       _isRecording = false;
       _isRecordingPaused = false;
@@ -2540,6 +2905,10 @@ class RecordingsController extends ChangeNotifier {
     String id, {
     required Future<void> Function(Recording item) dispose,
   }) async {
+    _dropLiveResult(id);
+    _truncatedBatch.remove(id);
+    _truncatedLive.remove(id);
+    _gapBatch.remove(id);
     if (_indexUnreadable) {
       _error =
           'Deletion is disabled — the recordings index could not be read, so '
@@ -2727,7 +3096,7 @@ class RecordingsController extends ChangeNotifier {
 
       // Enqueue for background processing and return; the drain loop runs the
       // job off the capture lock so it never blocks the next capture.
-      await _enqueueProcessing(saved.id);
+      await _enqueueAfterPersist(saved.id);
       return true;
     } catch (exception) {
       _error = exception.toString();
@@ -2787,7 +3156,7 @@ class RecordingsController extends ChangeNotifier {
         recordingId: saved.id,
       );
 
-      await _enqueueProcessing(saved.id);
+      await _enqueueAfterPersist(saved.id);
       return true;
     } catch (exception) {
       _error = exception.toString();
@@ -3098,6 +3467,152 @@ class RecordingsController extends ChangeNotifier {
       await startRecording(appendTo: captured);
     }
     return captured;
+  }
+
+  /// Whether [capturePhoto] and [captureVideo] have a camera behind them.
+  bool get canCaptureCamera => _cameraCapture.isAvailable;
+
+  /// Take a photo as a new image capture, queued for OCR.
+  ///
+  /// Returns the new capture's id, or null when nothing was captured.
+  Future<String?> capturePhoto() => _captureFromCamera(
+    type: CaptureType.image,
+    mimeType: 'image/jpeg',
+    label: 'Photo',
+    take: _cameraCapture.takePhoto,
+  );
+
+  /// Record a video with sound as a new video capture, queued for the video
+  /// processor, which transcribes its audio track. [fromVoice] marks a voice
+  /// note recorded with the camera on; the capture is the same either way.
+  ///
+  /// Returns the new capture's id, or null when nothing was captured.
+  Future<String?> captureVideo({bool fromVoice = false}) => _captureFromCamera(
+    type: CaptureType.video,
+    mimeType: 'video/mp4',
+    label: fromVoice ? 'Voice note with camera' : 'Video',
+    take: _cameraCapture.startVideo,
+  );
+
+  /// The five capture steps, as [captureScreenshot] runs them, with the camera
+  /// as step 1: it writes straight to `<id>.<ext>` in the recordings directory,
+  /// the file is verified present and non-empty, the row is built `saved`,
+  /// persisted, and only then queued. A cancelled take — no file, or an empty
+  /// one — changes nothing and the empty file is removed.
+  Future<String?> _captureFromCamera({
+    required CaptureType type,
+    required String mimeType,
+    required String label,
+    required Future<String?> Function(File destination) take,
+  }) async {
+    if (!_initialized) {
+      if (!_indexUnreadable) {
+        _error = 'Captures are still loading — try again.';
+        notifyListeners();
+      }
+      return null;
+    }
+    if (_isRecording || _isStartingRecording) {
+      _error = 'Stop the current recording first.';
+      notifyListeners();
+      return null;
+    }
+    if (_isBusy) return null;
+    _isBusy = true;
+    _cameraCaptureActive = true;
+    _error = null;
+    notifyListeners();
+
+    String? captured;
+    File? destination;
+    // True once the camera handed back a finished take. Before that, whatever
+    // sits at [destination] is a half-written file; after it, the file is the
+    // user's capture and stays for `recoverOrphans` even if indexing fails.
+    bool taken = false;
+    try {
+      final String id = const Uuid().v4();
+      destination = await _repository.createSourceFile(
+        id,
+        RecordingsRepository.extensionFor(type, sourceMimeType: mimeType),
+      );
+      await take(destination);
+      taken = true;
+
+      final int sizeBytes = await destination.exists()
+          ? await destination.length()
+          : 0;
+      if (sizeBytes == 0) {
+        await _removeEmptyScreenshot(destination);
+        _logSink.log('$label cancelled.');
+        return null;
+      }
+
+      final Recording saved = Recording(
+        id: id,
+        filePath: destination.path,
+        createdAt: DateTime.now(),
+        durationMs: 0,
+        sizeBytes: sizeBytes,
+        status: RecordingStatus.saved,
+        type: type,
+        sourceMimeType: mimeType,
+        projectId: activeProjectId,
+        projectAuto: activeProjectId != null,
+      );
+
+      // Critical invariant: index only after the source is verified.
+      _recordings = <Recording>[saved, ..._recordings];
+      await _persistAll();
+      captured = id;
+      unawaited(_computeContentHash(id));
+      unawaited(_gamificationController?.onCaptureCreated(_recordings.length));
+      _logSink.log('$label saved · $sizeBytes B', recordingId: id);
+
+      await _enqueueProcessing(id);
+    } on CameraPermissionDeniedException catch (exception) {
+      _error = exception.message;
+      _logSink.log('Camera access refused.', level: LogLevel.error);
+      if (destination != null) await _deletePartialTake(destination);
+    } catch (exception) {
+      if (captured == null) {
+        if (destination != null) {
+          if (taken) {
+            await _removeEmptyScreenshot(destination);
+          } else {
+            await _deletePartialTake(destination);
+          }
+        }
+        _error = exception.toString();
+        _logSink.log('$label failed: $exception', level: LogLevel.error);
+      } else {
+        // On disk and in the queue, `saved`; only queuing it failed.
+        _error =
+            '$label saved, but it could not be queued for '
+            'processing: $exception';
+        _logSink.log(
+          '$label saved but not queued for processing: $exception',
+          level: LogLevel.error,
+          recordingId: captured,
+        );
+      }
+    } finally {
+      _isBusy = false;
+      _cameraCaptureActive = false;
+      // Set by the guard in `startRecording` while this capture was open.
+      if (_error == _cameraOpenError) _error = null;
+      notifyListeners();
+    }
+    return captured;
+  }
+
+  /// Deletes a take the camera never finished, whatever its size: a truncated
+  /// video is non-empty, and `recoverOrphans` would index it as a capture.
+  Future<void> _deletePartialTake(File file) async {
+    try {
+      if (await file.exists()) await file.delete();
+    } catch (_) {
+      // Best-effort, like [_removeEmptyScreenshot].
+    }
   }
 
   /// Deletes [file] only when it holds nothing. A non-empty file is a
@@ -3477,6 +3992,7 @@ class RecordingsController extends ChangeNotifier {
     int every, {
     RouteRecord? route,
     ClosureKind? closure,
+    bool requireWritable = false,
   }) async {
     final DateTime now = DateTime.now();
     final DateTime next = DateTime(
@@ -3495,6 +4011,7 @@ class RecordingsController extends ChangeNotifier {
             : <RouteRecord>[...item.routes, route],
       ),
       source: RevisionSource.user,
+      requireWritable: requireWritable,
     );
     // After the persist, like every closure: the log may only lag the index.
     await _history.recordOccurrence(
@@ -3587,6 +4104,29 @@ class RecordingsController extends ChangeNotifier {
       (Recording item) => item.id == id,
     );
 
+    // One in-progress guard shared with handoff and send: a second delivery
+    // of the same capture while one is awaiting its router or its save would
+    // deliver twice. The agent path checked this before getting here, so only
+    // a user tap reaches the silent no-op - the holder closes the row.
+    if (!_handoffsInProgress.add(id)) {
+      _logSink.log(
+        'Route ignored: a delivery of this capture is already in progress.',
+        recordingId: id,
+      );
+      return null;
+    }
+    try {
+      return await _deliverGuarded(id, recording, by);
+    } finally {
+      _handoffsInProgress.remove(id);
+    }
+  }
+
+  Future<String?> _deliverGuarded(
+    String id,
+    Recording recording,
+    AgentDecision? by,
+  ) async {
     final RouteRecord record;
     try {
       // Through the same flattener the handoff sheet uses. Inlining a second
@@ -3605,6 +4145,10 @@ class RecordingsController extends ChangeNotifier {
       }
       return exception.toString();
     }
+
+    // The delivery awaited; a re-initialize may have found the index torn
+    // meanwhile. Throw so the drainer keeps the file; the retry re-delivers.
+    if (by != null) _requireWritable();
 
     if (by != null && !_recordings.any((Recording item) => item.id == id)) {
       // `_update` would silently do nothing for a missing row. The delivery
@@ -3630,6 +4174,7 @@ class RecordingsController extends ChangeNotifier {
         processedAt: record.at,
       ),
       closure: ClosureKind.route,
+      requireWritable: by != null,
     );
     _logSink.log('Routed to ${record.target}.', recordingId: id);
     return null;
@@ -3650,8 +4195,13 @@ class RecordingsController extends ChangeNotifier {
     if (!_initialized) {
       throw StateError('Recordings are not loaded yet.');
     }
-    if (_indexUnreadable) {
-      throw StateError('The recordings index is unreadable; not writing.');
+    _requireWritable();
+    // Before the closed and stale checks: a user route in flight has closed
+    // the row in memory without saving it, and an agent must not read that.
+    // Transient, so throw (the drainer keeps the file) rather than reject.
+    if (d.action != AgentDecisionAction.skip &&
+        _handoffsInProgress.contains(d.captureId)) {
+      throw StateError('A delivery of this capture is in progress.');
     }
     final int index = _recordings.indexWhere(
       (Recording item) => item.id == d.captureId,
@@ -3694,6 +4244,7 @@ class RecordingsController extends ChangeNotifier {
             every,
             route: route,
             closure: ClosureKind.agent,
+            requireWritable: true,
           );
         } else {
           await _update(
@@ -3704,6 +4255,7 @@ class RecordingsController extends ChangeNotifier {
               processedAt: route.at,
             ),
             closure: ClosureKind.agent,
+            requireWritable: true,
           );
         }
         _logSink.log(
@@ -3723,6 +4275,12 @@ class RecordingsController extends ChangeNotifier {
         return error == null
             ? const DecisionOutcome.applied()
             : DecisionOutcome.rejected(error);
+    }
+  }
+
+  void _requireWritable() {
+    if (_indexUnreadable) {
+      throw StateError('The recordings index is unreadable; not writing.');
     }
   }
 
@@ -3786,14 +4344,21 @@ class RecordingsController extends ChangeNotifier {
       return null;
     }
     final List<HandoffAgent> agents = handoffAgents(recording);
+    // The suggested agent only while this capture can still go there; the
+    // row may have synced from a device that offered another.
+    final HandoffAgent? agent = suggestion.kind == SuggestedRouteKind.agent
+        ? agents
+                  .where((HandoffAgent a) => a.id == suggestion.agent)
+                  .firstOrNull ??
+              agents.where((HandoffAgent a) => a.isDefault).firstOrNull ??
+              agents.first
+        : null;
     return SuggestedRouteAction(
       kind: suggestion.kind,
       reason: suggestion.reason,
-      agentLabel: suggestion.kind == SuggestedRouteKind.agent
-          ? (agents.where((HandoffAgent a) => a.isDefault).firstOrNull ??
-                    agents.first)
-                .label
-          : null,
+      agentLabel: agent?.label,
+      agentId: agent?.id,
+      ruleId: suggestion.ruleId,
     );
   }
 
@@ -4757,6 +5322,22 @@ class RecordingsController extends ChangeNotifier {
     }
   }
 
+  /// Enqueues a capture that is already persisted. Never throws: a failed
+  /// enqueue leaves the item `saved` on disk, so the caller must still report
+  /// the capture as persisted (a retry on `false` would save it twice).
+  Future<void> _enqueueAfterPersist(String id) async {
+    try {
+      await _enqueueProcessing(id);
+    } catch (exception) {
+      _error = 'Saved, but it could not be queued for processing: $exception';
+      _logSink.log(
+        'Enqueue failed after persist: $exception',
+        level: LogLevel.error,
+        recordingId: id,
+      );
+    }
+  }
+
   /// Mark an already-persisted item `pendingTranscription`, add it to the
   /// processing queue, and kick the drain loop if it is idle. Returns once the
   /// queued state is persisted; the actual processing runs in the background.
@@ -4806,7 +5387,7 @@ class RecordingsController extends ChangeNotifier {
       id,
       (Recording item) => item.copyWith(
         status: RecordingStatus.pendingTranscription,
-        clearError: true,
+        clearError: !_isCaptureWarning(item.error),
       ),
     );
     _logSink.log('Queued for processing.', recordingId: id);
@@ -4961,7 +5542,7 @@ class RecordingsController extends ChangeNotifier {
             id,
             (Recording item) => item.copyWith(
               status: RecordingStatus.completed,
-              clearError: true,
+              clearError: !_isCaptureWarning(item.error),
             ),
           );
           return;
@@ -4994,7 +5575,13 @@ class RecordingsController extends ChangeNotifier {
           await _refreshSegmentIdentity(id, segment);
           String? text;
           try {
-            text = await processor.process(segment);
+            // Segment 0 of a live take may already have its text. Awaited
+            // bounded, and only a non-empty answer is used; anything else
+            // (empty, unusable session, timeout) runs the processor on the
+            // WAV exactly as for a take that was never live.
+            if (segment.index == 0) text = await _takeLiveText(id);
+            if (_cancelledProcessingIds.contains(id)) return;
+            text ??= await processor.process(segment);
           } catch (exception) {
             if (_cancelledProcessingIds.contains(id)) return;
             failure = exception.toString();
@@ -5048,13 +5635,40 @@ class RecordingsController extends ChangeNotifier {
           return;
         }
 
-        await _update(
-          id,
-          (Recording item) => item.copyWith(
-            status: RecordingStatus.completed,
-            clearError: true,
-          ),
-        );
+        // Completed, not failed: the prefix transcript is real text and a retry
+        // would only transcribe the same prefix again. The card and the focus
+        // view show `error` whatever the status, so the cut is not silent.
+        final int? truncated = _truncatedBatch.remove(id);
+        final int? truncatedLive = _truncatedLive.remove(id);
+        final int? gaps = _gapBatch.remove(id);
+        final String? gapWarning = gaps == null
+            ? null
+            : '$_gapPrefix ($gaps) while recording; the audio may have gaps '
+                  'and the transcript may be missing those stretches.';
+        await _update(id, (Recording item) {
+          final String? warning = truncated != null
+              ? '$_truncationPrefix$truncated s (disk write failed); '
+                    'the transcript covers only the saved part.'
+              : truncatedLive != null
+              ? '$_truncationPrefix$truncatedLive s (disk write '
+                    'failed); the transcript is complete but the audio '
+                    'covers only the saved part.'
+              : null;
+          final String? combined = warning == null
+              ? gapWarning
+              : gapWarning == null
+              ? warning
+              : '$warning $gapWarning';
+          return combined != null
+              ? item.copyWith(
+                  status: RecordingStatus.completed,
+                  error: combined,
+                )
+              : item.copyWith(
+                  status: RecordingStatus.completed,
+                  clearError: !_isCaptureWarning(item.error),
+                );
+        });
         // Re-read *after* the write, never across it: `_update` awaits the
         // persist, and a delete landing in that window shrinks the list — an
         // index taken beforehand then points past the end. The same rule the
@@ -5137,6 +5751,51 @@ class RecordingsController extends ChangeNotifier {
       _processingId = null;
       if (!_disposed) notifyListeners();
     }
+  }
+
+  /// Forgets [id]'s pending live result and closes its session.
+  void _dropLiveResult(String id) {
+    final _LiveResult? pending = _liveResults.remove(id);
+    if (pending != null) unawaited(pending.cancel());
+  }
+
+  /// The live text for [id], consumed once, or null to run the processor.
+  Future<String?> _takeLiveText(String id) async {
+    // Left in the map while awaited, so a delete or a dispose during the wait
+    // can still reach the session and close its socket.
+    final _LiveResult? pending = _liveResults[id];
+    if (pending == null) return null;
+    String? text;
+    try {
+      text = await pending.text.timeout(
+        _liveResultTimeout,
+        onTimeout: () {
+          unawaited(pending.cancel());
+          return null;
+        },
+      );
+    } catch (_) {
+      text = null;
+    } finally {
+      _liveResults.remove(id);
+    }
+    if (text == null || text.trim().isEmpty) {
+      final int? saved = pending.truncatedSeconds;
+      if (saved != null) _truncatedBatch[id] = saved;
+      if (pending.audioErrors > 0) _gapBatch[id] = pending.audioErrors;
+      _logSink.log(
+        'No usable live transcript — transcribing the recording.',
+        recordingId: id,
+      );
+      return null;
+    }
+    final int? savedLive = pending.truncatedSeconds;
+    if (savedLive != null) _truncatedLive[id] = savedLive;
+    _logSink.log(
+      'Live transcript used · ${text.length} characters.',
+      recordingId: id,
+    );
+    return text;
   }
 
   /// Which stage a capture's processor bills under. Derived from the item's
@@ -5654,6 +6313,9 @@ class RecordingsController extends ChangeNotifier {
           projectId: item.projectId,
           availableRouteKinds: availableRouteKinds(item),
           modelRoute: _offeredAnswer(result, offered),
+          preferredAgent: handoffAgents(
+            item,
+          ).where((HandoffAgent a) => a.isDefault).firstOrNull?.id,
         ),
         contextFacts,
       );
@@ -5681,6 +6343,7 @@ class RecordingsController extends ChangeNotifier {
         kind: decision.kind,
         reason: decision.reason,
         ruleId: decision.ruleId,
+        agent: decision.agent,
       ),
     );
   }
@@ -6011,7 +6674,7 @@ class RecordingsController extends ChangeNotifier {
       recordingId: parentId,
     );
     unawaited(_computeContentHash(parentId, segmentIndex: segment.index));
-    await _enqueueProcessing(parentId);
+    await _enqueueAfterPersist(parentId);
   }
 
   /// The index the next fragment of [parentId] should take, or null when that
@@ -6047,6 +6710,7 @@ class RecordingsController extends ChangeNotifier {
     Recording Function(Recording) transform, {
     RevisionSource source = RevisionSource.processor,
     ClosureKind closure = ClosureKind.review,
+    bool requireWritable = false,
   }) async {
     // Captured before the map so the diff below compares the same item across
     // the transform. Every mutation in this class funnels through here, which
@@ -6067,7 +6731,7 @@ class RecordingsController extends ChangeNotifier {
     // Persist even after dispose: the drain can be mid-job when the shell tears
     // the page down, and the status it just computed still belongs on disk.
     try {
-      await _persistAll();
+      await _persistAll(requireWritable: requireWritable);
     } catch (_) {
       // A failed write is not a completed mutation. Restore the in-memory
       // snapshot so a rebuild cannot show state that never reached disk.
@@ -6116,11 +6780,19 @@ class RecordingsController extends ChangeNotifier {
   /// [expectShrink] announces a deliberate deletion to the repository's
   /// shrinking-index guard. Set *after* the wait below, so an older, longer
   /// list finishing its write cannot reset the expectation we just declared.
-  Future<void> _persistAll({bool expectShrink = false}) async {
+  ///
+  /// [requireWritable] (the agent path only) turns the silent refusal into a
+  /// [StateError], checked again after the wait, so the caller's rollback runs
+  /// and nobody reports an apply that never landed.
+  Future<void> _persistAll({
+    bool expectShrink = false,
+    bool requireWritable = false,
+  }) async {
     // The one place a refusal is worth more than a write. Every mutation in
     // this class funnels through here, so this single guard is what makes the
     // "unreadable index is never overwritten" promise unbypassable.
     if (_indexUnreadable) {
+      if (requireWritable) _requireWritable();
       _logSink.log(
         'Write refused — the recordings index could not be read; '
         'existing history is left untouched.',
@@ -6131,6 +6803,7 @@ class RecordingsController extends ChangeNotifier {
     while (_saveInFlight != null) {
       await _saveInFlight;
     }
+    if (requireWritable) _requireWritable();
     if (expectShrink) _repository.expectRowCount(_recordings.length);
     final Future<void> mine = _repository.saveAll(_recordings);
     _saveInFlight = mine;
@@ -6153,6 +6826,18 @@ class RecordingsController extends ChangeNotifier {
     _processingTicker.dispose();
     _addedCapture.dispose();
     _levelTicker.dispose();
+    final _LiveTake? liveTake = _liveTake;
+    _liveTake = null;
+    // Synchronously: `_abandonLiveTake` cancels this after awaiting the audio
+    // stream's teardown, and an update landing in that gap would hit the
+    // notifier disposed on the next line.
+    unawaited(liveTake?.updatesSub?.cancel());
+    if (liveTake != null) unawaited(_abandonLiveTake(liveTake));
+    for (final _LiveResult pending in _liveResults.values) {
+      unawaited(pending.cancel());
+    }
+    _liveResults.clear();
+    _liveTicker.dispose();
     _playerCompleteSub?.cancel();
     _playerPositionSub?.cancel();
     _playerDurationSub?.cancel();
@@ -6179,6 +6864,60 @@ class RecordingsController extends ChangeNotifier {
     if (_isRecording) _endCaptureSession();
     super.dispose();
   }
+}
+
+/// A finished take's pending live text, with the session that will produce it
+/// so that dropping the result can also close the socket.
+class _LiveResult {
+  _LiveResult(
+    this.truncatedSeconds,
+    this.session,
+    this.text, {
+    this.audioErrors = 0,
+  });
+
+  /// Errors the PCM stream reported during the take.
+  final int audioErrors;
+
+  /// Seconds saved when the WAV write failed; null for a complete file.
+  final int? truncatedSeconds;
+  final LiveTranscriptionSession session;
+  final Future<String?> text;
+
+  Future<void> cancel() async {
+    try {
+      await session.cancel();
+    } catch (_) {}
+  }
+}
+
+/// Everything one live take owns. A new instance per take, so a late callback
+/// from a finished take can only ever touch its own state.
+class _LiveTake {
+  _LiveTake({
+    required this.session,
+    required this.writer,
+    required this.file,
+    required this.sampleRate,
+  });
+
+  final int sampleRate;
+
+  final LiveTranscriptionSession session;
+  final WavStreamWriter writer;
+  final File file;
+  final Completer<void> audioDone = Completer<void>();
+  StreamSubscription<Uint8List>? audioSub;
+  StreamSubscription<LiveTranscript>? updatesSub;
+  bool writeFailureLogged = false;
+  bool sessionFailureLogged = false;
+  bool deathLogged = false;
+
+  /// Errors on the PCM stream; each may have cost the WAV a chunk.
+  int audioErrors = 0;
+
+  /// The session was finished or cancelled by whoever took it from here.
+  bool handedOff = false;
 }
 
 class _UsageScopedConnectionReasoner implements ConnectionReasoner {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:augustyniak_capture/features/logs/domain/log_event.dart';
@@ -495,6 +496,194 @@ void main() {
     repo.failWrites = false;
     expectKind(await c.applyAgentDecision(d), DecisionOutcomeKind.applied);
     expect(byId(c, 'r1').routes, hasLength(1));
+  });
+
+  group('hardening (#493)', () {
+    late HardenedRepository hrepo;
+
+    Future<RecordingsController> hardened(List<Recording> seed) async {
+      hrepo = HardenedRepository(dir, seed: seed);
+      return buildController(
+        hrepo,
+        router: router,
+        log: log,
+        closures: closures,
+      );
+    }
+
+    test('user route during an agent delivery delivers once', () async {
+      // AC-1
+      final RecordingsController c = await controllerWith(<Recording>[
+        seedRecording('r1'),
+      ]);
+      router.during = () {
+        router.during = null;
+        return c.route('r1');
+      };
+
+      final DecisionOutcome o = await c.applyAgentDecision(
+        decide(c, 'r1', AgentDecisionAction.routeFile),
+      );
+
+      expectKind(o, DecisionOutcomeKind.applied);
+      expect(router.calls, 1, reason: 'one delivery, not two');
+      expect(byId(c, 'r1').routes, hasLength(1));
+      expect(closures.appended, hasLength(1));
+    });
+
+    test('agent decision during a user route throws, then alreadyClosed '
+        'once the route landed', () async {
+      // AC-1
+      final RecordingsController c = await controllerWith(<Recording>[
+        seedRecording('r1'),
+      ]);
+      final AgentDecision d = decide(c, 'r1', AgentDecisionAction.routeFile);
+      Object? thrown;
+      router.during = () async {
+        router.during = null;
+        try {
+          await c.applyAgentDecision(d);
+        } catch (e) {
+          thrown = e;
+        }
+      };
+
+      await c.route('r1');
+
+      expect(thrown, isA<StateError>(), reason: 'held guard: keep the file');
+      expect(router.calls, 1);
+      expect(byId(c, 'r1').routes, hasLength(1));
+      expect(byId(c, 'r1').routes.single.toJson()['decision'], isNull);
+      expectKind(
+        await c.applyAgentDecision(d),
+        DecisionOutcomeKind.alreadyClosed,
+      );
+      expect(router.calls, 1);
+    });
+
+    test('agent decision while the user route is delivered but its save is '
+        'paused throws; after the save fails a retry applies', () async {
+      // AC-1
+      final RecordingsController c = await hardened(<Recording>[
+        seedRecording('r1'),
+      ]);
+      final Map<AgentDecisionAction, AgentDecision> decisions =
+          <AgentDecisionAction, AgentDecision>{
+            for (final AgentDecisionAction a in <AgentDecisionAction>[
+              AgentDecisionAction.done,
+              AgentDecisionAction.routeFile,
+              AgentDecisionAction.routeCommand,
+            ])
+              a: decide(c, 'r1', a),
+          };
+      hrepo.gate = Completer<void>();
+      final Future<void> user = c.route('r1');
+      await until(() => hrepo.pausedSaves == 1, 'user save paused');
+
+      for (final MapEntry<AgentDecisionAction, AgentDecision> e
+          in decisions.entries) {
+        await expectLater(
+          c.applyAgentDecision(e.value),
+          throwsA(isA<StateError>()),
+          reason: '${e.key}: the user closed it in memory, save not landed',
+        );
+      }
+      expect(router.calls, 1);
+
+      hrepo.failOnRelease = true;
+      final Future<void> userFails = expectLater(
+        user,
+        throwsA(isA<FileSystemException>()),
+        reason: 'a user route whose save fails throws out of route()',
+      );
+      hrepo.gate!.complete();
+      await userFails;
+      hrepo.gate = null;
+      hrepo.failOnRelease = false;
+      expect(byId(c, 'r1').isProcessedByUser, isFalse, reason: 'rolled back');
+
+      expectKind(
+        await c.applyAgentDecision(
+          decide(c, 'r1', AgentDecisionAction.routeFile),
+        ),
+        DecisionOutcomeKind.applied,
+      );
+      expect(byId(c, 'r1').routes, hasLength(1));
+    });
+
+    test('a failed user route releases the guard', () async {
+      // AC-1
+      final RecordingsController c = await controllerWith(<Recording>[
+        seedRecording('r1'),
+      ]);
+      router.fail = true;
+      await c.route('r1');
+      expect(router.calls, 1);
+
+      router.fail = false;
+      await c.route('r1');
+      expect(router.calls, 2, reason: 'the guard was released by finally');
+      expect(byId(c, 'r1').routes, hasLength(1));
+    });
+
+    test('index becomes unreadable during delivery: throws, writes nothing, '
+        'row stays open', () async {
+      // AC-3
+      final RecordingsController c = await hardened(<Recording>[
+        seedRecording('r1'),
+      ]);
+      final AgentDecision d = decide(c, 'r1', AgentDecisionAction.routeFile);
+      final int saves = hrepo.saveCalls;
+      router.during = () {
+        router.during = null;
+        hrepo.unreadable = true;
+        return c.initialize();
+      };
+
+      await expectLater(c.applyAgentDecision(d), throwsA(isA<StateError>()));
+
+      expect(c.isIndexUnreadable, isTrue);
+      expect(byId(c, 'r1').isProcessedByUser, isFalse);
+      expect(byId(c, 'r1').routes, isEmpty);
+      expect(closures.appended, isEmpty);
+      expect(hrepo.saveCalls, saves, reason: 'no extra saveAll');
+    });
+
+    test('index becomes unreadable while done waits on a save: throws, '
+        'writes nothing, row stays open', () async {
+      // AC-3
+      final RecordingsController c = await hardened(<Recording>[
+        seedRecording('r1'),
+      ]);
+      hrepo.gate = Completer<void>();
+      final Future<void> other = c.setTags('r1', const <String>['x']);
+      await until(() => hrepo.pausedSaves == 1, 'other save paused');
+      final AgentDecision d = decide(c, 'r1', AgentDecisionAction.done);
+      final int saves = hrepo.saveCalls;
+
+      Object? thrown;
+      final Future<void> agent = c
+          .applyAgentDecision(d)
+          .then<void>(
+            (DecisionOutcome _) {},
+            onError: (Object e) => thrown = e,
+          );
+      for (int i = 0; i < 5; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      hrepo.unreadable = true;
+      await c.initialize();
+      hrepo.gate!.complete();
+      await other;
+      await agent;
+      hrepo.gate = null;
+
+      expect(thrown, isA<StateError>());
+      expect(byId(c, 'r1').isProcessedByUser, isFalse);
+      expect(byId(c, 'r1').routes, isEmpty);
+      expect(closures.appended, isEmpty);
+      expect(hrepo.saveCalls, saves, reason: 'no saveAll after the flip');
+    });
   });
 
   test(

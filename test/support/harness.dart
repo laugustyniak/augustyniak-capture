@@ -18,6 +18,7 @@ import 'package:augustyniak_capture/features/projects/domain/project.dart';
 import 'package:augustyniak_capture/features/recordings/data/media_picker.dart';
 import 'package:augustyniak_capture/features/recordings/data/recordings_repository.dart';
 import 'package:augustyniak_capture/features/recordings/domain/agent_handoff.dart';
+import 'package:augustyniak_capture/features/recordings/domain/camera_capture.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_category.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_type.dart';
 import 'package:augustyniak_capture/features/recordings/domain/media_opener.dart';
@@ -146,6 +147,7 @@ Future<RecordingsController> buildRecordingsController(
   String? Function()? commandBaseUrl,
   OutcomeSpeaker outcomeSpeaker = const UnavailableOutcomeSpeaker(),
   AudioRecorder? recorder,
+  CameraCapture cameraCapture = const UnavailableCameraCapture(),
   EnrichmentService enrichmentService = const DisabledEnrichmentService(),
   EnrichmentContextSource enrichmentContextSource =
       const EmptyEnrichmentContextSource(),
@@ -159,6 +161,7 @@ Future<RecordingsController> buildRecordingsController(
     agentHandoff: agentHandoff,
     captureSender: captureSender,
     recorder: recorder ?? FakeRecorder(),
+    cameraCapture: cameraCapture,
     player: FakePlayer(),
     usageSink: usageSink,
     closureLog: closureLog,

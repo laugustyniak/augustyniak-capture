@@ -63,10 +63,22 @@ class ProjectContextReader {
       if (!await file.exists()) continue;
       final String text = await _readHead(file);
       if (text.trim().isEmpty) continue;
+      if (_isImportOnly(text)) continue;
       return ProjectContextDocument(fileName: candidate, text: text);
     }
     return null;
   }
+
+  static final RegExp _importLine = RegExp(r'^@\S+$');
+
+  /// A pointer file such as a `CLAUDE.md` holding only `@AGENTS.md`. This
+  /// reader does not resolve imports, so returning it would hand the model the
+  /// import line instead of the brief it points at.
+  static bool _isImportOnly(String text) => text
+      .split('\n')
+      .map((String line) => line.trim())
+      .where((String line) => line.isNotEmpty)
+      .every(_importLine.hasMatch);
 
   /// One bounded read rather than `openRead`, and that is not only about
   /// allocations. A file *stream* schedules its own events, which never flow

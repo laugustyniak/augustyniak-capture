@@ -3,12 +3,43 @@
 # write the digest to ~/.cache/capture-marshal/<date>.md.
 #
 #   MARSHAL_CLI=claude|codex|opencode tool/marshal.sh
+#   MARSHAL_CLI=claude|codex tool/marshal.sh --apply [--max-decisions N]
+#
+# --apply lets the model record decisions through the capture server, capped
+# per run by the server itself (receipts file); see docs/agents/marshal.md.
 #
 # The digest holds capture text, so it never goes into the repository (which
 # is public): a state dir inside the repo is refused. The prompt goes to the
 # CLI on stdin, never in argv. Like deploy-mcp.sh, nothing here restates the
 # application identity: the MCP binary name is read from the platform files.
 set -euo pipefail
+
+usage() {
+  echo "marshal: usage: [MARSHAL_MAX_DECISIONS=N] tool/marshal.sh [--apply] [--max-decisions N]" >&2
+  exit 2
+}
+# Arguments first: a bad one must leave nothing behind.
+apply=0
+max_decisions="${MARSHAL_MAX_DECISIONS:-10}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --apply) apply=1; shift ;;
+    --max-decisions)
+      [ $# -ge 2 ] || usage
+      max_decisions="$2"; shift 2 ;;
+    *) usage ;;
+  esac
+done
+case "$max_decisions" in
+  ''|*[!0-9]*|????*) echo "marshal: max decisions must be an integer 1..100" >&2; exit 2 ;;
+esac
+if [ "$max_decisions" -lt 1 ] || [ "$max_decisions" -gt 100 ]; then
+  echo "marshal: max decisions must be an integer 1..100" >&2; exit 2
+fi
+
+case "${MARSHAL_MCP_BIN:-}" in
+  *[[:cntrl:]]*) echo "marshal: MARSHAL_MCP_BIN must not contain control characters" >&2; exit 2 ;;
+esac
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
@@ -17,6 +48,10 @@ case "$cli" in
   claude|codex|opencode) ;;
   *) echo "marshal: usage: MARSHAL_CLI=claude|codex|opencode tool/marshal.sh" >&2; exit 2 ;;
 esac
+if [ "$apply" = 1 ] && [ "$cli" = opencode ]; then
+  echo "marshal: apply mode is not supported for opencode yet" >&2
+  exit 2
+fi
 if [ "$cli" != codex ] && ! command -v jq >/dev/null 2>&1; then
   echo "marshal: jq is required for $cli (config JSON); install jq" >&2
   exit 1
@@ -58,6 +93,12 @@ doc="$repo_root/docs/agents/marshal.md"
 prompt_body="$(sed -n '/<!-- marshal:prompt:start -->/,/<!-- marshal:prompt:end -->/p' "$doc" | sed '1d;$d')"
 [ -n "$prompt_body" ] || { echo "marshal: no prompt block in $doc" >&2; exit 1; }
 
+apply_body=""
+if [ "$apply" = 1 ]; then
+  apply_body="$(sed -n '/<!-- marshal:apply:start -->/,/<!-- marshal:apply:end -->/p' "$doc" | sed '1d;$d' | sed "s/{{agent}}/$cli/g")"
+  [ -n "$apply_body" ] || { echo "marshal: no apply block in $doc" >&2; exit 1; }
+fi
+
 prompt="$(mktemp "$state/capture-marshal/prompt.XXXXXX")"
 out="$state/capture-marshal/$(date +%F).md"
 tmp="$out.tmp"
@@ -90,25 +131,53 @@ rm -f "$prompt.vault.body"
 {
   cat "$prompt.vault"
   printf '\n</vault-data>\n\n%s\n' "$prompt_body"
+  [ -z "$apply_body" ] || printf '\n%s\n' "$apply_body"
 } > "$prompt"
 rm -f "$prompt.vault"
 
 run() { timeout -k 10 "${MARSHAL_TIMEOUT:-900}" "$@" 9>&-; }
 
+# Server args, both modes: always explicit, so a user config cannot add
+# --allow-decisions to a read-only run.
+receipts="$state/capture-marshal/receipts"
+server_args=()
+if [ "$apply" = 1 ]; then
+  : > "$receipts"
+  server_args=(--allow-decisions --receipts "$receipts" --max-decisions "$max_decisions")
+fi
+toml_str() { local v="${1//\\/\\\\}"; printf '"%s"' "${v//\"/\\\"}"; }
+
 ok=0
 case "$cli" in
   claude)
-    json="$(jq -nc --arg c "$mcp_bin" '{mcpServers:{capture:{command:$c}}}')"
+    joined="$(IFS=$'\x1f'; echo "${server_args[*]-}")"
+    json="$(jq -nc --arg c "$mcp_bin" --arg s "$joined" \
+      '{mcpServers:{capture:{command:$c,args:(if $s == "" then [] else ($s | split("\u001f")) end)}}}')"
+    allowed="mcp__capture__next_open_captures,mcp__capture__get_capture,mcp__capture__list_project_captures"
+    [ "$apply" = 0 ] || allowed="$allowed,mcp__capture__submit_decision"
     run claude -p --output-format text --tools "" --strict-mcp-config \
       --mcp-config "$json" \
-      --allowedTools "mcp__capture__next_open_captures,mcp__capture__get_capture,mcp__capture__list_project_captures" \
+      --allowedTools "$allowed" \
       --permission-mode dontAsk < "$prompt" > "$tmp" && ok=1
     ;;
   codex)
-    toml_bin="${mcp_bin//\\/\\\\}"
-    toml_bin="${toml_bin//\"/\\\"}"
+    toml_args=""
+    for a in ${server_args[@]+"${server_args[@]}"}; do toml_args="$toml_args${toml_args:+, }$(toml_str "$a")"; done
+    if [ "$apply" = 1 ]; then
+      # Own CODEX_HOME: only the capture server loads, no foreign MCP servers.
+      codex_home="$state/capture-marshal/codex-home"
+      mkdir -p "$codex_home"
+      chmod 700 "$codex_home"
+      ln -sfn "${CODEX_HOME:-$HOME/.codex}/auth.json" "$codex_home/auth.json"
+      # No project trust in this home, so codex would ask to approve each
+      # MCP call, and exec refuses every ask. Only the capture server loads.
+      printf '[mcp_servers.capture]\ncommand = %s\nargs = [%s]\ndefault_tools_approval_mode = "approve"\n' \
+        "$(toml_str "$mcp_bin")" "$toml_args" > "$codex_home/config.toml"
+      export CODEX_HOME="$codex_home"
+    fi
     run codex exec -s read-only --skip-git-repo-check \
-      -c "mcp_servers.capture.command=\"$toml_bin\"" -o "$tmp" - < "$prompt" && ok=1
+      -c "mcp_servers.capture.command=$(toml_str "$mcp_bin")" \
+      -c "mcp_servers.capture.args=[$toml_args]" -o "$tmp" - < "$prompt" && ok=1
     ;;
   opencode)
     agent="${MARSHAL_OPENCODE_AGENT:-marshal}"
@@ -123,6 +192,28 @@ case "$cli" in
       "Follow the attached instructions." < /dev/null > "$tmp" && ok=1
     ;;
 esac
+
+# Audit trail first: the footer comes from the receipts file the server wrote,
+# never from model output, and is kept even when the CLI failed.
+if [ "$apply" = 1 ]; then
+  [ -f "$tmp" ] || : > "$tmp"
+  empty=0
+  [ -s "$tmp" ] || empty=1
+  {
+    printf '\ndecisions submitted: %s of cap %s\n' "$(grep -c . "$receipts" || true)" "$max_decisions"
+    cat "$receipts"
+  } >> "$tmp"
+  if [ "$ok" != 1 ]; then
+    mv "$tmp" "$out"
+    echo "marshal: $cli failed; digest with receipts at $out" >&2
+    exit 1
+  fi
+  if [ "$empty" = 1 ]; then
+    mv "$tmp" "$out"
+    echo "marshal: $cli produced no output; digest with receipts at $out" >&2
+    exit 1
+  fi
+fi
 
 [ "$ok" = 1 ] || { echo "marshal: $cli failed" >&2; exit 1; }
 [ -s "$tmp" ] || { echo "marshal: $cli produced no output" >&2; exit 1; }

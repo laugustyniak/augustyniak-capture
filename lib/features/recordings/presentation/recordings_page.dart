@@ -84,6 +84,8 @@ import '../../shortcuts/domain/hotkey_registrar.dart';
 import '../../shortcuts/domain/shortcut_action.dart';
 import '../../shortcuts/domain/shortcut_link_source.dart';
 import '../../shortcuts/domain/window_presenter.dart';
+import '../../shortcuts/presentation/quick_capture_flow.dart';
+import '../../shortcuts/presentation/quick_capture_panel.dart';
 import '../../shortcuts/presentation/shortcut_link_dispatcher.dart';
 import '../../shortcuts/presentation/shortcuts_coordinator.dart';
 import '../../timer/data/asset_alarm_player.dart';
@@ -96,6 +98,7 @@ import '../../timer/domain/focus_session.dart';
 import '../../timer/presentation/focus_timer_controller.dart';
 import '../../timer/presentation/timer_tab.dart';
 import '../../work_dashboard/presentation/work_dashboard_tab.dart';
+import '../../transcription/domain/live_transcription.dart';
 import '../../transcription/data/audio_splitter.dart';
 import '../../transcription/data/chunked_transcription_service.dart';
 import '../../transcription/data/audio_decoder.dart';
@@ -112,12 +115,14 @@ import '../data/inbox_drainer.dart';
 import '../data/media_picker.dart';
 import '../data/markdown_note_vault.dart';
 import '../domain/capture_session.dart';
+import '../domain/camera_capture.dart';
 import '../domain/screenshot_taker.dart';
 import '../data/plugin_capture_sender.dart';
 import '../data/project_agent_handoff.dart';
 import '../data/command_router.dart';
 import '../data/project_inbox_router.dart';
 import '../data/recordings_repository.dart';
+import '../data/android_camera_capture.dart';
 import '../data/system_screenshot_taker.dart';
 import '../data/system_clipboard_sink.dart';
 import '../data/revisions_repository.dart';
@@ -457,17 +462,25 @@ class _RecordingsPageState extends State<RecordingsPage>
     audioSources = AudioSourcesController(
       service: LinuxAudioSourceService(),
       repository: AudioSourceRepository(),
-      recordingLocked: () => controller.isRecording || controller.isBusy,
+      recordingLocked: () =>
+          controller.isRecording || controller.isStartingRecording,
     );
     controller = RecordingsController(
       repository: repository,
       recordingInput: audioSources.prepareForRecording,
+      // A resolver: a Models change reaches the next take, never a running one.
+      liveTranscription: () => settings.liveTranscriptionService,
       gamificationController: gamification,
       // Desktop only, like the hotkeys that drive it; a phone has its own
       // screenshot gesture and an image upload already takes its result.
       screenshotTaker: _isDesktop
           ? SystemScreenshotTaker()
           : const UnavailableScreenshotTaker(),
+      // Android only: the official plugin has no desktop implementation, and
+      // iOS has not been wired or tested yet.
+      cameraCapture: Platform.isAndroid
+          ? AndroidCameraCapture(navigator: () => Navigator.of(context))
+          : const UnavailableCameraCapture(),
       // The durable record of what was finished, one appended line per capture.
       // Deliberately not derived from `recordings.json`: that index is
       // rewritten wholesale and shrinks on delete, so a history read from it
@@ -552,6 +565,7 @@ class _RecordingsPageState extends State<RecordingsPage>
               projectById: _projectById,
               launcher: launcher,
               sessionsRoot: () => _sessionsRoot,
+              primaryAgent: () => settings.primaryAgent,
             ),
       agentJobs: launcher == null ? null : agentJobs,
       // The fourth way out, and the only one that needs no project: a
@@ -687,6 +701,10 @@ class _RecordingsPageState extends State<RecordingsPage>
       onToggleClipboardHistory: () async {
         if (!mounted) return;
         await _showClipboardHistory(context);
+      },
+      onQuickCapture: () async {
+        if (!mounted) return;
+        await _showQuickCapture(context);
       },
       // The capture screen overlays whichever tab is showing, so a
       // hotkey-started recording is visible immediately. This still runs, so
@@ -1096,11 +1114,16 @@ class _RecordingsPageState extends State<RecordingsPage>
     // the binding ceiling moves with both: `gpt-4o-transcribe` truncates at
     // roughly eight minutes, while whisper-1 only has 25 MB to spend — nearly an
     // hour at 64 kbps, half that at 128.
+    // A live take is written as PCM (16 bits per sample), not AAC, so the
+    // upload ceiling is derived from that bitrate while live is available.
+    final LiveTranscriptionService live = settings.liveTranscriptionService;
     controller.recordingLimit = _audioSplitter.isAvailable
         ? null
         : TranscriptionLimits.forRequest(
             model: settings.activeProfile?.model,
-            audio: settings.audio,
+            audio: live.isAvailable
+                ? settings.audio.copyWith(bitRate: live.sampleRate * 16)
+                : settings.audio,
           );
     controller.enrichmentService = settings.enrichmentService;
     controller.connectionReasoner = settings.enrichmentService is ConnectionReasoner
@@ -1231,6 +1254,42 @@ class _RecordingsPageState extends State<RecordingsPage>
     }
   }
 
+  /// The quick-capture panel. Same overlay window as the clipboard palette, but
+  /// nothing is pasted back, so no paste target is recorded.
+  Future<void> _showQuickCapture(BuildContext context) => showQuickCapture(
+    context: context,
+    windowPresenter: windowPresenter,
+    onSave: (String body) async {
+      try {
+        return await controller.addTextNote(body);
+      } catch (error) {
+        logs.log('Quick capture save failed: $error', level: LogLevel.error);
+        rethrow;
+      }
+    },
+    // The same entry points the hotkeys and the FAB use; the panel starts
+    // nothing itself.
+    dispatch: (QuickCaptureAction action) async {
+      switch (action) {
+        case QuickCaptureAction.voice:
+          await shortcuts.handle(ShortcutAction.toggleRecording);
+        case QuickCaptureAction.screenshot:
+          await shortcuts.handle(ShortcutAction.screenshotCapture);
+        case QuickCaptureAction.screenshotVoice:
+          await shortcuts.handle(ShortcutAction.screenshotWithVoiceComment);
+        case QuickCaptureAction.upload:
+          await shortcuts.handle(ShortcutAction.uploadAudio);
+        case QuickCaptureAction.photo:
+          await controller.capturePhoto();
+        case QuickCaptureAction.video:
+          await controller.captureVideo();
+      }
+    },
+    screenshotAvailable: controller.canCaptureScreenshot,
+    cameraAvailable: controller.canCaptureCamera,
+    voiceAvailable: !controller.isRecording,
+  );
+
   /// Wide enough to stay clear of [Console.compactBreakpoint], so the palette
   /// keeps the list-beside-preview layout instead of collapsing into the phone
   /// arrangement, and short enough to read as a palette rather than a window.
@@ -1240,7 +1299,8 @@ class _RecordingsPageState extends State<RecordingsPage>
     final _CaptureAction? action = await showModalBottomSheet<_CaptureAction>(
       context: context,
       builder: (BuildContext context) => ConsolePaletteScope(
-        builder: (BuildContext context) => _CaptureMenuSheet(),
+        builder: (BuildContext context) =>
+            _CaptureMenuSheet(cameraAvailable: controller.canCaptureCamera),
       ),
     );
     if (action == null || !context.mounted) return;
@@ -1263,6 +1323,10 @@ class _RecordingsPageState extends State<RecordingsPage>
           CaptureType.video,
           chooseGrouping: _chooseUploadGrouping,
         );
+      case _CaptureAction.takePhoto:
+        await controller.capturePhoto();
+      case _CaptureAction.recordVideo:
+        await controller.captureVideo();
     }
   }
 
@@ -1493,6 +1557,8 @@ class _RecordingsPageState extends State<RecordingsPage>
                                   ),
                                     density: settings.queueDensity,
                                     onDensityChanged: settings.setQueueDensity,
+                                    sort: settings.queueSort,
+                                    onSortChanged: settings.setQueueSort,
                                   onAppendRecording: (String id) =>
                                       _startRecording(appendTo: id),
                                   onRecordNew: _startRecording,
@@ -1756,6 +1822,9 @@ class _RecordingsPageState extends State<RecordingsPage>
                           busy: controller.isBusy,
                           onRecord: _startRecording,
                           onOpenCaptureMenu: () => _openCaptureMenu(context),
+                          onRecordWithCamera: controller.canCaptureCamera
+                              ? _recordWithCamera
+                              : null,
                         )
                       : _buildDesktopNavigationBar(),
                 ),
@@ -1794,6 +1863,16 @@ class _RecordingsPageState extends State<RecordingsPage>
       setState(() => navigationIndex = queueIndex);
     }
     await controller.startRecording(appendTo: appendTo);
+  }
+
+  /// A voice note with the camera on: a video capture instead of an audio one.
+  /// Revealed first for the same reason as [_startRecording] — a denied camera
+  /// reports through `controller.error`, which only the Queue renders.
+  Future<void> _recordWithCamera() async {
+    if (navigationIndex != queueIndex) {
+      setState(() => navigationIndex = queueIndex);
+    }
+    await controller.captureVideo(fromVoice: true);
   }
 
   /// The wide shell's navigation. Built from the same [destinations] list the
@@ -1893,7 +1972,14 @@ class _ProfileBadge extends StatelessWidget {
   }
 }
 
-enum _CaptureAction { textNote, audioUpload, imageUpload, videoUpload }
+enum _CaptureAction {
+  textNote,
+  audioUpload,
+  imageUpload,
+  videoUpload,
+  takePhoto,
+  recordVideo,
+}
 
 /// Menu of non-recording capture options, opened from the note button on the
 /// capture dock. Recording audio stays on its own dedicated button.
@@ -1964,7 +2050,9 @@ class _UploadGroupingSheet extends StatelessWidget {
 }
 
 class _CaptureMenuSheet extends StatelessWidget {
-  const _CaptureMenuSheet();
+  const _CaptureMenuSheet({required this.cameraAvailable});
+
+  final bool cameraAvailable;
 
   @override
   Widget build(BuildContext context) {
@@ -2025,6 +2113,22 @@ class _CaptureMenuSheet extends StatelessWidget {
                 'audio track · transcribed',
                 _CaptureAction.videoUpload,
               ),
+              if (cameraAvailable) ...<Widget>[
+                _row(
+                  context,
+                  Icons.photo_camera_outlined,
+                  'Take photo',
+                  'camera · OCR',
+                  _CaptureAction.takePhoto,
+                ),
+                _row(
+                  context,
+                  Icons.videocam_outlined,
+                  'Record video',
+                  'camera · audio track transcribed',
+                  _CaptureAction.recordVideo,
+                ),
+              ],
               const SizedBox(height: 8),
             ],
           ),

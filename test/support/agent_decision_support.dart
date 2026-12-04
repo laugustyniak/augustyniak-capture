@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -91,6 +92,53 @@ class SwitchableRepository extends FakeRecordingsRepository {
     }
     await super.saveAll(recordings);
   }
+}
+
+/// A repository whose writes the test can pause, fail on release, and whose
+/// `loadAll` can be turned unreadable after the first load (#493).
+class HardenedRepository extends SwitchableRepository {
+  HardenedRepository(super.directory, {super.seed});
+
+  /// While set, every `saveAll` counts itself, then waits for this gate.
+  Completer<void>? gate;
+
+  /// Makes a paused save throw once its gate opens.
+  bool failOnRelease = false;
+
+  /// How many saves are currently or were paused at the gate.
+  int pausedSaves = 0;
+
+  /// When true, `loadAll` throws as a torn index would.
+  bool unreadable = false;
+
+  @override
+  Future<List<Recording>> loadAll() async {
+    if (unreadable) {
+      throw const IndexUnreadableException('recordings.json', 'torn');
+    }
+    return super.loadAll();
+  }
+
+  @override
+  Future<void> saveAll(List<Recording> recordings) async {
+    final Completer<void>? g = gate;
+    if (g == null) return super.saveAll(recordings);
+    saveCalls++;
+    pausedSaves++;
+    await g.future;
+    if (failOnRelease) throw const FileSystemException('disk full');
+    saved = List<Recording>.from(recordings);
+  }
+}
+
+/// Yields to the event loop until [condition] holds. Polls the condition,
+/// never a fixed span; throws naming [what] if it never does.
+Future<void> until(bool Function() condition, String what) async {
+  for (int i = 0; i < 100000; i++) {
+    if (condition()) return;
+    await Future<void>.delayed(Duration.zero);
+  }
+  throw StateError('never reached: $what');
 }
 
 /// Where seeded source files live: always a test-owned temp directory, so a

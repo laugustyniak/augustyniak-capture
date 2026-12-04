@@ -28,6 +28,7 @@ import 'backup_section.dart';
 import 'byoc_storage_section.dart';
 import 'command_section.dart';
 import 'enrichment_context_section.dart';
+import 'primary_agent_section.dart';
 import 'settings_controller.dart';
 import 'vault_section.dart';
 import '../../momentum/domain/closure_event.dart';
@@ -753,7 +754,7 @@ class _ConfigTabState extends State<ConfigTab> {
           controller: widget.audioSources!,
           recordingLocked:
               (widget.recordingsController?.isRecording ?? false) ||
-              (widget.recordingsController?.isBusy ?? false),
+              (widget.recordingsController?.isStartingRecording ?? false),
           active: widget.active,
         ),
         const SizedBox(height: 24),
@@ -764,7 +765,10 @@ class _ConfigTabState extends State<ConfigTab> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            InfoRow(label: 'CODEC', value: 'AAC-LC · .m4a (fixed)'),
+            InfoRow(
+              label: 'CODEC',
+              value: 'AAC-LC · .m4a (fixed; WAV PCM when live dictation is on)',
+            ),
             Divider(color: Console.border, height: 22),
             _ChoiceRow<int>(
               label: 'SAMPLE RATE',
@@ -924,6 +928,8 @@ class _ConfigTabState extends State<ConfigTab> {
       ),
       const SizedBox(height: 22),
       CommandSection(controller: widget.controller),
+      const SizedBox(height: 22),
+      PrimaryAgentSection(controller: widget.controller),
       const SizedBox(height: 22),
       ByocStorageSection(controller: widget.controller),
     ];

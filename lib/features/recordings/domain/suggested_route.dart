@@ -41,6 +41,7 @@ class SuggestedRoute {
     this.reason,
     this.auto = true,
     this.ruleId,
+    this.agent,
   });
 
   static const int maxReasonChars = 200;
@@ -55,15 +56,27 @@ class SuggestedRoute {
   /// byte as before.
   final String? ruleId;
 
+  /// The agent id (`AgentKind.name`) a rule proposed; set by R20 only, absent
+  /// otherwise and on every earlier row, with the key out of the JSON then. A
+  /// plain string because this layer does not know `AgentKind`.
+  final String? agent;
+
   /// This suggestion after the user turned it down: same content, user-owned.
   SuggestedRoute dismissed() =>
-      SuggestedRoute(kind: kind, reason: reason, auto: false, ruleId: ruleId);
+      SuggestedRoute(
+        kind: kind,
+        reason: reason,
+        auto: false,
+        ruleId: ruleId,
+        agent: agent,
+      );
 
   Map<String, dynamic> toJson() => <String, dynamic>{
     'kind': kind.name,
     if (reason != null) 'reason': reason,
     'auto': auto,
     if (ruleId != null) 'ruleId': ruleId,
+    if (agent != null) 'agent': agent,
   };
 
   /// Null for anything unreadable, which reads as "never proposed". `auto`
@@ -75,6 +88,7 @@ class SuggestedRoute {
     if (kind == null) return null;
     final Object? reason = json['reason'];
     final Object? ruleId = json['ruleId'];
+    final Object? agent = json['agent'];
     return SuggestedRoute(
       kind: kind,
       reason: reason is String && reason.trim().isNotEmpty
@@ -84,6 +98,7 @@ class SuggestedRoute {
       ruleId: ruleId is String && ruleId.trim().isNotEmpty
           ? ruleId.trim()
           : null,
+      agent: agent is String && agent.trim().isNotEmpty ? agent.trim() : null,
     );
   }
 
@@ -93,10 +108,11 @@ class SuggestedRoute {
       other.kind == kind &&
       other.reason == reason &&
       other.auto == auto &&
-      other.ruleId == ruleId;
+      other.ruleId == ruleId &&
+      other.agent == agent;
 
   @override
-  int get hashCode => Object.hash(kind, reason, auto, ruleId);
+  int get hashCode => Object.hash(kind, reason, auto, ruleId, agent);
 }
 
 /// What the card may draw for a suggestion, after it was re-checked against the
@@ -107,6 +123,8 @@ class SuggestedRouteAction {
     required this.kind,
     this.reason,
     this.agentLabel,
+    this.agentId,
+    this.ruleId,
   });
 
   /// Never [SuggestedRouteKind.none].
@@ -116,4 +134,10 @@ class SuggestedRouteAction {
   /// The agent the handoff sheet will preselect; set only for
   /// [SuggestedRouteKind.agent].
   final String? agentLabel;
+
+  /// The id behind [agentLabel], so the sheet can preselect the same agent.
+  final String? agentId;
+
+  /// The Switchboard rule behind the suggestion, null for the model's own.
+  final String? ruleId;
 }

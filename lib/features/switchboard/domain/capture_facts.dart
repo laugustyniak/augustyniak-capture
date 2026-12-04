@@ -9,6 +9,7 @@ class CaptureFacts {
     required this.projectId,
     required this.availableRouteKinds,
     required this.modelRoute,
+    this.preferredAgent,
   });
 
   /// Null while enrichment has never classified the capture.
@@ -23,6 +24,9 @@ class CaptureFacts {
   /// gave no usable answer.
   final SuggestedRouteKind? modelRoute;
 
+  /// The id of the agent the handoff would default to, or null when none is.
+  final String? preferredAgent;
+
   Map<String, dynamic> toJson() => <String, dynamic>{
     'category': ?category?.name,
     'projectId': ?projectId,
@@ -30,5 +34,6 @@ class CaptureFacts {
       for (final SuggestedRouteKind kind in availableRouteKinds) kind.name,
     ],
     'modelRoute': ?modelRoute?.name,
+    'preferredAgent': ?preferredAgent,
   };
 }

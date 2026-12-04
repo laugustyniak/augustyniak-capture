@@ -99,11 +99,11 @@ void main() {
       );
     });
 
-    test('every define name is documented in CLAUDE.md', () {
+    test('every define name is documented in AGENTS.md', () {
       final String source = File(
         'lib/features/auth/domain/supabase_config.dart',
       ).readAsStringSync();
-      final String guide = File('CLAUDE.md').readAsStringSync();
+      final String guide = File('AGENTS.md').readAsStringSync();
       final Iterable<String> names = RegExp(
         r"String\.fromEnvironment\(\s*'([A-Z0-9_]+)'",
       ).allMatches(source).map((RegExpMatch match) => match.group(1)!);
