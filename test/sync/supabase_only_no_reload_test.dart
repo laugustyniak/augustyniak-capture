@@ -157,7 +157,7 @@ void main() {
       repository: _CountingRepository(dir),
       transcriptionService: const DisabledTranscriptionService(),
       revisionsRepository: revisions,
-      syncTransportResolver: () => transport,
+      syncTransportResolver: (_, _) => transport,
       authGateway: _FakeAuthGateway(),
       projectsRepository: ProjectsRepository(directoryProvider: () async => dir),
       clipboardRepository: LocalJsonClipboardRepository(
