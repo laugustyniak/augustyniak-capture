@@ -6,6 +6,7 @@ import '../../shortcuts/domain/hotkey_binding.dart';
 import '../../shortcuts/domain/shortcut_action.dart';
 import '../../timer/domain/alarm_sound.dart';
 import '../../timer/domain/timer_defaults.dart';
+import 'animation_speed.dart';
 import 'app_theme_mode.dart';
 import 'audio_config.dart';
 import 'provider_profile.dart';
@@ -17,8 +18,10 @@ class AppSettings {
     this.profiles = const <ProviderProfile>[],
     this.activeProfileId,
     this.activeEnrichmentProfileId,
+    this.activeLiveProfileId,
     String? enrichmentInstructions,
     this.soulPath,
+    this.prioritiesPath,
     this.autoCleanup = false,
     this.autoInstruction = true,
     this.asrGlossary = '',
@@ -27,6 +30,7 @@ class AppSettings {
     this.themeMode = AppThemeMode.system,
     this.textScale = defaultTextScale,
     this.queueDensity = QueueDensity.compact,
+    this.animationSpeed = AnimationSpeed.calm,
     this.navRailExpanded = false,
     this.navRailWidth = defaultNavRailWidth,
     this.queueSplitRatio = defaultQueueSplitRatio,
@@ -107,6 +111,7 @@ class AppSettings {
   final List<ProviderProfile> profiles;
   final String? activeProfileId;
   final String? activeEnrichmentProfileId;
+  final String? activeLiveProfileId;
 
   ProviderProfile? get activeProfile {
     final String? id = activeProfileId;
@@ -119,6 +124,15 @@ class AppSettings {
 
   ProviderProfile? get activeEnrichmentProfile {
     final String? id = activeEnrichmentProfileId;
+    if (id == null) return null;
+    for (final ProviderProfile p in profiles) {
+      if (p.id == id) return p;
+    }
+    return null;
+  }
+
+  ProviderProfile? get activeLiveProfile {
+    final String? id = activeLiveProfileId;
     if (id == null) return null;
     for (final ProviderProfile p in profiles) {
       if (p.id == id) return p;
@@ -139,6 +153,12 @@ class AppSettings {
   /// missing or unreadable the typed profile still stands in, so clearing this
   /// is never required to recover.
   final String? soulPath;
+
+  /// A markdown note of the user's current priorities, sent beside the soul and
+  /// recorded (as a count only) with each routing decision. Null means none is
+  /// configured. Device-local, like [soulPath]; only the path is stored, never
+  /// the note's text.
+  final String? prioritiesPath;
 
   /// Whether every finished speech or OCR capture gets a clean-up proposal
   /// (#258). Off by default — it is one more model call per capture — and
@@ -168,6 +188,10 @@ class AppSettings {
   /// Row height in the Queue's master list. Written only when it is not the
   /// default, so a file that never touched it serialises exactly as before.
   final QueueDensity queueDensity;
+
+  /// Speed of the processing scene. Written only when it is not the default,
+  /// so a file that never touched it serialises exactly as before.
+  final AnimationSpeed animationSpeed;
 
   /// Whether the wide shell's rail shows labels (220 px) or icons only
   /// (64 px, the default). Written only when expanded.
@@ -300,10 +324,14 @@ class AppSettings {
     bool clearActiveProfileId = false,
     String? activeEnrichmentProfileId,
     bool clearActiveEnrichmentProfileId = false,
+    String? activeLiveProfileId,
+    bool clearActiveLiveProfileId = false,
     String? enrichmentInstructions,
     bool resetEnrichmentInstructions = false,
     String? soulPath,
     bool clearSoulPath = false,
+    String? prioritiesPath,
+    bool clearPrioritiesPath = false,
     bool? autoCleanup,
     bool? autoInstruction,
     String? asrGlossary,
@@ -314,6 +342,7 @@ class AppSettings {
     double? textScale,
     bool resetTextScale = false,
     QueueDensity? queueDensity,
+    AnimationSpeed? animationSpeed,
     bool? navRailExpanded,
     double? navRailWidth,
     bool resetNavRailWidth = false,
@@ -364,10 +393,16 @@ class AppSettings {
       activeEnrichmentProfileId: clearActiveEnrichmentProfileId
           ? null
           : (activeEnrichmentProfileId ?? this.activeEnrichmentProfileId),
+      activeLiveProfileId: clearActiveLiveProfileId
+          ? null
+          : (activeLiveProfileId ?? this.activeLiveProfileId),
       enrichmentInstructions: resetEnrichmentInstructions
           ? null
           : (enrichmentInstructions ?? _enrichmentInstructions),
       soulPath: clearSoulPath ? null : (soulPath ?? this.soulPath),
+      prioritiesPath: clearPrioritiesPath
+          ? null
+          : (prioritiesPath ?? this.prioritiesPath),
       autoCleanup: autoCleanup ?? this.autoCleanup,
       autoInstruction: autoInstruction ?? this.autoInstruction,
       asrGlossary: asrGlossary ?? this.asrGlossary,
@@ -380,6 +415,7 @@ class AppSettings {
           ? defaultTextScale
           : (textScale != null ? clampTextScale(textScale) : this.textScale),
       queueDensity: queueDensity ?? this.queueDensity,
+      animationSpeed: animationSpeed ?? this.animationSpeed,
       navRailExpanded: navRailExpanded ?? this.navRailExpanded,
       navRailWidth: resetNavRailWidth
           ? defaultNavRailWidth
@@ -443,11 +479,14 @@ class AppSettings {
           .toList(),
       'activeProfileId': activeProfileId,
       'activeEnrichmentProfileId': activeEnrichmentProfileId,
+      'activeLiveProfileId': activeLiveProfileId,
       'audio': audio.toJson(),
       'themeMode': themeMode.name,
       if (textScale != defaultTextScale) 'textScale': textScale,
       if (queueDensity != QueueDensity.compact)
         'queueDensity': queueDensity.name,
+      if (animationSpeed != AnimationSpeed.calm)
+        'animationSpeed': animationSpeed.name,
       if (navRailExpanded) 'navRailExpanded': true,
       if (navRailWidth != defaultNavRailWidth) 'navRailWidth': navRailWidth,
       if (queueSplitRatio != defaultQueueSplitRatio)
@@ -478,6 +517,7 @@ class AppSettings {
       if (_enrichmentInstructions != null)
         'enrichmentInstructions': _enrichmentInstructions,
       if (soulPath != null) 'soulPath': soulPath,
+      if (prioritiesPath != null) 'prioritiesPath': prioritiesPath,
       if (autoCleanup) 'autoCleanup': true,
       if (!autoInstruction) 'autoInstruction': false,
       if (asrGlossary.trim().isNotEmpty) 'asrGlossary': asrGlossary,
@@ -551,6 +591,9 @@ class AppSettings {
       activeEnrichmentProfileId: json['activeEnrichmentProfileId'] is String
           ? json['activeEnrichmentProfileId'] as String
           : null,
+      activeLiveProfileId: json['activeLiveProfileId'] is String
+          ? json['activeLiveProfileId'] as String
+          : null,
       enrichmentInstructions: json['enrichmentInstructions'] is String
           ? json['enrichmentInstructions'] as String
           : null,
@@ -565,6 +608,11 @@ class AppSettings {
           : AppSettings.defaultTextScale,
       queueDensity: QueueDensity.fromName(
         json['queueDensity'] is String ? json['queueDensity'] as String : null,
+      ),
+      animationSpeed: AnimationSpeed.fromName(
+        json['animationSpeed'] is String
+            ? json['animationSpeed'] as String
+            : null,
       ),
       navRailExpanded: json['navRailExpanded'] == true,
       navRailWidth: json['navRailWidth'] is num
@@ -604,6 +652,9 @@ class AppSettings {
           : null,
       soulPath: json['soulPath'] is String
           ? json['soulPath'] as String
+          : null,
+      prioritiesPath: json['prioritiesPath'] is String
+          ? json['prioritiesPath'] as String
           : null,
       vaultPath: json['vaultPath'] is String
           ? json['vaultPath'] as String

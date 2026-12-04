@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../app/ui_kit.dart';
 import '../../../app/version_footer.dart';
@@ -19,6 +19,7 @@ import '../domain/app_settings.dart';
 import '../domain/app_theme_mode.dart';
 import '../domain/audio_config.dart';
 import '../domain/provider_profile.dart';
+import '../domain/animation_speed.dart';
 import '../domain/queue_density.dart';
 import '../domain/token_cipher.dart';
 import 'backup_section.dart';
@@ -30,6 +31,7 @@ import 'vault_section.dart';
 import '../../momentum/domain/closure_event.dart';
 import '../../momentum/presentation/momentum_section.dart';
 import '../../sync/data/e2ee_service.dart';
+import '../../sync/presentation/sync_binding_controller.dart';
 
 /// Categories for organizing configuration settings into dedicated views.
 enum ConfigCategory {
@@ -51,6 +53,7 @@ class ConfigTab extends StatefulWidget {
     required this.controller,
     this.authController,
     this.e2ee,
+    this.syncBinding,
     this.recordingsController,
     required this.storagePath,
     required this.recordingsCount,
@@ -90,6 +93,9 @@ class ConfigTab extends StatefulWidget {
 
   /// Passed through to `AccountSection`; null where Supabase is not configured.
   final E2eeService? e2ee;
+
+  /// Passed through to `AccountSection`; null where Supabase is not configured.
+  final SyncBindingController? syncBinding;
   final RecordingsController? recordingsController;
   final String? storagePath;
   final int recordingsCount;
@@ -364,6 +370,21 @@ class _ConfigTabState extends State<ConfigTab> {
             Text(
               'Row height in the wide Queue list. COMFORTABLE adds a second '
               'summary line. Also on the Queue toolbar.',
+              style: ConsoleText.hint,
+            ),
+            Divider(color: Console.border, height: 22),
+            _ChoiceRow<AnimationSpeed>(
+              label: 'ANIMATION SPEED',
+              value: widget.controller.animationSpeed,
+              options: AnimationSpeed.values,
+              labelFor: (AnimationSpeed speed) => speed.label,
+              onChanged: widget.controller.setAnimationSpeed,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'How fast the orb moves while you dictate and while a capture is '
+              'transcribed or analysed. Every option is slower than the '
+              'original ×1.',
               style: ConsoleText.hint,
             ),
             Divider(color: Console.border, height: 22),
@@ -727,7 +748,10 @@ class _ConfigTabState extends State<ConfigTab> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            InfoRow(label: 'CODEC', value: 'AAC-LC · .m4a (fixed)'),
+            InfoRow(
+              label: 'CODEC',
+              value: 'AAC-LC · .m4a (fixed; WAV PCM when live dictation is on)',
+            ),
             Divider(color: Console.border, height: 22),
             _ChoiceRow<int>(
               label: 'SAMPLE RATE',
@@ -880,7 +904,11 @@ class _ConfigTabState extends State<ConfigTab> {
   List<Widget> _buildSyncCategory(BuildContext context) {
     return <Widget>[
       // Primary cloud block: the account this library will belong to.
-      AccountSection(controller: widget.authController, e2ee: widget.e2ee),
+      AccountSection(
+        controller: widget.authController,
+        e2ee: widget.e2ee,
+        binding: widget.syncBinding,
+      ),
       const SizedBox(height: 22),
       CommandSection(controller: widget.controller),
       const SizedBox(height: 22),

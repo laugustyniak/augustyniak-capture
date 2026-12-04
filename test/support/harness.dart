@@ -1,11 +1,12 @@
 import 'dart:io';
 
 import 'package:audioplayers/audioplayers.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:record/record.dart';
 import 'package:augustyniak_capture/features/command/domain/command_client.dart';
+import 'package:augustyniak_capture/features/command/domain/outcome_review.dart';
 import 'package:augustyniak_capture/features/enrichment/domain/enrichment_context.dart';
 import 'package:augustyniak_capture/features/enrichment/domain/enrichment_service.dart';
 import 'package:augustyniak_capture/features/costs/domain/usage_sink.dart';
@@ -17,6 +18,7 @@ import 'package:augustyniak_capture/features/projects/domain/project.dart';
 import 'package:augustyniak_capture/features/recordings/data/media_picker.dart';
 import 'package:augustyniak_capture/features/recordings/data/recordings_repository.dart';
 import 'package:augustyniak_capture/features/recordings/domain/agent_handoff.dart';
+import 'package:augustyniak_capture/features/recordings/domain/camera_capture.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_category.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_type.dart';
 import 'package:augustyniak_capture/features/recordings/domain/media_opener.dart';
@@ -143,6 +145,9 @@ Future<RecordingsController> buildRecordingsController(
   GamificationController? gamificationController,
   CommandClient commandClient = const DisabledCommandClient(),
   String? Function()? commandBaseUrl,
+  OutcomeSpeaker outcomeSpeaker = const UnavailableOutcomeSpeaker(),
+  AudioRecorder? recorder,
+  CameraCapture cameraCapture = const UnavailableCameraCapture(),
   EnrichmentService enrichmentService = const DisabledEnrichmentService(),
   EnrichmentContextSource enrichmentContextSource =
       const EmptyEnrichmentContextSource(),
@@ -155,7 +160,8 @@ Future<RecordingsController> buildRecordingsController(
     captureRouter: captureRouter,
     agentHandoff: agentHandoff,
     captureSender: captureSender,
-    recorder: FakeRecorder(),
+    recorder: recorder ?? FakeRecorder(),
+    cameraCapture: cameraCapture,
     player: FakePlayer(),
     usageSink: usageSink,
     closureLog: closureLog,
@@ -165,6 +171,7 @@ Future<RecordingsController> buildRecordingsController(
     gamificationController: gamificationController,
     commandClient: commandClient,
     commandBaseUrl: commandBaseUrl,
+    outcomeSpeaker: outcomeSpeaker,
     enrichmentService: enrichmentService,
     enrichmentContextSource: enrichmentContextSource,
   );

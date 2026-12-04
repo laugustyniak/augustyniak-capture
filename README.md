@@ -66,6 +66,16 @@ The app is fully usable with **no** API key. Recording, notes, uploads, storage,
 search, projects and hand-off all work offline. Only transcription, OCR and AI
 titling need an endpoint, and you add that in the UI.
 
+On **GNOME Wayland** no app can grab a key system-wide, so the global hotkeys
+never fire there. Install the app with `tool/deploy.sh`, then let GNOME own the
+keys instead:
+
+```bash
+tool/gnome-shortcuts.sh   # Ctrl+Alt+A/R/N/V/Space -> xdg-open ai.augustyniak.capture://shortcut/<action>
+```
+
+It is safe to run again and leaves your other custom keybindings alone.
+
 <details>
 <summary><b>If <code>flutter run</code> complains about the platform scaffolding</b></summary>
 
@@ -207,7 +217,7 @@ is still being transcribed, and the queue simply grows.
 
 | | Feature | In short |
 | --- | --- | --- |
-| 🎙 | **Capture** | Mic recording (`.m4a`), text note, audio/image/video upload. Global hotkeys `Ctrl+Alt+R` / `Ctrl+Alt+N` / `Ctrl+Alt+A` on desktop. |
+| 🎙 | **Capture** | Mic recording (`.m4a`), text note, audio/image/video upload. Global hotkeys `Ctrl+Alt+R` / `Ctrl+Alt+N` / `Ctrl+Alt+A` on desktop; `Ctrl+Alt+Space` opens a quick-capture panel (text, link or named link). |
 | 🧠 | **Process** | Transcription, LLM-vision OCR for images, video audio track; long audio split automatically on desktop. On-device whisper is optional. |
 | 🏷 | **Enrich** | Title, summary, category, tags and a priority, ranked against your own profile. Never overwrites what you set by hand. |
 | 📤 | **Hand off** | `R` appends the capture to `inbox.md` in its project's repo and takes it off your desk. |

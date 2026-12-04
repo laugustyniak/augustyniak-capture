@@ -87,7 +87,7 @@ CI is **live** (`.github/workflows/ci.yml`) and runs `flutter analyze` + `flutte
 
 ## Architecture
 
-Feature-first layout under `lib/features/<feature>/{domain,data,presentation}`. Twenty features: `recordings`, `projects`, `transcription`, `processing`, `enrichment`, `settings`, `costs`, `logs`, `shortcuts`, `timer`, `clipboard`, `gamification`, `momentum`, `backup`, `command`, `auth`, `sync`, `mcp`, `connections`, `work_dashboard`. No state-management or DI package — plain `ChangeNotifier` + constructor injection. The one thing that is not feature-scoped is `core/database/app_database.dart` — see Persistence.
+Feature-first layout under `lib/features/<feature>/{domain,data,presentation}`. Twenty-one features: `recordings`, `projects`, `transcription`, `processing`, `enrichment`, `settings`, `costs`, `logs`, `shortcuts`, `timer`, `clipboard`, `gamification`, `momentum`, `backup`, `command`, `auth`, `sync`, `mcp`, `connections`, `work_dashboard`, `switchboard`. No state-management or DI package — plain `ChangeNotifier` + constructor injection. The one thing that is not feature-scoped is `core/database/app_database.dart` — see Persistence.
 
 **Deep reference lives under `docs/`, one file per area.** This file carries the invariants — the ordering rules, the durability rules and the seams. Open the matching reference before changing anything in its area; each is written to be read whole.
 
@@ -147,11 +147,11 @@ Neither rule is weakened by the three removal paths (`discardRecording`, `delete
 
 ## The features
 
-Twenty features, eighteen lines — `timer`/`momentum` share one, and so do `connections`/`work_dashboard`. Read the pointer before changing anything in its area.
+Twenty-one features, nineteen lines — `timer`/`momentum` share one, and so do `connections`/`work_dashboard`. Read the pointer before changing anything in its area.
 
 - **`recordings`** — the queue, the capture screen, the editor, the controller that owns the pipeline. `docs/architecture/capture-pipeline.md`, `docs/architecture/ui.md`. External text captures (Siri intent, Android CREATE_NOTE) arrive through an inbox directory drained after load and on resume: `docs/architecture/capture-pipeline.md#inbox-external-capture`.
 - **`processing`** — `Processor` turns a segment's source into text. **The rule to enforce in review: a processor only ever reads the source — never writes, moves or deletes it.** `docs/architecture/processing.md`.
-- **`transcription`** — `TranscriptionService` and the on-device engine behind `ProfileKind.localWhisper`. Long audio has three ceilings and only one of them tells you. `docs/architecture/transcription.md`.
+- **`transcription`** — `TranscriptionService` and the on-device engine behind `ProfileKind.localWhisper`, and the `liveTranscription` seam (streaming WebSocket dictation beside recording, with the batch pipeline as its fallback). Long audio has three ceilings and only one of them tells you. `docs/architecture/transcription.md`.
 - **`enrichment`** — the optional second AI stage: processor output becomes `title`, `category`, `summary`, `tags`, and a `priority` ranked against the user's profile ("soul"). Best-effort and last, after the item is already persisted `completed`; it respects field ownership and never touches `status`. `docs/architecture/enrichment.md`.
 - **`settings`** — provider profiles, and tokens encrypted at rest under a master key in the OS keyring. Transport is **reported, not enforced**. `docs/architecture/settings-security.md`.
 - **`backup`** — the only answer to a mobile reinstall, which deletes the container the recordings live in. A zip merged back in additively; import never overwrites a source. `docs/architecture/backup.md`.
@@ -165,9 +165,10 @@ Twenty features, eighteen lines — `timer`/`momentum` share one, and so do `con
 - **`logs`** — a `ChangeNotifier` ring buffer, newest-first, capacity 500. Read-only view; nothing in the Logs tab mutates recordings.
 - **`auth`** — optional Supabase bootstrap and OS-keyring session storage. Missing config or an unavailable keyring never blocks local capture. The cloud-data transport itself lives in `features/sync/`; the Turso/R2 path it replaced was removed in #202.
 - **`sync`** — Supabase metadata sync: push-then-pull over one version-gated RPC, applied through the controllers' own apply entry points, never a second repository writing underneath them. Runs from SYNC NOW, once at launch and 2 s after a hand edit, only when signed in; media follows through a private Storage bucket, and a download lands only after it hashes to the synced `contentHash`. `docs/architecture/sync.md`.
-- **`mcp`** — a separate, **read-only** stdio MCP server (`bin/capture_mcp.dart`) that lets coding agents search and read captures. SQLite opened `readOnly`, `recordings.db-stale` honoured, no file paths in output, and **no `package:flutter` in its import graph** (a test walks it). Writes belong behind `RecordingsController`, never here. `docs/architecture/mcp.md`.
+- **`mcp`** — a separate stdio MCP server (`bin/capture_mcp.dart`) that lets coding agents search and read captures. It never writes the database: SQLite opened `readOnly`, `recordings.db-stale` honoured, no file paths in output, and **no `package:flutter` in its import graph** (a test walks it). Not purely read-only: with `--allow-decisions`, `submit_decision` writes a file under `decisions/`, an outbox that `DecisionDrainer` hands to `RecordingsController.applyAgentDecision`, the only writer. `docs/architecture/mcp.md`.
 - **`connections`** — the REVIEW CONNECTIONS dialog: the active enrichment model reviews one local day of captures, or every capture not yet marked done, and suggests links. Read-only, ephemeral, costed through the usage sink. `docs/architecture/connections-work-dashboard.md`.
 - **`work_dashboard`** — the WORK tab: a read-only Todoist view beside Capture projects and focus sessions; the token is a read token in the OS keyring. `docs/architecture/connections-work-dashboard.md`.
+- **`switchboard`** — a pure `CapturePolicy` (ordered rule table R10/R20/R30/R80/R90) that runs after enrichment and writes the card's `suggestedRoute` with a `ruleId`, logging every decision to a local `decisions.jsonl`. Shadow mode: a suggestion never launches anything, a policy failure never fails a capture, and it never touches `status` or a source. `docs/architecture/agent-handoff.md`, `docs/plans/2026-11-22-switchboard.md`.
 
 Not feature-scoped: `core/database/app_database.dart` (see Persistence), `core/http/provider_failure.dart`, `core/sync/`.
 
@@ -177,7 +178,7 @@ Not feature-scoped: `core/database/app_database.dart` (see Persistence), `core/h
 
 **`Console`'s colours are getters over mutable global state, which costs one rule that is not optional: a widget that paints a palette colour must not have a `const` constructor.** Flutter skips rebuilding a child `identical` to the previous one, so a `const` widget keeps painting the old theme after a swap — a stale frame no widget test can see. `test/theme_test.dart` scans `lib/` for the residual case, and `prefer_const_constructors_in_immutables` is off in `analysis_options.yaml` for that reason and only that reason.
 
-**Audio format**: AAC-LC `.m4a`, defaults 16 kHz mono 64 kbps. Sample rate, channels and bitrate are user-editable in the Config tab; the **encoder and container are deliberately fixed for mic capture**, so `extensionFor(audioRecording)` is always `m4a`. Uploads keep their own extension — that path does not re-encode.
+**Audio format**: AAC-LC `.m4a`, defaults 16 kHz mono 64 kbps. Sample rate, channels and bitrate are user-editable in the Config tab; the **encoder and container are deliberately fixed for mic capture** at AAC-LC `m4a`, so `extensionFor(audioRecording)` is always `m4a` — with one exception: while a **live dictation profile** is active (`ProfileKind.liveTranscription`), a new take records as **WAV PCM16 mono at the provider's sample rate** (16 kHz; 24 kHz for OpenAI), written by `WavStreamWriter` as the chunks arrive. A fragment appended to an existing capture stays m4a. Uploads keep their own extension — that path does not re-encode. See `docs/architecture/transcription.md#live-dictation`.
 
 The themes, the shell's forms and breakpoints, the navigation tabs, the queue's filters, cards, inline editor and keyboard layer are in `docs/architecture/ui.md`.
 

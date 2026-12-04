@@ -76,6 +76,16 @@ entirely outside Dart.
 - **iOS**: `UIBackgroundModes: audio` in `Info.plist`, and that is the whole of
   it — `record_ios` already sets a `.playAndRecord` session and activates it, so
   the only thing missing was permission to keep running off-screen.
+- **Android camera**: `CAMERA` (beside `RECORD_AUDIO`, which video sound
+  needs) is declared in `AndroidManifest.xml`; the `camera` plugin asks at
+  first use, and a refusal shows the Queue's "Camera permission denied."
+  banner. The plugin's Android implementation is `camera_android_camerax`
+  (CameraX), so it needs the same AGP 8.x / JDK 21 pins as the rest. The
+  official plugin has **no Linux, macOS or Windows implementation**: the
+  dependency still resolves and `flutter build linux` still links, because
+  every camera call sits behind `CameraCapture` and only Android constructs
+  `AndroidCameraCapture`. iOS is not wired (it would need
+  `NSCameraUsageDescription` in `Info.plist`).
 - Verify Android by grepping the **merged** manifest after a build
   (`build/app/intermediates/merged_manifests/.../AndroidManifest.xml`) rather
   than the source one; a service the merge dropped looks identical from here.
@@ -103,9 +113,11 @@ A `key.properties` that exists but is incomplete, or that points at a keystore t
 
 **One entitlement is required anyway, sandbox or no sandbox**: `com.apple.security.files.user-selected.read-only`, in **both** entitlements files. `file_picker` 11 does not rely on the sandbox to enforce it — `FilePickerPlugin.checkEntitlement` calls `SecTaskCopyValueForEntitlement` on its own task and refuses up front, so without the key **every** picker call answers `PlatformException(ENTITLEMENT_NOT_FOUND)`: `pickFiles`, i.e. all three upload capture types, and `getDirectoryPath`, i.e. the project editor's repository-path browse button. It cost the upload path on macOS silently, because nothing in the Dart layer or the test suite can see a check that lives in the signature. Verify it on the built bundle rather than in the file — `codesign -d --entitlements - "build/macos/Build/Products/Debug/Augustyniak Capture.app"` is the same question the plugin asks.
 
+**Screenshot capture needs Screen Recording consent, not an entitlement.** `SystemScreenshotTaker` runs `/usr/sbin/screencapture -i -x` as a child process. With the sandbox off there is no sandbox to inherit, so nothing in the entitlements files is involved — but TCC attributes the capture to the *responsible* process, which is this app, so the consent macOS asks for is **Screen Recording** under the app's name (System Settings → Privacy & Security → Screen & System Audio Recording), not under `screencapture`. Expect the first screenshot to raise that prompt. Until it is granted, the selection still works but the image macOS hands back shows only the wallpaper, the menu bar and this app's own windows — every other window is blanked — so the capture succeeds with a useless picture rather than failing; OCR then reads nothing and the item lands `completed` with little or no text. There is no `Info.plist` usage string for Screen Recording to add. Like the microphone grant, it is keyed to the code signature, so the signing note below applies: an ad-hoc build loses it on every rebuild. **Not yet verified on a signed Release build** — the paragraph is the platform's documented behaviour, not an observation; confirm the prompt and the blanked-window result on the first signed build and correct this if either differs.
+
 **Signing is opt-in per machine, and defaults to ad-hoc.** `CODE_SIGN_IDENTITY` reads `$(LOCAL_SIGN_IDENTITY)`, which `Debug.xcconfig` and `Release.xcconfig` set to `-` and then override from an **untracked** `macos/Runner/Configs/LocalSigning.xcconfig` via `#include?` — the `?` is what keeps a clone without the file building exactly as before. Same shape and same reasoning as `android/key.properties`. `CODE_SIGN_STYLE` must stay `Manual`: with `Automatic` and a non-empty identity Xcode refuses the build outright with _"requires a development team"_, and a self-signed certificate has no team. `test/macos_signing_test.dart` pins all of it, because `flutter create --platforms=macos .` rewrites these files back to the template.
 
-**The Release build has the hardened runtime on** (`ENABLE_HARDENED_RUNTIME = YES` on the Runner target's Release configuration, pinned by `test/macos_signing_test.dart`). It keeps other processes from injecting libraries into the app or attaching a debugger without an entitlement, and enforces library validation. It costs nothing with an ad-hoc or self-signed identity. The one trap: library validation refuses a dylib whose signature does not match the app's, so if the whisper shim is ever copied into `Contents/Frameworks` (`whisper_ffi_engine.dart` looks for it there) it must be signed in the same build — an Xcode copy phase with code-sign-on-copy — and not dropped in afterwards. A build without the shim is unaffected today. The Debug build stays without the runtime so `flutter run` keeps attaching the debugger. Verify on the built bundle: `codesign -d -vv "/Applications/Augustyniak Capture.app" 2>&1 | grep flags` shows `runtime`.
+**The Release build has the hardened runtime on** (`ENABLE_HARDENED_RUNTIME = YES` on the Runner target's Release configuration, pinned by `test/macos_signing_test.dart`). It keeps other processes from injecting libraries into the app or attaching a debugger without an entitlement, and would enforce library validation. **Library validation is switched off again** by `com.apple.security.cs.disable-library-validation` in `Release.entitlements` (pinned by the same test): with an ad-hoc or self-signed identity there is no Team ID, so dyld refuses every embedded framework (`HotKey.framework`, `FlutterMacOS.framework`, plugins) with _"code signature … not valid for use in process: mapping process and mapped file (non-platform) have different Team IDs"_ and the installed app dies at launch — `open` shows nothing, only running the binary directly prints the dyld line. `flutter run` never saw it because Debug has no runtime. Everything in `Contents/Frameworks` is signed by the same build, so nothing foreign loads; if the whisper shim is ever copied there (`whisper_ffi_engine.dart` looks for it) it must still be signed in the same build with a code-sign-on-copy phase. The Debug build stays without the runtime so `flutter run` keeps attaching the debugger. Verify on the built bundle: `codesign -d -vv "/Applications/Augustyniak Capture.app" 2>&1 | grep flags` shows `runtime`.
 
 **Being untracked is exactly why a new worktree signs ad-hoc, and this repo is normally worked from worktrees.** `git worktree add` materialises what is *in the repository*, so `LocalSigning.xcconfig` — deliberately not in it — does not come along, `LOCAL_SIGN_IDENTITY` falls back to `-`, and that worktree's builds are hash-bound strangers again. This is not hypothetical: it is the fourteenth-build story below, reproduced from scratch in a worktree whose only purpose was two unrelated one-line fixes. The launch prompted for the login keychain password, which is precisely the state that once emptied every provider token. Copy the file into each new worktree before the first build, and check the requirement rather than the config, because only the built bundle can answer:
 
@@ -141,10 +153,13 @@ tool/deploy.sh --android  # release APK onto every adb device, `install -r`
 **`tool/deploy-all.sh` (and the `/deploy` project command that runs it) does
 every target in turn**: this host, every attached Android device, and, from
 Linux, the Mac over ssh (`DEPLOY_MAC_HOST`, default `macbook-pro`;
-`DEPLOY_MAC_REPO` for its clone). Each target ends as OK, SKIP or FAIL, so an
+`DEPLOY_MAC_REPO` for its clone, default `~/github/apps/augustyniak-capture`). Each target ends as OK, SKIP or FAIL, so an
 asleep Mac or an absent phone does not stop the others. The Mac builds the
 commit, not the working tree: `HEAD` has to be on `origin`, and it is checked
 out in `.worktrees/deploy` on the Mac so that clone's own checkout never moves.
+A signing config there means the login keychain must be unlocked — an ssh
+session finds it locked, and `tool/deploy.sh` refuses before building:
+`security unlock-keychain ~/Library/Keychains/login.keychain-db` on the Mac.
 **The Android step never uninstalls.** A phone holding a build signed with a
 different key answers `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, and the only way
 past that is an uninstall, which deletes the container and the recordings in it.
@@ -196,6 +211,14 @@ rm -rf build/linux   # after any package or toolchain change: a stale CMake cach
 are explained below. The whisper.cpp `FetchContent` clone in
 `native/CMakeLists.txt` can fail once on a flaky network; rerunning the build
 fixes it.
+
+**Linux on Wayland needs `wl-clipboard` at runtime** (`sudo apt-get install
+wl-clipboard`). The finished transcript and the REWRITE result are copied when
+the job ends, usually while another window has focus, and Mutter drops a GTK
+clipboard write from an unfocused client without an error. On a Wayland
+session `SystemClipboardSink` therefore pipes the text to `wl-copy` (#437).
+Without the binary it falls back to GTK, which works only while the app window
+is focused. X11 sessions are unaffected.
 
 **Linux builds need `keybinder-3.0` installed first.** `hotkey_manager` (global
 shortcuts) links against it, and without it `flutter build linux` aborts at

@@ -158,13 +158,14 @@ Recording _row({
   SuggestedRoute? suggestion,
   bool auto = false,
   bool noProject = false,
+  String projectId = 'a',
 }) => Recording(
   id: 'rec-1',
   filePath: '/tmp/rec-1.m4a',
   createdAt: DateTime.utc(2026, 9, 21, 8),
   durationMs: 1,
   status: RecordingStatus.completed,
-  projectId: noProject ? null : 'a',
+  projectId: noProject ? null : projectId,
   projectAuto: auto,
   suggestedRoute: suggestion,
 );
@@ -254,6 +255,62 @@ void main() {
         isFalse,
       );
       expect(SyncRowCodec.recordingFromRow(plain)!.suggestedRoute, isNull);
+    });
+  });
+
+  group('SuggestedRoute.ruleId', () {
+    test('legacy JSON: ruleId omitted when null, byte for byte', () {
+      final Map<String, dynamic> legacy = <String, dynamic>{
+        'kind': 'command',
+        'reason': 'needs an agent',
+        'auto': true,
+      };
+      final SuggestedRoute? loaded = SuggestedRoute.fromJson(legacy);
+      expect(jsonEncode(loaded!.toJson()), jsonEncode(legacy));
+      expect(loaded.toJson().containsKey('ruleId'), isFalse);
+    });
+
+    test('ruleId round-trips', () {
+      final Map<String, dynamic> json = <String, dynamic>{
+        'kind': 'command',
+        'reason': 'bound project',
+        'auto': true,
+        'ruleId': 'R10',
+      };
+      final SuggestedRoute? loaded = SuggestedRoute.fromJson(json);
+      expect(loaded!.toJson()['ruleId'], 'R10');
+      expect(jsonEncode(loaded.toJson()), jsonEncode(json));
+      // And through a whole row, as the index stores it.
+      final Map<String, dynamic> row = _row().toJson()
+        ..['suggestedRoute'] = json;
+      expect(
+        Recording.fromJson(row).toJson()['suggestedRoute'],
+        containsPair('ruleId', 'R10'),
+      );
+    });
+
+    test('dismissed() keeps ruleId', () {
+      final SuggestedRoute loaded = SuggestedRoute.fromJson(<String, dynamic>{
+        'kind': 'agent',
+        'auto': true,
+        'ruleId': 'R20',
+      })!;
+      final Map<String, dynamic> json = loaded.dismissed().toJson();
+      expect(json['ruleId'], 'R20');
+      expect(json['auto'], isFalse);
+    });
+
+    test('equality includes ruleId', () {
+      SuggestedRoute? build(String? ruleId) =>
+          SuggestedRoute.fromJson(<String, dynamic>{
+            'kind': 'file',
+            'auto': true,
+            'ruleId': ?ruleId,
+          });
+      expect(build('R30'), build('R30'));
+      expect(build('R30').hashCode, build('R30').hashCode);
+      expect(build('R30'), isNot(build('R80')));
+      expect(build('R30'), isNot(build(null)));
     });
   });
 
@@ -642,6 +699,26 @@ void main() {
         SuggestedRouteKind.agent,
       });
     });
+
+    test(
+      'a user-owned project offers only its own kinds, never the union',
+      () async {
+        // The capture sits on 'b' (inbox only) by the user's choice, so the
+        // model cannot move it: 'a' being Command-bound with an agent must not
+        // widen what is offered for it.
+        final _Enrichment enrichment = _Enrichment(const EnrichmentResult());
+        final RecordingsController c = await seeded(
+          _row(projectId: 'b'),
+          result: const EnrichmentResult(),
+          source: _Source(twoProjects),
+          enrichment: enrichment,
+        );
+        await reEnrich(c);
+        expect(enrichment.lastContext!.routeKinds, <SuggestedRouteKind>[
+          SuggestedRouteKind.file,
+        ]);
+      },
+    );
 
     test('a kind valid only for the project it moves to is kept', () async {
       final RecordingsController c = await seeded(

@@ -1,8 +1,9 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../app/ui_kit.dart';
 import '../../projects/data/native_agent_jobs.dart';
 import '../../settings/domain/queue_density.dart';
+import '../../transcription/data/transcription_service.dart';
 import '../domain/capture_type.dart';
 import '../domain/recording.dart';
 import 'agent_runs.dart';
@@ -71,7 +72,10 @@ class QueueListRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool comfortable = density == QueueDensity.comfortable;
-    final bool failed = recording.status == RecordingStatus.failed;
+    // Silence is a failed capture (retryable) but not an error to look at.
+    final bool failed =
+        recording.status == RecordingStatus.failed &&
+        recording.error?.trim() != noSpeechMessage;
     final bool processing =
         isEnriching || recording.status == RecordingStatus.transcribing;
     final TextStyle monoStyle = ConsoleText.cardMeta.copyWith(
@@ -148,6 +152,13 @@ class QueueListRow extends StatelessWidget {
                                 color: failed ? Console.redSoft : Console.muted,
                               ),
                             ),
+                            // The one running stage a row can show without
+                            // opening the capture: the pulse dot says it is
+                            // moving, this says it is the row to watch.
+                            if (processing) ...<Widget>[
+                              const SizedBox(height: 6),
+                              ScanLine(height: 2),
+                            ],
                           ],
                         ),
                       ),
@@ -218,6 +229,12 @@ class QueueListRow extends StatelessWidget {
   /// The summary when there is one; otherwise the stage the capture is in, so
   /// an un-enriched row still says something a neighbour does not.
   String _secondLine() {
+    final String line = _stageOrText();
+    final String? schedule = scheduleLabelFor(recording, DateTime.now());
+    return schedule == null ? line : '$schedule · $line';
+  }
+
+  String _stageOrText() {
     if (isEnriching) return analyzingLine;
     switch (recording.status) {
       case RecordingStatus.saved:
