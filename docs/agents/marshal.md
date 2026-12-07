@@ -110,8 +110,15 @@ MARSHAL_CLI=claude tool/marshal.sh --apply [--max-decisions N]
 ```
 
 `--apply` is supported for `claude` and `codex`. `opencode` with `--apply`
-exits 2: opencode ignores a per-run MCP override and loads every server in the
-user config, so a capture-only run cannot be enforced.
+exits 2 before anything is created, because a capture-only tool set cannot be
+enforced for it. The opencode CLI (probed on 2.4.1) talks to a persistent
+background server that loaded its config when it started, so a client-side
+`XDG_CONFIG_HOME`, `OPENCODE_CONFIG` or `OPENCODE_CONFIG_CONTENT` changes
+nothing: every MCP server in the user's config stays available. The only
+isolation that works is a private `opencode serve` started with its own config
+home and checked with `opencode mcp list --server`. The runner would have to
+start, poll and kill that server itself. That wrapper is not built; see #496
+for the probe and the acceptance criteria it would need.
 
 | Flag or variable | Default | Meaning |
 | :--- | :--- | :--- |
