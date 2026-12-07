@@ -70,6 +70,14 @@ void main() {
   });
 
   tearDown(() async {
+    // A supervisor that is still running writes its last markers into the
+    // directory being deleted, and the recursive delete then fails with
+    // "Directory not empty". Stop and outwait every one first.
+    if (await jobsRoot.exists()) {
+      await for (final FileSystemEntity job in jobsRoot.list()) {
+        if (job is Directory) await _stopSupervisor(job);
+      }
+    }
     if (await temp.exists()) await temp.delete(recursive: true);
   });
 
@@ -890,6 +898,40 @@ Future<void> _pollFile(File file) async {
     await Future<void>.delayed(const Duration(milliseconds: 20));
   }
   throw StateError('Timed out waiting for ${file.path}');
+}
+
+/// Stops the job's detached supervisor, if it is still running, and polls
+/// until it has exited. `exit-code` is not its last write — `status` follows —
+/// so waiting on any one marker still races tearDown's delete. The supervisor
+/// ignores TERM and finishes writing its markers once its children are gone;
+/// it is started detached, so init reaps it and `ps` stops listing it as soon
+/// as it exits.
+Future<void> _stopSupervisor(Directory job) async {
+  final File identity = File(p.join(job.path, 'identity.json'));
+  if (!await identity.exists()) return;
+  final Map<String, dynamic> ids =
+      jsonDecode(await identity.readAsString()) as Map<String, dynamic>;
+  // Only a live process whose command line names this job directory is ours:
+  // some tests write a placeholder identity whose pid may belong to an
+  // unrelated process on the machine, and that one must never be signalled.
+  Future<bool> alive() async {
+    final ProcessResult ps = await Process.run('ps', <String>[
+      '-o',
+      'command=',
+      '-p',
+      '${ids['pid']}',
+    ]);
+    return ps.exitCode == 0 && (ps.stdout as String).contains(job.path);
+  }
+
+  if (!await alive()) return;
+  await Process.run('kill', <String>['-TERM', '--', '-${ids['pgid']}']);
+  final DateTime deadline = DateTime.now().add(const Duration(seconds: 10));
+  while (DateTime.now().isBefore(deadline)) {
+    if (!await alive()) return;
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
+  throw StateError('Timed out waiting for supervisor ${ids['pid']} to exit');
 }
 
 Future<String> _mode(String path) async {
