@@ -426,7 +426,11 @@ class SyncEngine {
       required int pulledBefore,
       required int tombstonesBefore,
       required int conflictsBefore,
+      required int downgradedBefore,
     }) {
+      // A row refused as a downgrade was not applied: it is already counted
+      // in `downgraded`, and "server version noted" would misreport it.
+      if (out.downgraded > downgradedBefore) return;
       final String id = SyncRowCodec.rowId(table, row);
       if (!out.details.any(
         (SyncConflictDetail detail) =>
@@ -454,6 +458,7 @@ class SyncEngine {
         final int pulledBefore = out.pulled;
         final int tombstonesBefore = out.tombstones;
         final int conflictsBefore = out.conflicts;
+        final int downgradedBefore = out.downgraded;
         try {
           await apply(row);
         } catch (_) {
@@ -465,6 +470,7 @@ class SyncEngine {
               pulledBefore: pulledBefore,
               tombstonesBefore: tombstonesBefore,
               conflictsBefore: conflictsBefore,
+              downgradedBefore: downgradedBefore,
             );
           }
           rethrow;
@@ -474,6 +480,7 @@ class SyncEngine {
           pulledBefore: pulledBefore,
           tombstonesBefore: tombstonesBefore,
           conflictsBefore: conflictsBefore,
+          downgradedBefore: downgradedBefore,
         );
       }
     }
