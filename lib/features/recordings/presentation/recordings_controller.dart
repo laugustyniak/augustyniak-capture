@@ -2968,8 +2968,9 @@ class RecordingsController extends ChangeNotifier {
   /// producer retrying after a crash). A failure to enqueue after the persist
   /// still returns true: it is logged and surfaced through [error], because a
   /// retry on false would save the note twice. False means nothing was saved:
-  /// busy, recording, empty, or a failure before the persist. [id] lets an inbox file's
-  /// name become the capture's id, which makes re-ingestion idempotent.
+  /// busy, recording, empty, or a failure before the persist. [id] lets an
+  /// inbox file's name become the capture's id, which makes re-ingestion
+  /// idempotent.
   Future<bool> addTextNote(
     String body, {
     String? appendTo,
