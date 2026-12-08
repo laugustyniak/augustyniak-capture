@@ -24,9 +24,9 @@ abstract class WindowPresenter {
   /// is open, so it is safe to call from a `finally` that races a caller which
   /// already closed it.
   ///
-  /// Deliberately does **not** re-raise the window: the entry is about to be
-  /// pasted into the application that had focus before, and pulling ours
-  /// forward again is precisely what this whole path exists to avoid.
+  /// Also restores the visibility [enterOverlay] found (hidden or minimised
+  /// again) and hands focus back to the application that had it, so a paste
+  /// or a screenshot that follows lands there, not on our window.
   Future<void> exitOverlay();
 }
 
