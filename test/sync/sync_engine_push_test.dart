@@ -366,7 +366,7 @@ void main() {
         SyncSnapshot(recordings: [recording(id: 'a', transcript: 'mine, edited')]),
       );
 
-      expect(r.downgraded, isPositive);
+      expect(r.downgraded, 1);
       expect(r.conflictDetails, isEmpty);
       expect(bookkeeping.loadTable('recordings')['a']!.serverVersion, 1);
     });
