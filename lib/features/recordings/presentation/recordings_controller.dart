@@ -2652,7 +2652,7 @@ class RecordingsController extends ChangeNotifier {
       // Processing is a separate step and starts only after durable save.
       // Enqueue for background processing and return; the drain loop runs the
       // job off the capture lock so it never blocks the next capture.
-      await _enqueueProcessing(saved.id);
+      await _enqueueAfterPersist(saved.id);
     } catch (exception) {
       _error = exception.toString();
       _logSink.log(
@@ -2968,11 +2968,14 @@ class RecordingsController extends ChangeNotifier {
   /// travels the same persist-then-process path as every other capture, and a
   /// failure never deletes the source.
   ///
-  /// Returns true only once the note is persisted and enqueued — or, when [id]
-  /// is given and a row with that id already exists, without writing anything
-  /// (an external producer retrying after a crash). False means nothing was
-  /// saved: busy, recording, empty, or a failure. [id] lets an inbox file's
-  /// name become the capture's id, which makes re-ingestion idempotent.
+  /// Returns true once the note is persisted — or, when [id] is given and a row
+  /// with that id already exists, without writing anything (an external
+  /// producer retrying after a crash). A failure to enqueue after the persist
+  /// still returns true: it is logged and surfaced through [error], because a
+  /// retry on false would save the note twice. False means nothing was saved:
+  /// busy, recording, empty, or a failure before the persist. [id] lets an
+  /// inbox file's name become the capture's id, which makes re-ingestion
+  /// idempotent.
   Future<bool> addTextNote(
     String body, {
     String? appendTo,
@@ -3177,7 +3180,7 @@ class RecordingsController extends ChangeNotifier {
 
     // Enqueue for background processing and return; the drain loop runs the
     // job off the capture lock so it never blocks the next capture.
-    await _enqueueProcessing(saved.id);
+    await _enqueueAfterPersist(saved.id);
     return id;
   }
 
@@ -3238,7 +3241,7 @@ class RecordingsController extends ChangeNotifier {
       recordingId: saved.id,
     );
 
-    await _enqueueProcessing(saved.id);
+    await _enqueueAfterPersist(saved.id);
   }
 
   /// Copy one picked file in as the next fragment of [parentId].
