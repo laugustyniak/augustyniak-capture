@@ -36,6 +36,7 @@ class SupabaseMediaStore implements MediaObjectStore {
       return await call();
     } on StorageException catch (error) {
       if (_isTransport(error)) throw const MediaStoreUnreachableException();
+      if (_isRateLimited(error)) throw const MediaRateLimitedException();
       rethrow;
     } on http.ClientException {
       throw const MediaStoreUnreachableException();
@@ -46,6 +47,11 @@ class SupabaseMediaStore implements MediaObjectStore {
 
   static bool _isTransport(StorageException error) =>
       _transportFailures.contains(error.statusCode);
+
+  /// `storage_client` keeps no response headers, so `Retry-After` is not
+  /// reachable here and the run falls back to its own backoff.
+  static bool _isRateLimited(StorageException error) =>
+      error.statusCode == '429';
 
   @override
   Future<bool> exists(String key) => _reach(() => _bucket.exists(_path(key)));
@@ -67,6 +73,7 @@ class SupabaseMediaStore implements MediaObjectStore {
           if (error.statusCode == '409' || error.error == 'Duplicate') {
             throw const MediaObjectExistsException();
           }
+          if (_isRateLimited(error)) throw const MediaRateLimitedException();
           rethrow;
         }
       });
@@ -84,6 +91,7 @@ class SupabaseMediaStore implements MediaObjectStore {
       }
     } on StorageException catch (error) {
       if (_isTransport(error)) throw const MediaStoreUnreachableException();
+      if (_isRateLimited(error)) throw const MediaRateLimitedException();
       rethrow;
     } on http.ClientException {
       throw const MediaStoreUnreachableException();

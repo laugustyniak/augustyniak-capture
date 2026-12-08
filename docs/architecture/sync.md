@@ -499,6 +499,14 @@ that are still not absolute):
 | absent | absent | `waiting` — the capturing device has not uploaded yet; not a failure |
 | absent | present | download → non-empty **and** sha256 = the synced `contentHash` → `.part` beside the target, flushed → the row still exists (`stillWanted`) → renamed → `downloaded`; otherwise `rejected`, nothing written |
 
+A 429 is the one error waited out in place: `SupabaseMediaStore` maps it to
+`MediaRateLimitedException`, and `MediaSyncService` retries that transfer up
+to 4 attempts with 1 s, 2 s, 4 s waits (a `retryAfter`, when a store has one,
+replaces the wait; none is capped above 30 s). The loop does not move on while
+it waits. A transfer still limited after the last attempt counts `rateLimited`
+(summary: `N transfers rate limited (HTTP 429)`), apart from `failed`, and
+fails the slot. The delay is injected, so tests record it instead of waiting.
+
 A transfer that throws is counted `failed` and the pass moves on, so one
 object the server refuses (a size limit, a bad key) never holds back every
 older capture behind it; only an unreachable store or a timeout ends the pass.

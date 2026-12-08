@@ -107,6 +107,98 @@ void main() {
     expect(store.objects, isEmpty, reason: 'the bucket is write-once');
   });
 
+
+  group('a rate-limited transfer', () {
+    late List<Duration> delays;
+    Future<void> record(Duration d) async => delays.add(d);
+    setUp(() => delays = <Duration>[]);
+
+    MediaSyncService service(MediaObjectStore s) =>
+        MediaSyncService(store: s, delay: record);
+
+    test('backs off and succeeds within the same run', () async {
+      await File(p.join(dir.path, 'r1.m4a')).writeAsBytes(audio);
+      final _RateLimitedStore limited = _RateLimitedStore(store, times: 2);
+
+      final MediaSyncResult result = await service(limited).sync(
+        <MediaSyncJob>[job('r1.m4a', hash: hashOf(audio))],
+        downloadRoot: dir.path,
+      );
+
+      expect(result.uploaded, 1);
+      expect(result.success, isTrue);
+      expect(delays, <Duration>[
+        const Duration(seconds: 1),
+        const Duration(seconds: 2),
+      ]);
+    });
+
+    test('honours Retry-After, capped', () async {
+      await File(p.join(dir.path, 'r1.m4a')).writeAsBytes(audio);
+      final _RateLimitedStore limited = _RateLimitedStore(
+        store,
+        times: 1,
+        retryAfter: const Duration(hours: 1),
+      );
+
+      await service(limited).sync(<MediaSyncJob>[
+        job('r1.m4a', hash: hashOf(audio)),
+      ], downloadRoot: dir.path);
+
+      expect(delays, <Duration>[MediaSyncService.maxBackoff]);
+    });
+
+    test('a download that was limited still lands only on a hash match',
+        () async {
+      store.objects['captures/r1/r1.m4a'] = audio;
+      final _RateLimitedStore limited = _RateLimitedStore(store, times: 1);
+
+      final MediaSyncResult result = await service(limited).sync(
+        <MediaSyncJob>[job('r1.m4a', hash: hashOf(audio))],
+        downloadRoot: dir.path,
+      );
+
+      expect(result.downloaded, 1);
+      expect(await File(p.join(dir.path, 'r1.m4a')).readAsBytes(), audio);
+    });
+
+    test('gives up after a bounded number of attempts and says so', () async {
+      await File(p.join(dir.path, 'r1.m4a')).writeAsBytes(audio);
+      await File(p.join(dir.path, 'r2.m4a')).writeAsBytes(audio);
+      final _RateLimitedStore limited = _RateLimitedStore(store, times: 1000);
+
+      final MediaSyncResult result = await service(limited).sync(
+        <MediaSyncJob>[
+          job('r1.m4a', hash: hashOf(audio)),
+          job('r2.m4a', hash: hashOf(audio)),
+        ],
+        downloadRoot: dir.path,
+      );
+
+      expect(result.rateLimited, 2);
+      expect(result.failed, 0);
+      expect(result.success, isFalse);
+      expect(result.failureReason, contains('2 transfers rate limited'));
+      expect(result.failureReason, isNot(contains('StorageException')));
+      expect(limited.calls, 2 * MediaSyncService.maxAttempts);
+      expect(delays.length, 2 * (MediaSyncService.maxAttempts - 1));
+    });
+
+    test('any other error is not retried', () async {
+      await File(p.join(dir.path, 'r1.m4a')).writeAsBytes(audio);
+      final _FailingFirstStore failing = _FailingFirstStore(store);
+
+      final MediaSyncResult result = await service(failing).sync(
+        <MediaSyncJob>[job('r1.m4a', hash: hashOf(audio))],
+        downloadRoot: dir.path,
+      );
+
+      expect(result.failed, 1);
+      expect(result.rateLimited, 0);
+      expect(delays, isEmpty);
+    });
+  });
+
   test('one failing transfer is counted and the pass goes on', () async {
     store.objects['captures/r1/r2.m4a'] = audio;
     final _FailingFirstStore failing = _FailingFirstStore(store);
@@ -536,4 +628,30 @@ class _RecordingLog implements LogSink {
     LogLevel level = LogLevel.info,
     String? recordingId,
   }) => lines.add((level, message, recordingId));
+}
+
+/// Answers 429 on `exists` for the first [times] calls, then delegates.
+class _RateLimitedStore implements MediaObjectStore {
+  _RateLimitedStore(this.inner, {required this.times, this.retryAfter});
+
+  final MediaObjectStore inner;
+  final int times;
+  final Duration? retryAfter;
+  int calls = 0;
+
+  @override
+  Future<bool> exists(String key) async {
+    if (calls++ < times) {
+      throw MediaRateLimitedException(retryAfter: retryAfter);
+    }
+    return inner.exists(key);
+  }
+
+  @override
+  Future<void> upload(String key, File source, {required String sha256}) =>
+      inner.upload(key, source, sha256: sha256);
+
+  @override
+  Stream<List<int>> download(String key, {required int maxBytes}) =>
+      inner.download(key, maxBytes: maxBytes);
 }

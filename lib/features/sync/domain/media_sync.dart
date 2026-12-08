@@ -113,6 +113,18 @@ class MediaStoreUnreachableException implements Exception {
   const MediaStoreUnreachableException();
 }
 
+/// The store answered HTTP 429. The one failure a run waits out and retries:
+/// the object is fine, the server only asked for a slower pace. [retryAfter]
+/// is the server's `Retry-After` when the store could read one.
+class MediaRateLimitedException implements Exception {
+  const MediaRateLimitedException({this.retryAfter});
+
+  final Duration? retryAfter;
+
+  @override
+  String toString() => 'Storage rate limit (HTTP 429)';
+}
+
 class MediaSyncResult {
   const MediaSyncResult({
     this.uploaded = 0,
@@ -122,6 +134,7 @@ class MediaSyncResult {
     this.unverifiable = 0,
     this.rejected = 0,
     this.failed = 0,
+    this.rateLimited = 0,
     this.failureReason,
   });
 
@@ -148,9 +161,17 @@ class MediaSyncResult {
   /// Transfers that threw. Each is counted and the pass moves on, so one
   /// object the server refuses never holds back every older capture.
   final int failed;
+
+  /// Transfers still answered 429 after every attempt. Counted apart from
+  /// [failed]: the object is fine and the next run is likely to move it.
+  final int rateLimited;
   final String? failureReason;
 
-  bool get success => failureReason == null && rejected == 0 && failed == 0;
+  bool get success =>
+      failureReason == null &&
+      rejected == 0 &&
+      failed == 0 &&
+      rateLimited == 0;
 }
 
 /// One segment source: where it lives on this device and what its bytes
@@ -209,9 +230,24 @@ class MediaSyncService {
     this.stillWanted,
     this.log = const NoopLogSink(),
     this.mayReadPlaintext,
+    this.delay = _realDelay,
   });
 
   final MediaObjectStore store;
+
+  /// Waits out a 429 backoff. Injected so tests record the requested spans.
+  final Future<void> Function(Duration) delay;
+
+  static Future<void> _realDelay(Duration d) => Future<void>.delayed(d);
+
+  /// Attempts per transfer when the store answers 429, the first included.
+  static const int maxAttempts = 4;
+
+  /// Wait before the second attempt; doubles for each one after.
+  static const Duration baseBackoff = Duration(seconds: 1);
+
+  /// Ceiling for any single wait, a server `Retry-After` included.
+  static const Duration maxBackoff = Duration(seconds: 30);
 
   /// Whether an object that does not open as sealed may be read raw for
   /// [job]. `content_hash` travels unauthenticated, so a hash match alone
@@ -246,6 +282,7 @@ class MediaSyncService {
     int unverifiable = 0;
     int rejected = 0;
     int failed = 0;
+    int rateLimited = 0;
     Object? lastError;
 
     MediaSyncResult result([String? failureReason]) => MediaSyncResult(
@@ -256,13 +293,14 @@ class MediaSyncService {
       unverifiable: unverifiable,
       rejected: rejected,
       failed: failed,
+      rateLimited: rateLimited,
       failureReason: failureReason,
     );
 
     try {
       for (final MediaSyncJob job in jobs) {
         try {
-          switch (await _transfer(job, downloadRoot)) {
+          switch (await _transferWithBackoff(job, downloadRoot)) {
             case _Outcome.uploaded:
               uploaded++;
             case _Outcome.downloaded:
@@ -283,6 +321,13 @@ class MediaSyncService {
           rethrow;
         } on MediaStoreUnreachableException {
           rethrow;
+        } on MediaRateLimitedException {
+          rateLimited++;
+          _note(
+            job,
+            'Storage: ${job.key} still rate limited after $maxAttempts '
+            'attempts',
+          );
         } catch (error) {
           failed++;
           lastError = error;
@@ -300,6 +345,9 @@ class MediaSyncService {
       <String>[
         if (rejected > 0)
           '$rejected download${rejected == 1 ? '' : 's'} failed verification',
+        if (rateLimited > 0)
+          '$rateLimited transfer${rateLimited == 1 ? '' : 's'} rate limited '
+              '(HTTP 429)',
         if (failed > 0)
           '$failed transfer${failed == 1 ? '' : 's'} failed '
               '(${lastError.runtimeType})',
@@ -353,6 +401,32 @@ class MediaSyncService {
         'not sealed, accepted only if it hashes to the contentHash',
       );
       yield* s.downloadUnsealed(job.key, maxBytes: ceiling);
+    }
+  }
+
+  /// Only a 429 is retried, and in place: the loop does not move to the next
+  /// object while this one backs off, so the whole run slows down with it.
+  /// A transfer is restartable as a whole — a download's `.part` is removed on
+  /// the way out and the hash check runs on every attempt.
+  Future<_Outcome> _transferWithBackoff(
+    MediaSyncJob job,
+    String downloadRoot,
+  ) async {
+    for (int attempt = 1; ; attempt++) {
+      try {
+        return await _transfer(job, downloadRoot);
+      } on MediaRateLimitedException catch (limited) {
+        if (attempt >= maxAttempts) rethrow;
+        final Duration wanted =
+            limited.retryAfter ?? baseBackoff * (1 << (attempt - 1));
+        final Duration wait = wanted > maxBackoff ? maxBackoff : wanted;
+        _note(
+          job,
+          'Storage: ${job.key} rate limited, retrying in ${wait.inSeconds}s '
+          '(attempt $attempt of $maxAttempts)',
+        );
+        await delay(wait);
+      }
     }
   }
 
