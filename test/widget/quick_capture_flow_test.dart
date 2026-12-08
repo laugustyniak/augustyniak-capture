@@ -108,4 +108,71 @@ void main() {
     expect(log, <String>['enter', 'exit', 'dispatch:voice']);
     expect(flowError, isA<StateError>());
   });
+
+  testWidgets(
+    'AC-507 screenshot: a hidden window is hidden again before the capture',
+    (tester) async {
+      final _HiddenWindowPresenter presenter = _HiddenWindowPresenter(log);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (BuildContext context) => TextButton(
+                onPressed: () => showQuickCapture(
+                  context: context,
+                  windowPresenter: presenter,
+                  onSave: (String body) async => true,
+                  dispatch: (QuickCaptureAction a) async =>
+                      log.add('dispatch:${a.name}:hidden=${presenter.hidden}'),
+                  screenshotAvailable: true,
+                  cameraAvailable: true,
+                  voiceAvailable: true,
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      expect(presenter.hidden, isFalse);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyS);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump(const Duration(milliseconds: 20));
+      await tester.pump(const Duration(milliseconds: 20));
+
+      // The panel is gone and the window hidden, but the compositor has not
+      // had its settle time yet.
+      expect(log, <String>['enter', 'exit']);
+
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(log, <String>['enter', 'exit', 'dispatch:screenshot:hidden=true']);
+    },
+  );
+}
+
+/// A presenter for a window that was hidden before the overlay: [exitOverlay]
+/// hides it again, as `SystemWindowPresenter` does.
+class _HiddenWindowPresenter implements WindowPresenter {
+  _HiddenWindowPresenter(this.log);
+  final List<String> log;
+  bool hidden = true;
+
+  @override
+  Future<void> present() async => hidden = false;
+
+  @override
+  Future<void> enterOverlay(Size size) async {
+    log.add('enter');
+    hidden = false;
+  }
+
+  @override
+  Future<void> exitOverlay() async {
+    log.add('exit');
+    hidden = true;
+  }
 }

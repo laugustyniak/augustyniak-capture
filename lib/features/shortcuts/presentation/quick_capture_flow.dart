@@ -7,6 +7,10 @@ import 'quick_capture_panel.dart';
 /// Wide and tall enough for the field, the optional Name row and the strip.
 const Size quickCaptureOverlaySize = Size(560, 320);
 
+/// How long to wait after the overlay is gone before a screenshot is taken, so
+/// the compositor has dropped the panel's last frame.
+const Duration _screenshotSettleDelay = Duration(milliseconds: 80);
+
 /// Opens the quick-capture panel as an overlay and, when the user picked a
 /// capture from its strip, starts it.
 ///
@@ -43,5 +47,10 @@ Future<void> showQuickCapture({
   } finally {
     await windowPresenter.exitOverlay();
   }
-  if (result is QuickCaptureAction) await dispatch(result);
+  if (result is! QuickCaptureAction) return;
+  if (result == QuickCaptureAction.screenshot ||
+      result == QuickCaptureAction.screenshotVoice) {
+    await Future<void>.delayed(_screenshotSettleDelay);
+  }
+  await dispatch(result);
 }
