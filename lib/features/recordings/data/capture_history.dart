@@ -48,9 +48,11 @@ class CaptureHistory {
   final Project? Function(String projectId)? _projectById;
   final LogSink _logSink;
 
-  /// Change history by capture id, newest first. Loaded once and kept in step
-  /// by [recordRevisions]; the file is append-only, so memory and disk can only
-  /// ever diverge by a write that failed and was logged.
+  /// Change history by capture id, newest first. Kept in step by
+  /// [recordRevisions], and [loadRevisions] — at launch and again after a sync
+  /// run — merges the file into it rather than replacing it, so a revision
+  /// recorded while a load was in flight, or one whose append failed and was
+  /// logged, stays in memory even though the file does not hold it.
   Map<String, List<RecordingRevision>> _revisions =
       <String, List<RecordingRevision>>{};
 

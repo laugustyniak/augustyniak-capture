@@ -112,7 +112,6 @@ void main() {
             source: RevisionSource.sync,
           ),
         ],
-        'a': <RecordingRevision>[sessionRevision],
       });
 
       await loading;
