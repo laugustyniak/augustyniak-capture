@@ -161,6 +161,9 @@ void main() {
     ]);
     final r = await engine.run(SyncSnapshot(recordings: [recording(id: 'a', title: 'mine')]));
     expect(r.conflicts, 1);
+    expect(r.conflictDetails.single.id, 'a');
+    expect(r.conflictDetails.single.resolution, SyncConflictResolution.serverApplied);
+    expect(r.conflictDetails.single.overwrittenFields, <String>['title']);
     expect(transport.tables[SyncTable.recordings]!['a']!['title'], 'theirs');
   });
 
@@ -343,6 +346,28 @@ void main() {
 
       expect(r.downgraded, 1);
       expect(r.pulled, 0);
+      expect(bookkeeping.loadTable('recordings')['a']!.serverVersion, 1);
+    });
+
+    test('a push conflict refused as a downgrade reports no conflict detail', () async {
+      transport.sealsPushes = true;
+      await engine.run(SyncSnapshot(recordings: [recording(id: 'a', transcript: 'mine')]));
+      // Another device moved the row to version 2 in plaintext, then this
+      // device edits it: the push conflicts and the server row is a downgrade.
+      transport.sealsPushes = false;
+      await transport.push(SyncTable.recordings, [
+        {
+          ...SyncRowCodec.recording(recording(id: 'a', transcript: 'server edit')),
+          'version': 2,
+        },
+      ]);
+      transport.clock = () => DateTime.utc(2026, 9, 21, 12, 5);
+      final r = await engine.run(
+        SyncSnapshot(recordings: [recording(id: 'a', transcript: 'mine, edited')]),
+      );
+
+      expect(r.downgraded, isPositive);
+      expect(r.conflictDetails, isEmpty);
       expect(bookkeeping.loadTable('recordings')['a']!.serverVersion, 1);
     });
 

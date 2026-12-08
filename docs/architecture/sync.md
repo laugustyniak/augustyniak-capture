@@ -270,7 +270,11 @@ gathers the pages before applying), and the conflict rows returned by the push
 draw on the same budget, so splitting a bulk delete across pages or across
 push and pull does not slip under the cap. The conflict batch is applied first:
 if it is within budget it is not held, and it is not retroactively held when
-the pull then pushes the run's total over the threshold. The counter starts
+the pull then pushes the run's total over the threshold. The conflict batch is
+applied one row at a time (so a failure part-way keeps only the outcomes that
+landed), but its hold is decided once for the whole batch before the first row
+— a batch of twelve present tombstones holds all twelve, not the last two. The
+counter starts
 over at the top of each run, so a slow drip of ten or fewer per run across many
 runs is **not** covered; a rolling window needs persisted bookkeeping and is a
 follow-up.
@@ -306,6 +310,13 @@ through the same path as a pulled row above, so the editing device adopts
 the tombstone and deletes locally on its next pull (or immediately, via the
 conflict-resolution path in the same run). There is no path through the
 engine where an edit lands on a row another device already tombstoned.
+
+A pulled tombstone over a locally **dirty** recording (edited here since its
+last push) counts as a conflict: `conflicts` goes up by one and the result
+carries a `serverDeleted` detail naming the fields `_overwritten` recorded as
+lost. Before the conflict report (#221) such a delete was counted only in
+`tombstonesApplied`, so the same run now reports one more conflict per dirty
+row it deletes. A tombstone over a clean row is still not a conflict.
 
 **`transcript` never shrinks.** It accumulates per the segments rule
 (`docs/architecture/capture-pipeline.md`) and a pull may never shorten it. A
@@ -407,20 +418,19 @@ or a hostile server wrote must not decide how an agent is started here, and
 leaving them out keeps the row hash stable when they are edited, so a
 local-only change never dirties the outbox. `repository_path` still syncs.
 
-### A known staleness gap
+### History and mirror refresh
 
-`CaptureHistory.loadRevisions()` only runs from `RecordingsController.
-initialize()`, not from `reloadFromStorage()`. A sync run's `appendRevisions`
-writes straight through `RevisionsRepository.append` — durable on disk
-immediately — but the in-memory `CaptureHistory._revisions` map that powers
-the editor's HISTORY section is not refreshed until the next full launch.
-The data is never lost; it is simply not visible in that section until then.
+A sync run's `appendRevisions` writes through `RevisionsRepository.append`,
+then `RecordingsController.syncCloud()` reloads the history and notifies the
+editor. Overwritten values appear in HISTORY without restarting the app.
+
+### A known staleness gap
 
 `applySyncedRecordings` merges into `_recordings` and calls `_persistAll()`
 directly — it does not go through `_update`, so a pulled upsert also
 bypasses `_mirrorToVault` (the markdown mirror sees a pulled edit only once
-`reloadFromStorage()` or the next full launch re-reads it, same as HISTORY
-above) and the gamification totals (`GamificationController` only ever
+`reloadFromStorage()` or the next full launch re-reads it) and the
+gamification totals (`GamificationController` only ever
 counts what `_update`/`stopRecording` etc. route through it — a pulled
 capture is never double-counted, but it is also never counted at all on the
 receiving device).
@@ -865,13 +875,16 @@ lib/features/sync/
 (`SyncRowsStore(db.rawDb)`) and a `SyncApplier` — never the controller, so
 the engine stays pure Dart and testable with an in-memory fake transport.
 `run(SyncSnapshot)` returns a `SupabaseSyncResult` (`pushed`, `pulled`,
-`conflicts`, `tombstonesApplied`, `skipped`, `failureReason`; `success ==
+`conflicts`, conflict details without record content, `tombstonesApplied`,
+`skipped`, `failureReason`; `success ==
 failureReason == null`).
 
 `CloudSyncCoordinator` runs `syncSupabase` first, because its pull may add
 recording rows whose media `syncMedia` then fetches. `CloudSyncReport` carries
-a `supabase` field beside `media`, and `message` gets a line: `Supabase: N pushed · N pulled[ · N conflicts][ · N removed][
-· N skipped]` on success, `Supabase: <failureReason>` on failure.
+a `supabase` field beside `media`. On success, `message` separates item
+conflicts from sync bookkeeping conflicts and lists up to five item IDs with
+their resolution and overwritten field names. It reports the failure reason
+on failure.
 
 `RecordingsController` takes eight new constructor parameters, all
 resolvers or seams and all null in every existing call site and every
