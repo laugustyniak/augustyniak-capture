@@ -92,6 +92,28 @@ void main() {
       );
     });
 
+    test('a 429 surfaces as MediaRateLimitedException', () async {
+      server.listen((HttpRequest request) async {
+        request.response
+          ..statusCode = 429
+          ..headers.contentType = ContentType.json
+          ..write(
+            '{"statusCode":"429","error":"Too Many Requests",'
+            '"message":"Too Many Requests"}',
+          );
+        await request.response.close();
+      });
+
+      await expectLater(
+        store.download('captures/r1/r1.m4a', maxBytes: 1 << 20).toList(),
+        throwsA(isA<MediaRateLimitedException>()),
+      );
+      await expectLater(
+        store.exists('captures/r1/r1.m4a'),
+        throwsA(isA<MediaRateLimitedException>()),
+      );
+    });
+
     test('a body at the ceiling yields exactly its bytes', () async {
       final List<int> body = List<int>.generate(16, (int i) => i);
       server.listen((HttpRequest request) async {
