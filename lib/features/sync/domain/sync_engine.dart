@@ -426,12 +426,11 @@ class SyncEngine {
       required int pulledBefore,
       required int tombstonesBefore,
       required int conflictsBefore,
-      required int downgradedBefore,
     }) {
       // A row refused as a downgrade was not applied: it is already counted
       // in `downgraded`, and "server version noted" would misreport it.
-      if (out.downgraded > downgradedBefore) return;
       final String id = SyncRowCodec.rowId(table, row);
+      if (out.downgradedKeys.contains('${table.serverName}/$id')) return;
       if (!out.details.any(
         (SyncConflictDetail detail) =>
             detail.table == table.serverName && detail.id == id,
@@ -458,7 +457,6 @@ class SyncEngine {
         final int pulledBefore = out.pulled;
         final int tombstonesBefore = out.tombstones;
         final int conflictsBefore = out.conflicts;
-        final int downgradedBefore = out.downgraded;
         try {
           await apply(row);
         } catch (_) {
@@ -470,7 +468,6 @@ class SyncEngine {
               pulledBefore: pulledBefore,
               tombstonesBefore: tombstonesBefore,
               conflictsBefore: conflictsBefore,
-              downgradedBefore: downgradedBefore,
             );
           }
           rethrow;
@@ -480,7 +477,6 @@ class SyncEngine {
           pulledBefore: pulledBefore,
           tombstonesBefore: tombstonesBefore,
           conflictsBefore: conflictsBefore,
-          downgradedBefore: downgradedBefore,
         );
       }
     }
@@ -804,7 +800,7 @@ class SyncEngine {
       // here: the codec refused it above and the cursor is held.)
       final bool wasSealed = row[syncRowSealedMarker] == true;
       if (state?.sealed == true && !wasSealed) {
-        out.downgraded++;
+        out.noteDowngrade(SyncTable.recordings.serverName, id);
         continue;
       }
 
@@ -978,7 +974,7 @@ class SyncEngine {
       // Sealed -> unsealed is a downgrade; see `_applyRecordings` (#377).
       final bool wasSealed = row[syncRowSealedMarker] == true;
       if (state?.sealed == true && !wasSealed) {
-        out.downgraded++;
+        out.noteDowngrade(table.serverName, id);
         continue;
       }
       final String hash = SyncRowCodec.hash(encode(decoded));
@@ -1090,7 +1086,13 @@ class _PullOutcome {
   int tombstones = 0;
   int tombstonesHeld = 0;
   int skipped = 0;
-  int downgraded = 0;
+  int get downgraded => downgradedKeys.length;
+
+  /// `table/id` of every row refused as a downgrade this run. A push-conflict
+  /// apply and the pull pass that follows it (the cursor is held) see the same
+  /// server row, so the count is per row, not per refusal (#515).
+  final Set<String> downgradedKeys = <String>{};
+  void noteDowngrade(String table, String id) => downgradedKeys.add('$table/$id');
   final List<Recording> redirtied = <Recording>[];
   final List<SyncConflictDetail> details = <SyncConflictDetail>[];
 
