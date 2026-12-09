@@ -73,6 +73,7 @@ class AgentHandoffResult {
     required this.attachedToExistingSession,
     this.detached = false,
     this.job,
+    this.attachCommand,
   });
 
   final RouteRecord record;
@@ -97,6 +98,10 @@ class AgentHandoffResult {
   /// command to type — or the launch looks like nothing happened.
   final bool detached;
   final NativeAgentJobHandle? job;
+
+  /// What to type to join the session when the host is not Zellij; null falls
+  /// back to `attachCommandFor`.
+  final String? attachCommand;
 }
 
 /// Starts a coding agent on a capture, in its project's repository.

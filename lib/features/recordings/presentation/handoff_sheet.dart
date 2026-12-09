@@ -815,7 +815,8 @@ class _DetachedNotice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final String command = attachCommandFor(result.sessionName);
+    final String command =
+        result.attachCommand ?? attachCommandFor(result.sessionName);
     return Container(
       key: const ValueKey<String>('handoff-detached-notice'),
       padding: const EdgeInsets.all(12),

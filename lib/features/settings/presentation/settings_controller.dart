@@ -27,6 +27,7 @@ import '../domain/app_theme_mode.dart';
 import '../domain/audio_config.dart';
 import '../domain/provider_profile.dart';
 import '../domain/animation_speed.dart';
+import '../domain/session_host.dart';
 import '../domain/queue_density.dart';
 import '../domain/queue_sort.dart';
 import '../domain/token_cipher.dart';
@@ -134,6 +135,7 @@ class SettingsController extends ChangeNotifier {
   QueueDensity get queueDensity => _settings.queueDensity;
   QueueSort get queueSort => _settings.queueSort;
   AnimationSpeed get animationSpeed => _settings.animationSpeed;
+  SessionHost get sessionHost => _settings.sessionHost;
 
   /// Whether the wide shell's rail is expanded to show labels.
   bool get navRailExpanded => _settings.navRailExpanded;
@@ -1004,6 +1006,11 @@ class SettingsController extends ChangeNotifier {
   Future<void> setAnimationSpeed(AnimationSpeed value) async {
     if (value == _settings.animationSpeed) return;
     await _persist(_settings.copyWith(animationSpeed: value));
+  }
+
+  Future<void> setSessionHost(SessionHost value) async {
+    if (value == _settings.sessionHost) return;
+    await _persist(_settings.copyWith(sessionHost: value));
   }
 
   /// Change the font and UI text scale across the app.
