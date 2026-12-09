@@ -498,6 +498,8 @@ class _RecordingsPageState extends State<RecordingsPage>
         (ClosureEvent event) => momentum.noteClosure(event),
       ),
       projectById: _projectById,
+      projectsResolver: () => projects.projects,
+      sessionHostResolver: () => settings.sessionHost,
       vaultDirectory: () =>
           settings.vaultPath == null || settings.vaultPath!.trim().isEmpty
           ? null
@@ -1636,6 +1638,7 @@ class _RecordingsPageState extends State<RecordingsPage>
                                           ? agentJobs
                                           : null,
                                     recordingsController: controller,
+                                    sessionHost: settings.sessionHost,
                                     // Read off the settings controller rather
                                     // than held, on the same rule as the
                                     // transcription and enrichment services:

@@ -33,6 +33,7 @@ import '../../auth/domain/auth_gateway.dart';
 import '../../auth/domain/auth_identity.dart';
 import '../../clipboard/data/clipboard_repository.dart';
 import '../../settings/domain/audio_config.dart';
+import '../../settings/domain/session_host.dart';
 import '../../sync/data/repository_sync_applier.dart';
 import '../../sync/data/sync_rows_store.dart';
 import '../../sync/domain/media_sync.dart';
@@ -128,6 +129,8 @@ class RecordingsController extends ChangeNotifier {
     VaultConnectionAnalyzer connectionAnalyzer = const VaultConnectionAnalyzer(),
     CaptureSession captureSession = const NoopCaptureSession(),
     Project? Function(String projectId)? projectById,
+    List<Project> Function()? projectsResolver,
+    SessionHost Function()? sessionHostResolver,
     Directory? Function()? vaultDirectory,
     Directory? Function()? connectionVaultRoot,
     AgentArtifactScanner artifactScanner = const AgentArtifactScanner(),
@@ -242,6 +245,8 @@ class RecordingsController extends ChangeNotifier {
        _connectionAnalyzer = connectionAnalyzer,
        _captureSession = captureSession,
        _projectById = projectById,
+       _projectsResolver = projectsResolver,
+       _sessionHostResolver = sessionHostResolver,
        _vaultDirectory = vaultDirectory,
        _connectionVaultRoot = connectionVaultRoot,
        _artifactScanner = artifactScanner,
@@ -394,6 +399,15 @@ class RecordingsController extends ChangeNotifier {
   /// [CaptureSession] for what it is holding back.
   final CaptureSession _captureSession;
   final Project? Function(String projectId)? _projectById;
+
+  /// The live project list, for the handoff sheet's PROJECT picker. A resolver
+  /// like every swappable seam here: a project created or repointed after
+  /// start-up shows in the next sheet that opens.
+  final List<Project> Function()? _projectsResolver;
+
+  /// Where a windowed handoff opens, read at use. Unset answers the settings
+  /// default, [SessionHost.herdr].
+  final SessionHost Function()? _sessionHostResolver;
   final Directory? Function()? _vaultDirectory;
   final Directory? Function()? _connectionVaultRoot;
   final AgentArtifactScanner _artifactScanner;
@@ -4357,11 +4371,46 @@ class RecordingsController extends ChangeNotifier {
   /// Agents this capture can be handed to. Empty means the control is hidden,
   /// the same rule [canRoute] follows.
   List<HandoffAgent> handoffAgents(Recording recording) =>
+      handoffAgentsFor(recording, recording.projectId);
+
+  /// [handoffAgents] as if [recording] already belonged to [projectId]: the
+  /// sheet's PROJECT picker asks this before it assigns anything.
+  List<HandoffAgent> handoffAgentsFor(Recording recording, String? projectId) =>
       // An id that cannot name a file is refused by the handoff itself; hiding
       // the control here saves the user a failure they could not act on.
       isSafeCaptureId(recording.id)
-      ? _agentHandoff.agentsFor(recording.projectId)
+      ? _agentHandoff.agentsFor(projectId)
       : const <HandoffAgent>[];
+
+  /// Where a windowed handoff opens its session; the sheet and the project
+  /// cards label their modes after it.
+  SessionHost get sessionHost =>
+      _sessionHostResolver?.call() ?? SessionHost.herdr;
+
+  /// The projects a handoff can run in: a repository on this machine, and not
+  /// bound to Command (that path never reaches the local launcher).
+  List<Project> handoffProjects() => <Project>[
+    for (final Project project in _projectsResolver?.call() ?? const <Project>[])
+      if (project.repoPath.trim().isNotEmpty && !project.isBoundToCommand)
+        project,
+  ];
+
+  /// Whether the handoff sheet may offer a PROJECT picker for [recording].
+  ///
+  /// There has to be a project to pick, and the capture must not be bound to
+  /// Command: the local launcher refuses such a project ([handoffAgents] is
+  /// empty for it) and assigning a local repository here would route a Command
+  /// capture around the control plane. A capture with no project, or one that
+  /// today runs in a scratch folder (deleted, or without a repository), may
+  /// choose.
+  bool canPickHandoffProject(Recording recording) {
+    final List<Project> options = handoffProjects();
+    if (options.isEmpty) return false;
+    final String? current = recording.projectId?.trim();
+    if (current == null || current.isEmpty) return true;
+    if (options.any((Project project) => project.id == current)) return true;
+    return handoffAgents(recording).isNotEmpty;
+  }
 
   bool canHandoff(Recording recording) => handoffAgents(recording).isNotEmpty;
 
@@ -4374,7 +4423,11 @@ class RecordingsController extends ChangeNotifier {
   /// The scratch folder the handoff will run in, or null when it uses a
   /// project's repository. Shown by the sheet before anything is created.
   String? handoffWorkspace(Recording recording) =>
-      _agentHandoff.workspacePathFor(recording.id, recording.projectId);
+      handoffWorkspaceFor(recording, recording.projectId);
+
+  /// [handoffWorkspace] as if [recording] already belonged to [projectId].
+  String? handoffWorkspaceFor(Recording recording, String? projectId) =>
+      _agentHandoff.workspacePathFor(recording.id, projectId);
 
   /// Read through [capturePrompt] rather than the handoff seam, so a capture
   /// with no project — whose handoff is `DisabledAgentHandoff` — still seeds
