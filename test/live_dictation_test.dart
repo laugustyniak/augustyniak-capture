@@ -1,6 +1,10 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:augustyniak_capture/features/costs/domain/price_book.dart';
+import 'package:augustyniak_capture/features/costs/domain/usage_event.dart';
+import 'package:augustyniak_capture/features/costs/domain/usage_parsing.dart';
+import 'package:augustyniak_capture/features/costs/domain/usage_sink.dart';
 import 'package:augustyniak_capture/features/enrichment/domain/enrichment_context.dart';
 import 'package:augustyniak_capture/features/enrichment/domain/enrichment_result.dart';
 import 'package:augustyniak_capture/features/enrichment/domain/enrichment_service.dart';
@@ -142,6 +146,10 @@ class _Service implements LiveTranscriptionService {
   @override
   int get sampleRate => 16000;
   @override
+  String get usageProvider => 'api.deepgram.com';
+  @override
+  String get usageModel => 'nova-3';
+  @override
   LiveTranscriptionSession start() {
     starts++;
     return session;
@@ -212,6 +220,68 @@ class _OrderedGatedRecorder extends _GatedRecorder {
   Future<String?> stop() {
     calls.add('stop');
     return super.stop();
+  }
+}
+
+/// Identity can change after a take starts, as a Models-tab edit would.
+class _MutableService extends _Service {
+  _MutableService(super.session);
+  String provider = 'api.deepgram.com';
+  String model = 'nova-3';
+
+  @override
+  String get usageProvider => provider;
+  @override
+  String get usageModel => model;
+}
+
+/// Notes every sink call in order; [failing] makes each one throw.
+class _Sink implements UsageSink {
+  _Sink({this.failing = false});
+  final bool failing;
+  final List<String> calls = <String>[];
+  final List<
+    ({
+      String? captureId,
+      UsageStage? stage,
+      String provider,
+      String model,
+      double? audioSeconds,
+    })
+  >
+  records = [];
+  String? _id;
+  UsageStage? _stage;
+
+  @override
+  void beginJob(
+    String captureId,
+    UsageStage stage, {
+    double? fallbackAudioSeconds,
+  }) {
+    calls.add('begin');
+    _id = captureId;
+    _stage = stage;
+  }
+
+  @override
+  void endJob() => calls.add('end');
+
+  @override
+  void record({
+    required String provider,
+    required String model,
+    required MeasuredUsage usage,
+  }) {
+    calls.add('record');
+    if (failing) throw StateError('sink down');
+    records.add((
+      captureId: _id,
+      stage: _stage,
+      provider: provider,
+      model: model,
+      audioSeconds: usage.audioSeconds,
+    ));
   }
 }
 
@@ -297,6 +367,7 @@ void main() {
     Duration recorderTimeout = const Duration(seconds: 8),
     Duration liveResultTimeout = const Duration(seconds: 5),
     _Repo? repository,
+    UsageSink usageSink = const NoopUsageSink(),
     Future<WavStreamWriter> Function(File, {required int sampleRate})? opener,
   }) {
     return RecordingsController(
@@ -304,6 +375,7 @@ void main() {
       transcriptionService: const DisabledTranscriptionService(),
       recorder: recorder,
       logSink: logs,
+      usageSink: usageSink,
       enrichmentService: enrichment,
       liveTranscription: live == null ? null : () => live,
       liveResultTimeout: liveResultTimeout,
@@ -833,6 +905,193 @@ void main() {
       expect(service.starts, 0);
       expect(c.recordings.single.segments, hasLength(2));
       expect(p.extension(c.recordings.single.segments[1].filePath), '.m4a');
+      c.dispose();
+    });
+  });
+
+  group('live take usage (#503)', () {
+    Future<void> recordTimedTake(RecordingsController c) async {
+      await c.initialize();
+      await c.startRecording();
+      recorder.pcm.add(_pcm(3200));
+      await _until(() => session.chunks == 1);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      await c.stopRecording();
+    }
+
+    test('a used live text emits one transcription event with the take '
+        'duration and the live identity', () async {
+      final _Sink sink = _Sink();
+      final RecordingsController c = build(live: service, usageSink: sink);
+      await recordTimedTake(c);
+      session.result.complete('live text');
+      await c.waitForProcessing();
+
+      final Recording item = c.recordings.single;
+      expect(sink.records, hasLength(1));
+      final r = sink.records.single;
+      expect(r.captureId, item.id);
+      expect(r.stage, UsageStage.transcription);
+      expect(r.provider, 'api.deepgram.com');
+      expect(r.model, 'nova-3');
+      expect(item.durationMs, greaterThan(0));
+      expect(r.audioSeconds, item.durationMs / 1000);
+      expect(
+        sink.calls.take(3),
+        <String>['begin', 'record', 'end'],
+        reason: 'recorded inside the job scope',
+      );
+      expect(batch.calls, 0);
+      c.dispose();
+    });
+
+    test('a live model without a rate is reported unpriced, not priced '
+        'by an invented default', () {
+      final PricedResult result = const PriceBook().price(
+        UsageEvent(
+          id: 'e',
+          captureId: 'c',
+          stage: UsageStage.transcription,
+          provider: 'api.deepgram.com',
+          model: 'nova-3',
+          at: DateTime.utc(2026, 12, 9),
+          audioSeconds: 12,
+        ),
+      );
+      expect(result.costUsd, isNull);
+      expect(result.reason, UnpricedReason.noRate);
+    });
+
+    test('a throwing sink never fails or alters the capture', () async {
+      final _Sink sink = _Sink(failing: true);
+      final RecordingsController c = build(live: service, usageSink: sink);
+      await recordTimedTake(c);
+      session.result.complete('live text');
+      await c.waitForProcessing();
+
+      expect(sink.calls, contains('record'));
+      final Recording item = c.recordings.single;
+      expect(item.status, RecordingStatus.completed);
+      expect(item.transcript, 'live text');
+      expect(File(item.filePath).existsSync(), isTrue);
+      c.dispose();
+    });
+
+    test('a batch fallback emits no live event (the batch path counts it)',
+        () async {
+      final _Sink sink = _Sink();
+      final RecordingsController c = build(live: service, usageSink: sink);
+      await recordTimedTake(c);
+      session.result.completeError(const LiveTranscriptionIncomplete());
+      await c.waitForProcessing();
+
+      expect(batch.calls, 1);
+      expect(sink.records, isEmpty);
+      c.dispose();
+    });
+
+    test('empty live text emits nothing', () async {
+      final _Sink sink = _Sink();
+      final RecordingsController c = build(live: service, usageSink: sink);
+      await recordTimedTake(c);
+      session.result.complete('   ');
+      await c.waitForProcessing();
+
+      expect(batch.calls, 1);
+      expect(sink.records, isEmpty);
+      c.dispose();
+    });
+
+    test('a discarded take emits nothing', () async {
+      final _Sink sink = _Sink();
+      final RecordingsController c = build(live: service, usageSink: sink);
+      await c.initialize();
+      await c.startRecording();
+      recorder.pcm.add(_pcm(3200));
+      await _until(() => session.chunks == 1);
+      await c.discardRecording();
+
+      expect(sink.calls, isEmpty);
+      c.dispose();
+    });
+
+    test('a deleted take whose result is pending emits nothing', () async {
+      final _Sink sink = _Sink();
+      final RecordingsController c = build(live: service, usageSink: sink);
+      await recordTimedTake(c);
+      await c.deleteRecording(c.recordings.single.id);
+      session.result.complete('late text');
+      await c.waitForProcessing();
+
+      expect(sink.records, isEmpty);
+      c.dispose();
+    });
+
+    test('the identity pinned at take start is billed, not the live one',
+        () async {
+      final _MutableService mutable = _MutableService(session);
+      final _Sink sink = _Sink();
+      final RecordingsController c = build(live: mutable, usageSink: sink);
+      await recordTimedTake(c);
+      mutable.provider = 'api.soniox.com';
+      mutable.model = 'other-model';
+      session.result.complete('live text');
+      await c.waitForProcessing();
+
+      expect(sink.records, hasLength(1));
+      expect(sink.records.single.provider, 'api.deepgram.com');
+      expect(sink.records.single.model, 'nova-3');
+      c.dispose();
+    });
+
+    test('a capture deleted while its live text is awaited emits nothing',
+        () async {
+      final _Sink sink = _Sink();
+      final RecordingsController c = build(live: service, usageSink: sink);
+      await recordTimedTake(c);
+      final String id = c.recordings.single.id;
+      await _until(
+        () => c.recordings.single.status == RecordingStatus.transcribing,
+      );
+      await c.deleteRecording(id);
+      session.result.complete('late text');
+      await c.waitForProcessing();
+
+      expect(sink.records, isEmpty);
+      c.dispose();
+    });
+
+    test('a processing cancelled while its live text is awaited emits '
+        'nothing', () async {
+      final _Sink sink = _Sink();
+      final RecordingsController c = build(live: service, usageSink: sink);
+      await recordTimedTake(c);
+      final String id = c.recordings.single.id;
+      await _until(
+        () => c.recordings.single.status == RecordingStatus.transcribing,
+      );
+      await c.cancelProcessing(id);
+      session.result.complete('late text');
+      await c.waitForProcessing();
+
+      expect(sink.records, isEmpty);
+      c.dispose();
+    });
+
+    test('a retry after a used live text does not emit again', () async {
+      final _Sink sink = _Sink();
+      final RecordingsController c = build(live: service, usageSink: sink);
+      await recordTimedTake(c);
+      session.result.complete('live text');
+      await c.waitForProcessing();
+      expect(sink.records, hasLength(1));
+
+      await c.retryTranscription(c.recordings.single.id);
+      await c.waitForProcessing();
+
+      expect(sink.records, hasLength(1));
+      expect(batch.calls, 0);
+      expect(c.recordings.single.transcript, 'live text');
       c.dispose();
     });
   });

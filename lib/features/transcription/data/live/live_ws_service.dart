@@ -79,6 +79,12 @@ abstract class LiveWsService implements LiveTranscriptionService {
   final int maxBufferedSeconds;
 
   @override
+  String get usageProvider => endpoint.host;
+
+  @override
+  String get usageModel => model ?? '';
+
+  @override
   bool get isAvailable => true;
 
   @override

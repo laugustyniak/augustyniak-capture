@@ -33,6 +33,12 @@ abstract class LiveTranscriptionService {
   /// PCM sample rate the provider expects; the recorder captures at this rate.
   int get sampleRate;
 
+  /// Endpoint host and model name the take is billed under, in the same
+  /// shape the batch HTTP classes report (`endpoint.host`, `model ?? ''`), so
+  /// a live take and a batch call price through the same `PriceBook` key.
+  String get usageProvider;
+  String get usageModel;
+
   /// Open a session. Returns at once; the connection is made in the background.
   LiveTranscriptionSession start();
 }
@@ -46,6 +52,12 @@ class DisabledLiveTranscriptionService implements LiveTranscriptionService {
 
   @override
   int get sampleRate => 16000;
+
+  @override
+  String get usageProvider => '';
+
+  @override
+  String get usageModel => '';
 
   @override
   LiveTranscriptionSession start() =>
