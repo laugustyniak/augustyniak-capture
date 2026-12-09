@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:augustyniak_capture/features/recordings/data/linux_camera_capture.dart';
@@ -10,32 +11,41 @@ import 'package:augustyniak_capture/features/recordings/domain/camera_capture.da
 class _FakeProcess implements CameraProcess {
   final Completer<int> _exit = Completer<int>();
   final List<String> stdin = <String>[];
-  bool killed = false;
+  final List<bool> kills = <bool>[];
 
-  /// What ffmpeg does on `q`: finish and exit 0. False simulates a hang.
+  /// What ffmpeg does on `q`: finish and exit. Only a real `q` write counts.
   bool exitsOnQuit = true;
   int exitCodeOnQuit = 0;
 
-  @override
-  String stderrTail = '';
+  /// A process stuck in an uninterruptible open: SIGTERM, and optionally
+  /// SIGKILL, change nothing.
+  bool ignoresSigterm = false;
+  bool ignoresSigkill = false;
+
+  String stderr = '';
+
+  bool get killed => kills.isNotEmpty;
 
   @override
   Future<int> get exitCode => _exit.future;
+
+  @override
+  Future<String> readStderrTail() async => stderr;
 
   void finish(int code) {
     if (!_exit.isCompleted) _exit.complete(code);
   }
 
   @override
-  void requestStop() {
-    stdin.add('q');
-    if (exitsOnQuit) finish(exitCodeOnQuit);
+  void writeStdin(String text) {
+    stdin.add(text);
+    if (text.contains('q') && exitsOnQuit) finish(exitCodeOnQuit);
   }
 
   @override
-  void kill() {
-    killed = true;
-    finish(255);
+  void kill({bool force = false}) {
+    kills.add(force);
+    if (force ? !ignoresSigkill : !ignoresSigterm) finish(255);
   }
 }
 
@@ -131,6 +141,9 @@ void main() {
         expect(args.first, 'ffmpeg');
         expect(args.join(' '), contains('-f v4l2 -i /dev/video0'));
         expect(args.join(' '), contains('-frames:v 1'));
+      // No shell: the comma is escaped for ffmpeg's filter parser only.
+      expect(args, contains(r'select=gte(n\,8)'));
+      expect(args.indexOf('-vf'), lessThan(args.indexOf('-frames:v')));
         expect(args.last, destination.path);
       },
     );
@@ -138,7 +151,7 @@ void main() {
     test('non-zero exit throws and leaves no file', () async {
       launcher.onStart = (_FakeProcess pr, List<String> args) {
         File(args.last).writeAsBytesSync(<int>[9]);
-        pr.stderrTail = 'Device or resource busy';
+        pr.stderr = 'Device or resource busy';
         pr.finish(1);
       };
 
@@ -176,7 +189,7 @@ void main() {
       final String? path = await camera.startVideo(mp4());
 
       expect(path, mp4().path);
-      expect(launcher.processes.single.stdin, <String>['q']);
+      expect(launcher.processes.single.stdin.join(), 'q');
       expect(launcher.processes.single.killed, isFalse);
       final String args = launcher.started.single.join(' ');
       expect(args, contains('-f v4l2 -i /dev/video0'));
@@ -197,7 +210,7 @@ void main() {
     test('ffmpeg dying mid-take throws and deletes the partial', () async {
       launcher.onStart = (_FakeProcess pr, List<String> args) {
         writesOutput(pr, args);
-        pr.stderrTail = 'No such device';
+        pr.stderr = 'No such device';
         scheduleMicrotask(() => pr.finish(1));
       };
       prompt = (Future<void> ended) async {
@@ -244,6 +257,130 @@ void main() {
       expect(launcher.processes.single.killed, isTrue);
       expect(mp4().existsSync(), isFalse);
     });
+  });
+
+  group('a process that will not die', () {
+    File mp4() => File(p.join(dir.path, 'hang.mp4'));
+
+    LinuxCameraCapture fast() => LinuxCameraCapture(
+      launcher: launcher,
+      listDevices: () => devices,
+      promptStop: (Future<void> ended) => prompt(ended),
+      photoTimeout: const Duration(milliseconds: 20),
+      stopGrace: const Duration(milliseconds: 20),
+    );
+
+    test('discard escalates to SIGKILL when SIGTERM is ignored', () async {
+      launcher.onStart = (_FakeProcess pr, List<String> args) {
+        File(args.last).writeAsBytesSync(<int>[1]);
+        pr.ignoresSigterm = true;
+      };
+      prompt = (Future<void> ended) async => false;
+
+      expect(await fast().startVideo(mp4()), isNull);
+      expect(launcher.processes.single.kills, <bool>[false, true]);
+      expect(mp4().existsSync(), isFalse);
+    });
+
+    test('discard still returns when even SIGKILL is ignored', () async {
+      launcher.onStart = (_FakeProcess pr, List<String> args) {
+        File(args.last).writeAsBytesSync(<int>[1]);
+        pr.ignoresSigterm = true;
+        pr.ignoresSigkill = true;
+      };
+      prompt = (Future<void> ended) async => false;
+
+      expect(await fast().startVideo(mp4()), isNull);
+      expect(mp4().existsSync(), isFalse);
+    });
+
+    test('a hung photo escalates and throws instead of waiting', () async {
+      launcher.onStart = (_FakeProcess pr, List<String> args) {
+        pr.ignoresSigterm = true;
+        pr.ignoresSigkill = true;
+      };
+      await expectLater(
+        fast().takePhoto(destination),
+        throwsA(isA<CameraUnavailableException>()),
+      );
+      expect(launcher.processes.single.kills, <bool>[false, true]);
+    });
+  });
+
+  group('device probe', () {
+    test('isAvailable probes once, refresh probes again', () {
+      int probes = 0;
+      final LinuxCameraCapture counting = LinuxCameraCapture(
+        launcher: launcher,
+        listDevices: () {
+          probes++;
+          return devices;
+        },
+        promptStop: (Future<void> ended) async => true,
+      );
+      expect(counting.isAvailable, isTrue);
+      expect(counting.isAvailable, isTrue);
+      expect(counting.isAvailable, isTrue);
+      expect(probes, 1);
+      counting.refreshDevices();
+      expect(probes, 2);
+    });
+
+    test('use re-checks: a device that vanished fails cleanly', () async {
+      final LinuxCameraCapture cached = LinuxCameraCapture(
+        launcher: launcher,
+        listDevices: () => devices,
+        promptStop: (Future<void> ended) async => true,
+      );
+      expect(cached.isAvailable, isTrue);
+      devices = <String>[];
+      await expectLater(
+        cached.takePhoto(destination),
+        throwsA(isA<CameraUnavailableException>()),
+      );
+      expect(cached.isAvailable, isFalse);
+      expect(launcher.started, isEmpty);
+    });
+  });
+
+  test('dispose kills a running ffmpeg without waiting for it', () async {
+    final Completer<bool> open = Completer<bool>();
+    prompt = (Future<void> ended) => open.future;
+    final File out = File(p.join(dir.path, 'live.mp4'));
+    final Future<String?> take = camera.startVideo(out);
+    await Future<void>.delayed(Duration.zero);
+
+    camera.dispose();
+
+    expect(launcher.processes.single.kills, <bool>[true]);
+    open.complete(false);
+    expect(await take, isNull);
+  });
+
+  testWidgets('ffmpeg ending as Stop is tapped does not pop the page', (
+    WidgetTester tester,
+  ) async {
+    final GlobalKey<NavigatorState> nav = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: nav,
+        home: const Scaffold(body: Text('underneath')),
+      ),
+    );
+    final Completer<void> ended = Completer<void>();
+    final Future<bool> result = showVideoRecordingDialog(
+      nav.currentState!,
+      ended.future,
+    );
+    await tester.pump();
+    expect(find.text('Recording video'), findsOneWidget);
+
+    await tester.tap(find.text('Stop'));
+    ended.complete();
+    await tester.pumpAndSettle();
+
+    expect(await result, isTrue);
+    expect(find.text('underneath'), findsOneWidget);
   });
 
   test('stderr is trimmed to a readable tail', () {
