@@ -75,6 +75,24 @@ review never edits or merges captures. Model-provider charges may apply; review
 calls appear in overall model costs rather than on a capture card. Missing usage
 or pricing remains unpriced.
 
+### Audio sources on Linux
+
+Open **Config → Capture & AI → AUDIO SOURCES**, then refresh the device list.
+Choose a microphone for later recordings. **System default microphone** keeps
+the existing behavior; a specific choice prevents Capture from silently using
+another input when that device is missing.
+
+Choose a system-audio output to check sound sent to speakers or headphones.
+**TEST SOURCES** opens temporary signal meters; **STOP TEST** releases them.
+No recording is added to the library and no preview audio is sent to a model.
+The test also stops when you leave the panel or start recording.
+
+System audio is **test only** in this version: ordinary recordings still use
+the microphone alone. Selecting an output does not change where the computer
+plays sound. An output monitor includes all applications playing through it.
+Device choices stay local to this machine. Other platforms retain their
+existing recording behavior and show that source selection is Linux-only.
+
 ### A queue row, annotated
 
 ```

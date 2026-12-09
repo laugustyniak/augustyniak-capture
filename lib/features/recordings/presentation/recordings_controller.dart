@@ -137,6 +137,7 @@ class RecordingsController extends ChangeNotifier {
     ScreenshotTaker screenshotTaker = const UnavailableScreenshotTaker(),
     CameraCapture cameraCapture = const UnavailableCameraCapture(),
     AudioRecorder? recorder,
+    Future<InputDevice?> Function()? recordingInput,
     AudioPlayer? player,
     GamificationController? gamificationController,
     ClosureLog closureLog = const NoopClosureLog(),
@@ -250,6 +251,7 @@ class RecordingsController extends ChangeNotifier {
        _screenshotTaker = screenshotTaker,
        _cameraCapture = cameraCapture,
        _recorder = recorder ?? AudioRecorder(),
+       _recordingInput = recordingInput,
        _player = player ?? AudioPlayer(),
        _gamificationController = gamificationController {
     // The default registry resolves the services lazily, so the Models/Config
@@ -418,6 +420,11 @@ class RecordingsController extends ChangeNotifier {
   AudioConfig _audioConfig;
 
   final AudioRecorder _recorder;
+
+  /// Stops source checks and resolves the input before opening any microphone.
+  /// Null keeps the platform's existing default-input behavior.
+  final Future<InputDevice?> Function()? _recordingInput;
+  String? _recordingInputLabel;
 
   /// How long a single call into the platform recorder may take before the app
   /// stops waiting for it.
@@ -660,7 +667,12 @@ class RecordingsController extends ChangeNotifier {
   bool get isInitialized => _initialized;
   bool get isRecording => _isRecording;
   bool get isRecordingPaused => _isRecordingPaused;
+  String? get recordingInputLabel => _recordingInputLabel;
   bool get isBusy => _isBusy;
+
+  /// True from the moment a take is requested until its recorder has opened
+  /// (or the start failed) — the window `isRecording` does not cover yet.
+  bool get isStartingRecording => _isStartingRecording;
 
   /// Whether the background processing loop is currently running a job.
   bool get isProcessing => _isDraining;
@@ -2025,8 +2037,24 @@ class RecordingsController extends ChangeNotifier {
       }
       return;
     }
-    if (_isRecording || _isBusy) return;
+    if (_disposed || _isRecording || _isBusy) return;
     _error = null;
+
+    // Resolved before permission or any recorder start: the resolver stops a
+    // running signal check, which holds the device this take is about to open.
+    // A failure here refuses the take before any file exists.
+    final InputDevice? input;
+    try {
+      input = await _recordingInput?.call();
+    } catch (exception) {
+      if (!_disposed) {
+        _error = 'Could not prepare recording: $exception';
+        _logSink.log(_error!, level: LogLevel.error);
+        notifyListeners();
+      }
+      return;
+    }
+    if (_disposed) return;
 
     final bool allowed = await _recorder.hasPermission();
     if (!allowed) {
@@ -2104,7 +2132,7 @@ class RecordingsController extends ChangeNotifier {
     try {
       if (useLive) {
         try {
-          _liveTake = await _startLiveTake(liveService, audioFile, id);
+          _liveTake = await _startLiveTake(liveService, audioFile, id, input);
         } catch (exception) {
           // Live text is a bonus on top of the recording, so a live start that
           // fails must not cost the take: record it as m4a on a fresh file and
@@ -2130,6 +2158,7 @@ class RecordingsController extends ChangeNotifier {
             .start(
               RecordConfig(
                 encoder: AudioEncoder.aacLc,
+                device: input,
                 sampleRate: _audioConfig.sampleRate,
                 numChannels: _audioConfig.numChannels,
                 bitRate: _audioConfig.bitRate,
@@ -2184,6 +2213,7 @@ class RecordingsController extends ChangeNotifier {
     _timer = Timer.periodic(const Duration(milliseconds: 250), _onTick);
     _listenToLevel();
     _isRecordingPaused = false;
+    _recordingInputLabel = input?.label;
     _isRecording = true;
     notifyListeners();
   }
@@ -2198,6 +2228,7 @@ class RecordingsController extends ChangeNotifier {
     LiveTranscriptionService service,
     File file,
     String id,
+    InputDevice? input,
   ) async {
     final LiveTranscriptionSession session = service.start();
     WavStreamWriter? writer;
@@ -2214,6 +2245,7 @@ class RecordingsController extends ChangeNotifier {
           .startStream(
             RecordConfig(
               encoder: AudioEncoder.pcm16bits,
+              device: input,
               sampleRate: service.sampleRate,
               numChannels: 1,
             ),
