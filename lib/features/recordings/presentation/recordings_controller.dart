@@ -4461,6 +4461,11 @@ class RecordingsController extends ChangeNotifier {
     capturedAt: recording.createdAt,
     type: recording.type,
     summary: recording.summary,
+    // Only a current one: a stale instruction would send text the user has
+    // since corrected.
+    instruction: recording.instruction?.matches(recording.transcript) == true
+        ? recording.instruction!.text
+        : null,
     category: recording.category,
     tags: recording.tags,
   );

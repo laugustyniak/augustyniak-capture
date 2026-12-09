@@ -191,10 +191,10 @@ class ProjectAgentHandoff implements AgentHandoff {
         // Kept separate from argv so native background adapters can feed the
         // capture through a private stdin file. Zellij adds its own positional
         // spelling when it builds the layout.
-        prompt: frameCapturePrompt(
-          request.instruction,
-          capture: request.capture,
-        ),
+        // Bare since #531. Disarmed here as well as in `promptArguments`: not
+        // every launcher spells the prompt through it, and a capture opening
+        // with `--dangerously-skip-permissions` must never reach one as a flag.
+        prompt: ProjectAgent.disarmOptionLookalike(request.instruction.trim()),
         detached: request.detached,
       ),
     );

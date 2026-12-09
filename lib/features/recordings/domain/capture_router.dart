@@ -14,6 +14,7 @@ class RoutedCapture {
     required this.capturedAt,
     required this.type,
     this.summary,
+    this.instruction,
     this.category,
     this.tags = const <String>[],
     this.sourceFiles = const <String>[],
@@ -52,6 +53,12 @@ class RoutedCapture {
 
   final DateTime capturedAt;
   final String? summary;
+
+  /// The capture rewritten as an instruction (#281), only while it still
+  /// describes [body]; null otherwise. What an agent is asked to do, ahead of
+  /// the raw [body] — see `capturePrompt`.
+  final String? instruction;
+
   final CaptureCategory? category;
   final List<String> tags;
 

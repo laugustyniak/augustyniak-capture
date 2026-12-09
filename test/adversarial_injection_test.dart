@@ -270,10 +270,10 @@ void main() {
           ),
         );
 
-        // Framed at launch (#306): the instruction is inside the fence.
+        // Bare since #531: the instruction is the whole prompt.
         expect(
           launcher.request!.prompt,
-          contains('\nSplit the tokenizer out of the parser.\n'),
+          'Split the tokenizer out of the parser.',
         );
       },
     );
