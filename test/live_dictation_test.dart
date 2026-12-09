@@ -925,7 +925,7 @@ void main() {
       expect(item.durationMs, greaterThan(0));
       expect(r.audioSeconds, item.durationMs / 1000);
       expect(
-        sink.calls,
+        sink.calls.take(3),
         <String>['begin', 'record', 'end'],
         reason: 'recorded inside the job scope',
       );

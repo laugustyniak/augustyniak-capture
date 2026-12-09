@@ -11,6 +11,7 @@ import 'package:uuid/uuid.dart';
 import '../../costs/domain/usage_event.dart';
 import '../../command/domain/command_client.dart';
 import '../../command/domain/outcome_review.dart';
+import '../../costs/domain/usage_parsing.dart';
 import '../../costs/domain/usage_sink.dart';
 import '../../enrichment/domain/embedding_service.dart';
 import '../../enrichment/domain/enrichment_context.dart';
@@ -2209,6 +2210,8 @@ class RecordingsController extends ChangeNotifier {
         writer: writer,
         file: file,
         sampleRate: service.sampleRate,
+        provider: service.usageProvider,
+        model: service.usageModel,
       );
       final Stream<Uint8List> stream = await _recorder
           .startStream(
@@ -2633,6 +2636,8 @@ class RecordingsController extends ChangeNotifier {
         _liveResults[saved.id] = _LiveResult(
           truncatedSeconds,
           take.session,
+          take.provider,
+          take.model,
           take.session.finish().then<String?>(
             (String text) => text,
             onError: (Object exception) {
@@ -5555,7 +5560,9 @@ class RecordingsController extends ChangeNotifier {
             // bounded, and only a non-empty answer is used; anything else
             // (empty, unusable session, timeout) runs the processor on the
             // WAV exactly as for a take that was never live.
-            if (segment.index == 0) text = await _takeLiveText(id);
+            if (segment.index == 0) {
+              text = await _takeLiveText(id, segment.durationMs);
+            }
             if (_cancelledProcessingIds.contains(id)) return;
             text ??= await processor.process(segment);
           } catch (exception) {
@@ -5736,7 +5743,7 @@ class RecordingsController extends ChangeNotifier {
   }
 
   /// The live text for [id], consumed once, or null to run the processor.
-  Future<String?> _takeLiveText(String id) async {
+  Future<String?> _takeLiveText(String id, int durationMs) async {
     // Left in the map while awaited, so a delete or a dispose during the wait
     // can still reach the session and close its socket.
     final _LiveResult? pending = _liveResults[id];
@@ -5771,7 +5778,31 @@ class RecordingsController extends ChangeNotifier {
       'Live transcript used · ${text.length} characters.',
       recordingId: id,
     );
+    _recordLiveUsage(pending, durationMs);
     return text;
+  }
+
+  /// One event for a live take whose text was used, inside the drain's open
+  /// job so the sink files it under this capture and the transcription stage.
+  /// Only the used-text path calls this: a fallback is billed by the batch
+  /// HTTP class, so counting it here too would bill the audio twice. Best-effort
+  /// like every sink call: the capture is already persisted and a throwing
+  /// sink costs a cost row, never the take.
+  void _recordLiveUsage(_LiveResult pending, int durationMs) {
+    try {
+      _usageSink.record(
+        provider: pending.provider,
+        model: pending.model,
+        usage: MeasuredUsage(
+          audioSeconds: durationMs > 0 ? durationMs / 1000 : null,
+        ),
+      );
+    } catch (exception) {
+      _logSink.log(
+        'Live take cost not recorded: $exception',
+        level: LogLevel.warn,
+      );
+    }
   }
 
   /// Which stage a capture's processor bills under. Derived from the item's
@@ -6848,6 +6879,8 @@ class _LiveResult {
   _LiveResult(
     this.truncatedSeconds,
     this.session,
+    this.provider,
+    this.model,
     this.text, {
     this.audioErrors = 0,
   });
@@ -6858,6 +6891,10 @@ class _LiveResult {
   /// Seconds saved when the WAV write failed; null for a complete file.
   final int? truncatedSeconds;
   final LiveTranscriptionSession session;
+
+  /// Identity of the live service that heard the take, pinned at its start.
+  final String provider;
+  final String model;
   final Future<String?> text;
 
   Future<void> cancel() async {
@@ -6875,9 +6912,13 @@ class _LiveTake {
     required this.writer,
     required this.file,
     required this.sampleRate,
+    required this.provider,
+    required this.model,
   });
 
   final int sampleRate;
+  final String provider;
+  final String model;
 
   final LiveTranscriptionSession session;
   final WavStreamWriter writer;
