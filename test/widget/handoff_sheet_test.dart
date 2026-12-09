@@ -501,16 +501,10 @@ void main() {
     await tester.tap(find.text('LAUNCH SESSION'));
     await settleIo(tester, until: () => launcher.requests.isNotEmpty);
 
-    // Framed at launch (#306): the edited text is inside the fence.
+    // Launched verbatim (#531): no provenance frame around the edited text.
     expect(
       launcher.requests.single.prompt,
-      startsWith('The user handed you a capture'),
-    );
-    expect(
-      launcher.requests.single.prompt,
-      contains(
-        '\nRead the brief and only write tests.\n--- END CAPTURE TEXT ---',
-      ),
+      'Read the brief and only write tests.',
     );
   });
 
