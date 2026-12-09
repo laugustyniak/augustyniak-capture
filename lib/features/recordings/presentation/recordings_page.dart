@@ -138,6 +138,9 @@ import 'capture_nav_bar.dart';
 import 'nav_rail.dart';
 import 'paste_capture_shortcut.dart';
 import 'queue_tab.dart';
+import 'capture_draft_controller.dart';
+import 'capture_draft_panel.dart';
+import '../data/capture_draft_store.dart';
 import 'recording_view.dart';
 import 'recordings_controller.dart';
 import 'text_note_sheet.dart';
@@ -273,6 +276,10 @@ class _RecordingsPageState extends State<RecordingsPage>
   String? _appVersion;
   late final RecordingUsageSink usageSink;
   late final SettingsController settings;
+
+  /// Notes, links and files gathered beside a capture before SAVE, kept on
+  /// disk so a restart brings them back.
+  late final CaptureDraftController captureDraft;
   late final HttpDailyConnectionsService dailyConnectionsService;
   late final HttpDailyTriageService dailyTriageService;
   late final DailyTriageController dailyTriage;
@@ -636,6 +643,17 @@ class _RecordingsPageState extends State<RecordingsPage>
       applySyncedProjects: projects.applySyncedProjects,
       applySyncedProjectDelete: projects.applySyncedProjectDelete,
     );
+    // Outside the recordings directory on purpose: the orphan sweep, backup
+    // and sync walk that one, and a draft file is not a capture until SAVE.
+    captureDraft = CaptureDraftController(
+      FileCaptureDraftStore(
+        () async => Directory(
+          p.join((await getApplicationSupportDirectory()).path, 'capture-draft'),
+        ),
+      ),
+    );
+    controller.captureDraft = captureDraft;
+    unawaited(captureDraft.load());
     // Read-only proposals over the open captures. Accepting one goes through
     // `controller`'s own entry points; running one never touches the index.
     dailyTriageService = HttpDailyTriageService(
@@ -1390,6 +1408,13 @@ class _RecordingsPageState extends State<RecordingsPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
+    // The text field is written on a short debounce; a window close or a
+    // backgrounded phone must not lose the last few keystrokes.
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      unawaited(captureDraft.flush());
+    }
     if (state == AppLifecycleState.resumed) {
       _linuxCamera?.refreshDevices();
       unawaited(controller.refreshCommandOutcomes());
@@ -1419,6 +1444,7 @@ class _RecordingsPageState extends State<RecordingsPage>
     clipboardWatcher.dispose();
     _linuxCamera?.dispose();
     controller.dispose();
+    captureDraft.dispose();
     projects.dispose();
     timer.dispose();
     momentum.dispose();
@@ -1542,57 +1568,68 @@ class _RecordingsPageState extends State<RecordingsPage>
                             IndexedStack(
                               index: navigationIndex,
                               children: <Widget>[
-                                QueueTab(
-                                  controller: controller,
-                                  dailyConnectionsService: dailyConnectionsService,
-                                  dailyTriage: dailyTriage,
-                                  projects: projects,
-                                  initialProjectId:
-                                      activeQueueProjectFilterId,
-                                  // The amber dot on the Models destination
-                                  // already says this, but it says it where
-                                  // nobody on a first run is looking. The
-                                  // queue is the screen the app opens on and
-                                  // the one an unconfigured install leaves
-                                  // empty, so the prompt belongs there too.
-                                  hasTranscriptionProfile:
-                                      settings.activeProfile != null,
-                                  onConfigureModels: () => setState(
-                                    () => navigationIndex = modelsIndex,
-                                  ),
-                                    density: settings.queueDensity,
-                                    onDensityChanged: settings.setQueueDensity,
-                                    sort: settings.queueSort,
-                                    onSortChanged: settings.setQueueSort,
-                                  onAppendRecording: (String id) =>
-                                      _startRecording(appendTo: id),
-                                  onRecordNew: _startRecording,
-                                  onAppendNote: (String id) =>
-                                      _composeTextNote(context, appendTo: id),
-                                  onAppendUpload:
-                                      (String id, CaptureType type) =>
-                                          controller.addUpload(
-                                            type,
-                                            appendTo: id,
-                                          ),
-                                  // Null until `_bootstrap()`'s database open
-                                  // resolves — same nullable resolver shape
-                                  // the PRICING section below already reads
-                                  // through.
-                                  usageRepository: _usageRepository,
-                                  storagePrice: settings.storagePrice,
-                                  e2ee: widget.e2eeService,
-                                  splitRatio: settings.queueSplitRatio,
-                                  onSplitRatioChanged:
-                                      settings.setQueueSplitRatio,
-                                  detailReadingWidth:
-                                      settings.detailReadingWidth,
-                                  onDetailReadingWidthChanged:
-                                      settings.setDetailReadingWidth,
-                                  detailMetaWidth: settings.detailMetaWidth,
-                                  onDetailMetaWidthChanged:
-                                      settings.setDetailMetaWidth,
-                                  pageMaxWidth: settings.pageMaxWidth,
+                                Column(
+                                  children: <Widget>[
+                                    CaptureDraftBanner(
+                                      draft: captureDraft,
+                                      picker: controller.mediaPicker,
+                                      onSave: controller.saveDraft,
+                                    ),
+                                    Expanded(
+                                      child: QueueTab(
+                                        controller: controller,
+                                        dailyConnectionsService: dailyConnectionsService,
+                                        dailyTriage: dailyTriage,
+                                        projects: projects,
+                                        initialProjectId:
+                                            activeQueueProjectFilterId,
+                                        // The amber dot on the Models destination
+                                        // already says this, but it says it where
+                                        // nobody on a first run is looking. The
+                                        // queue is the screen the app opens on and
+                                        // the one an unconfigured install leaves
+                                        // empty, so the prompt belongs there too.
+                                        hasTranscriptionProfile:
+                                            settings.activeProfile != null,
+                                        onConfigureModels: () => setState(
+                                          () => navigationIndex = modelsIndex,
+                                        ),
+                                          density: settings.queueDensity,
+                                          onDensityChanged: settings.setQueueDensity,
+                                          sort: settings.queueSort,
+                                          onSortChanged: settings.setQueueSort,
+                                        onAppendRecording: (String id) =>
+                                            _startRecording(appendTo: id),
+                                        onRecordNew: _startRecording,
+                                        onAppendNote: (String id) =>
+                                            _composeTextNote(context, appendTo: id),
+                                        onAppendUpload:
+                                            (String id, CaptureType type) =>
+                                                controller.addUpload(
+                                                  type,
+                                                  appendTo: id,
+                                                ),
+                                        // Null until `_bootstrap()`'s database open
+                                        // resolves — same nullable resolver shape
+                                        // the PRICING section below already reads
+                                        // through.
+                                        usageRepository: _usageRepository,
+                                        storagePrice: settings.storagePrice,
+                                        e2ee: widget.e2eeService,
+                                        splitRatio: settings.queueSplitRatio,
+                                        onSplitRatioChanged:
+                                            settings.setQueueSplitRatio,
+                                        detailReadingWidth:
+                                            settings.detailReadingWidth,
+                                        onDetailReadingWidthChanged:
+                                            settings.setDetailReadingWidth,
+                                        detailMetaWidth: settings.detailMetaWidth,
+                                        onDetailMetaWidthChanged:
+                                            settings.setDetailMetaWidth,
+                                        pageMaxWidth: settings.pageMaxWidth,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                                 ConsolePageWidth(
                                   maxWidth: settings.pageMaxWidth,
@@ -1789,6 +1826,7 @@ class _RecordingsPageState extends State<RecordingsPage>
                                   child: RecordingView(
                                     controller: controller,
                                     projects: projects.projects,
+                                    draft: captureDraft,
                                   ),
                                 ),
                               ),

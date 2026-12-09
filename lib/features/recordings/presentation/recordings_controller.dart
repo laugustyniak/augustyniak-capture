@@ -415,6 +415,10 @@ class RecordingsController extends ChangeNotifier {
   final AgentArtifactScanner _artifactScanner;
   final SourceContentHasher _contentHasher;
   final MediaPicker _mediaPicker;
+
+  /// The picker every import goes through, so the capture screen's ATTACH
+  /// uses the same seam (and the same fake in tests) as the `+` menu.
+  MediaPicker get mediaPicker => _mediaPicker;
   final MediaImporter _importer;
 
   /// Notes, links and files gathered for the capture being recorded. Null

@@ -8,6 +8,8 @@ import '../../settings/domain/audio_config.dart';
 import '../../transcription/domain/live_transcription.dart';
 import '../../transcription/domain/transcription_limits.dart';
 import '../domain/recording.dart';
+import 'capture_draft_controller.dart';
+import 'capture_draft_panel.dart';
 import 'card_parts.dart';
 import 'processing_hero.dart';
 import 'recordings_controller.dart';
@@ -30,7 +32,12 @@ class RecordingView extends StatelessWidget {
     super.key,
     required this.controller,
     this.projects = const <Project>[],
+    this.draft,
   });
+
+  /// Notes, links and files the user adds beside the take. Null hides the
+  /// panel, so a host that wires no draft keeps the screen it had.
+  final CaptureDraftController? draft;
 
   /// Public so the confirmation test asserts on the string that is rendered.
   static const String discardLabel = 'Discard recording without saving';
@@ -58,7 +65,8 @@ class RecordingView extends StatelessWidget {
       title: 'Discard this recording?',
       message:
           'The audio recorded so far is deleted and nothing is written to '
-          'the queue. This cannot be undone.',
+          'the queue. This cannot be undone. Notes and files added to the '
+          'capture stay in the draft.',
       confirmLabel: 'DISCARD',
     );
     if (confirmed) await controller.discardRecording();
@@ -152,16 +160,35 @@ class RecordingView extends StatelessWidget {
                     children: <Widget>[
                       _ElapsedReadout(controller: controller, audio: audio),
                       const SizedBox(height: 26),
-                      ProcessingScene(
-                        height: sceneHeight,
-                        paused: paused,
-                        semanticsLabel: paused
-                            ? 'Recording paused'
-                            : 'Recording in progress',
+                      // Shrinks once something is added beside the take, so
+                      // on a phone the draft is on screen rather than below
+                      // the animation.
+                      ListenableBuilder(
+                        listenable: draft ?? controller,
+                        builder: (BuildContext context, _) => ProcessingScene(
+                          height: (draft?.items.isNotEmpty ?? false)
+                              ? 150
+                              : sceneHeight,
+                          paused: paused,
+                          semanticsLabel: paused
+                              ? 'Recording paused'
+                              : 'Recording in progress',
+                        ),
                       ),
                       const SizedBox(height: 16),
                       _LevelMeter(level: controller.levelTicker),
                       _LiveTranscriptPanel(ticker: controller.liveTicker),
+                      if (draft case final CaptureDraftController draft)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 18),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 560),
+                            child: CaptureDraftPanel(
+                              draft: draft,
+                              picker: controller.mediaPicker,
+                            ),
+                          ),
+                        ),
                       const SizedBox(height: 26),
                       _PipelineChecklist(
                         paused: paused,

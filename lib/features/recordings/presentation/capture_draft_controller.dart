@@ -68,8 +68,8 @@ class CaptureDraftController extends ChangeNotifier {
     if (text.isEmpty) {
       if (_draft.pendingText.isNotEmpty) {
         _draft = _draft.copyWith(pendingText: '');
-        await _persist();
         _notify();
+        await _persist();
       }
       return;
     }
@@ -77,8 +77,8 @@ class CaptureDraftController extends ChangeNotifier {
       pendingText: '',
       items: <CaptureDraftItem>[..._draft.items, _textItem(text)],
     );
-    await _persist();
     _notify();
+    await _persist();
   }
 
   Future<void> addText(String text) async {
@@ -87,8 +87,8 @@ class CaptureDraftController extends ChangeNotifier {
     _draft = _draft.copyWith(
       items: <CaptureDraftItem>[..._draft.items, _textItem(trimmed)],
     );
-    await _persist();
     _notify();
+    await _persist();
   }
 
   /// Blank text removes the item, the way clearing a chip would.
@@ -104,8 +104,8 @@ class CaptureDraftController extends ChangeNotifier {
             item,
       ],
     );
-    await _persist();
     _notify();
+    await _persist();
   }
 
   /// Copies each picked file into the draft directory. Returns the error of
@@ -140,8 +140,8 @@ class CaptureDraftController extends ChangeNotifier {
       _draft = _draft.copyWith(
         items: <CaptureDraftItem>[..._draft.items, ...added],
       );
-      await _persist();
       _notify();
+      await _persist();
     }
     return failures.isEmpty ? null : failures.join('\n');
   }
@@ -162,11 +162,11 @@ class CaptureDraftController extends ChangeNotifier {
           if (!ids.contains(item.id)) item,
       ],
     );
+    _notify();
     await _persist();
     for (final CaptureDraftItem item in removed) {
       if (item.filePath != null) await _store.deleteFile(item.filePath!);
     }
-    _notify();
   }
 
   /// Everything, files included. The user's explicit DISCARD DRAFT.
@@ -177,8 +177,8 @@ class CaptureDraftController extends ChangeNotifier {
     _textTimer?.cancel();
     _draft = _draft.copyWith(pendingText: '', clearAudioId: true);
     if (ids.isEmpty) {
-      await _persist();
       _notify();
+      await _persist();
       return;
     }
     await removeItems(ids);
@@ -191,8 +191,8 @@ class CaptureDraftController extends ChangeNotifier {
     _draft = id == null
         ? _draft.copyWith(clearAudioId: true)
         : _draft.copyWith(audioId: id);
-    await _persist();
     _notify();
+    await _persist();
   }
 
   CaptureDraftItem _textItem(String text) => CaptureDraftItem(
