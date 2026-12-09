@@ -3581,7 +3581,8 @@ class RecordingsController extends ChangeNotifier {
       _cameraCaptureActive = false;
       // Set by the guard in `startRecording` while this capture was open.
       if (_error == _cameraOpenError) _error = null;
-      notifyListeners();
+      // The take may settle after dispose: the page kills ffmpeg on quit.
+      if (!_disposed) notifyListeners();
     }
     return captured;
   }

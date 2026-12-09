@@ -189,6 +189,32 @@ void main() {
     expect(bare.error, isNotNull);
   });
 
+  test(
+    'a take that settles after the controller is disposed is quiet',
+    () async {
+      final RecordingsController doomed = RecordingsController(
+        repository: repository,
+        transcriptionService: transcription,
+        ocrService: _Ocr(),
+        videoAudioExtractor: extractor,
+        cameraCapture: camera,
+        recorder: _Recorder(),
+        player: _FakePlayer(),
+      );
+      await doomed.initialize();
+      camera.gate = Completer<void>();
+      camera.failure = const CameraUnavailableException('killed');
+
+      final Future<String?> take = doomed.captureVideo();
+      await Future<void>.delayed(Duration.zero);
+      doomed.dispose();
+      camera.gate!.complete();
+
+      // A notifyListeners on the disposed controller would throw here.
+      expect(await take, isNull);
+    },
+  );
+
   test('a photo is persisted as saved image before OCR runs', () async {
     final String? id = await controller.capturePhoto();
 
