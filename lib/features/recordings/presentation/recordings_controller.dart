@@ -5560,10 +5560,18 @@ class RecordingsController extends ChangeNotifier {
             // bounded, and only a non-empty answer is used; anything else
             // (empty, unusable session, timeout) runs the processor on the
             // WAV exactly as for a take that was never live.
+            _LiveResult? liveUsed;
             if (segment.index == 0) {
-              text = await _takeLiveText(id, segment.durationMs);
+              (text, liveUsed) = await _takeLiveText(id);
             }
             if (_cancelledProcessingIds.contains(id)) return;
+            // Billed only once the capture is known to still exist and not to
+            // be cancelled: a delete or cancel during the wait for the live
+            // text must not leave a usage row for a take nobody keeps.
+            if (liveUsed != null &&
+                _recordings.any((Recording item) => item.id == id)) {
+              _recordLiveUsage(liveUsed, segment.durationMs);
+            }
             text ??= await processor.process(segment);
           } catch (exception) {
             if (_cancelledProcessingIds.contains(id)) return;
@@ -5742,12 +5750,14 @@ class RecordingsController extends ChangeNotifier {
     if (pending != null) unawaited(pending.cancel());
   }
 
-  /// The live text for [id], consumed once, or null to run the processor.
-  Future<String?> _takeLiveText(String id, int durationMs) async {
+  /// The live text for [id], consumed once, or null to run the processor. The
+  /// result is the take's pinned identity, handed back so the caller bills
+  /// it after its own cancel checks.
+  Future<(String?, _LiveResult?)> _takeLiveText(String id) async {
     // Left in the map while awaited, so a delete or a dispose during the wait
     // can still reach the session and close its socket.
     final _LiveResult? pending = _liveResults[id];
-    if (pending == null) return null;
+    if (pending == null) return (null, null);
     String? text;
     try {
       text = await pending.text.timeout(
@@ -5770,7 +5780,7 @@ class RecordingsController extends ChangeNotifier {
         'No usable live transcript — transcribing the recording.',
         recordingId: id,
       );
-      return null;
+      return (null, null);
     }
     final int? savedLive = pending.truncatedSeconds;
     if (savedLive != null) _truncatedLive[id] = savedLive;
@@ -5778,8 +5788,7 @@ class RecordingsController extends ChangeNotifier {
       'Live transcript used · ${text.length} characters.',
       recordingId: id,
     );
-    _recordLiveUsage(pending, durationMs);
-    return text;
+    return (text, pending);
   }
 
   /// One event for a live take whose text was used, inside the drain's open
