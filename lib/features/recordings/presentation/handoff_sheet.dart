@@ -233,9 +233,15 @@ class _HandoffSheetState extends State<_HandoffSheet> {
     // The capture is pinned to the project it is handed to, before the handoff
     // reads it: the session opens in that project's repository, and the card
     // keeps saying where the work went. A scratch selection assigns nothing.
+    // Compared with the row as it is now, not as the sheet opened: a retry
+    // after a failed handoff must not assign the same project twice.
+    final String? currentProjectId = widget.controller.recordings
+        .where((Recording item) => item.id == widget.recording.id)
+        .firstOrNull
+        ?.projectId;
     if (_pickerVisible &&
         _projectId != null &&
-        _projectId != widget.recording.projectId) {
+        _projectId != currentProjectId) {
       try {
         await widget.controller.setProject(widget.recording.id, _projectId);
       } catch (exception) {
@@ -383,7 +389,8 @@ class _HandoffSheetState extends State<_HandoffSheet> {
               const SizedBox(height: 18),
             ],
 
-            if (_agents.isNotEmpty || _pickerVisible) ..._terminalGroup(taskPath),
+            if (_agents.isNotEmpty || _pickerVisible)
+              ..._terminalGroup(taskPath),
             ..._targetGroups(),
           ],
         ),

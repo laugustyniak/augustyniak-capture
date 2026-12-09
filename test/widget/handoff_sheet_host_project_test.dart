@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:augustyniak_capture/app/ui_kit.dart';
 import 'package:augustyniak_capture/features/projects/domain/agent_session_launcher.dart';
 import 'package:augustyniak_capture/features/projects/domain/project.dart';
 import 'package:augustyniak_capture/features/recordings/data/project_agent_handoff.dart';
@@ -56,16 +57,23 @@ void main() {
     SessionHost host = SessionHost.zellij,
     String? projectId,
     String? activeProjectId,
+    List<Project> extraProjects = const <Project>[],
+    Object? saveError,
   }) async {
     final List<Project> projects = <Project>[
       Project(id: 'pA', name: 'Alpha', repoPath: repoA.path),
       Project(id: 'pB', name: 'Beta', repoPath: repoB.path),
+      ...extraProjects,
     ];
     final RecordingsController controller = await buildRecordingsController(
       appDir,
-      seed: <Recording>[
-        makeRecording(id: 'r1', projectId: projectId, transcript: 'Body.'),
-      ],
+      repository: FakeRecordingsRepository(
+        appDir,
+        seed: <Recording>[
+          makeRecording(id: 'r1', projectId: projectId, transcript: 'Body.'),
+        ],
+        saveError: saveError,
+      ),
       sessionHost: host,
       projectsResolver: () => projects,
       agentHandoff: ProjectAgentHandoff(
@@ -240,7 +248,6 @@ void main() {
     );
 
     await tester.ensureVisible(find.text('LAUNCH SESSION'));
-    await tester.ensureVisible(find.text('LAUNCH SESSION'));
     await tester.tap(find.text('LAUNCH SESSION'));
     await settle(tester, () => launcher.requests.isNotEmpty);
 
@@ -265,5 +272,78 @@ void main() {
       find.byKey(const ValueKey<String>('handoff-project-scratch')),
       findsNothing,
     );
+  });
+
+  testWidgets('a failed assignment launches nothing, says why and resets', (
+    WidgetTester tester,
+  ) async {
+    final _FakeLauncher launcher = _FakeLauncher();
+    final RecordingsController controller = await build(
+      launcher,
+      host: SessionHost.herdr,
+      saveError: const FileSystemException('disk full'),
+    );
+
+    await open(tester, controller);
+    await tester.tap(find.byKey(const ValueKey<String>('handoff-project-pB')));
+    await tester.pump();
+    await tester.ensureVisible(find.text('LAUNCH SESSION'));
+    await tester.tap(find.text('LAUNCH SESSION'));
+    await settle(tester, () => find.byType(ErrorBanner).evaluate().isNotEmpty);
+
+    expect(find.textContaining('disk full'), findsOneWidget);
+    expect(launcher.requests, isEmpty);
+    // Rolled back, and not stuck busy: the button is a button again.
+    expect(controller.recordings.single.projectId, isNull);
+    expect(find.text('LAUNCHING…'), findsNothing);
+    expect(find.text('LAUNCH SESSION'), findsOneWidget);
+  });
+
+  group('which projects a handoff may use', () {
+    final Project bound = Project(
+      id: 'pBound',
+      name: 'Bound',
+      repoPath: '/somewhere',
+      commandHost: 'host',
+      commandWorkspace: 'workspace',
+    );
+    final Project noRepo = Project(id: 'pNone', name: 'None', repoPath: '  ');
+
+    test(
+      'handoffProjects drops Command-bound and repository-less ones',
+      () async {
+        final RecordingsController controller = await build(
+          _FakeLauncher(),
+          extraProjects: <Project>[bound, noRepo],
+        );
+
+        expect(controller.handoffProjects().map((Project p) => p.id), <String>[
+          'pA',
+          'pB',
+        ]);
+      },
+    );
+
+    test('a capture bound to Command gets no picker', () async {
+      final RecordingsController controller = await build(
+        _FakeLauncher(),
+        projectId: 'pBound',
+        extraProjects: <Project>[bound],
+      );
+
+      expect(
+        controller.canPickHandoffProject(controller.recordings.single),
+        isFalse,
+      );
+    });
+
+    test('a projectless capture does get one', () async {
+      final RecordingsController controller = await build(_FakeLauncher());
+
+      expect(
+        controller.canPickHandoffProject(controller.recordings.single),
+        isTrue,
+      );
+    });
   });
 }

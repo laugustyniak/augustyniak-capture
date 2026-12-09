@@ -181,6 +181,72 @@ void main() {
     expect(launcher.requests.single.detached, isFalse);
   });
 
+  testWidgets('under Herdr a long press starts a background job', (
+    WidgetTester tester,
+  ) async {
+    controller.dispose();
+    final _FakeLauncher launcher = _FakeLauncher();
+    controller = ProjectsController(
+      repository: ProjectsRepository(directoryProvider: () async => directory),
+      launcher: launcher,
+    );
+    await tester.runAsync(controller.initialize);
+    final Project project = controller.projects.single;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(useMaterial3: true),
+        home: Scaffold(body: ProjectsTab(controller: controller)),
+      ),
+    );
+
+    await tester.longPress(
+      find.byKey(ValueKey<String>('launch-${project.id}-codex')),
+    );
+    await tester.pump();
+    await tester.enterText(
+      find.byKey(const ValueKey<String>('project-background-prompt')),
+      'Inspect the failing test',
+    );
+    await tester.tap(
+      find.byKey(const ValueKey<String>('project-run-background')),
+    );
+    await tester.pump();
+
+    expect(launcher.requests.single.detached, isTrue);
+  });
+
+  testWidgets('under Herdr OpenCode and Gemini only have the window action', (
+    WidgetTester tester,
+  ) async {
+    controller.dispose();
+    controller = ProjectsController(
+      repository: ProjectsRepository(directoryProvider: () async => directory),
+      launcher: _FakeLauncher(),
+    );
+    await tester.runAsync(controller.initialize);
+    final Project project = controller.projects.single;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(useMaterial3: true),
+        home: Scaffold(
+          body: ProjectsTab(
+            controller: controller,
+            // Herdr is the default; named here because the case is about it.
+            sessionHost: SessionHost.herdr,
+          ),
+        ),
+      ),
+    );
+
+    for (final String agent in <String>['opencode', 'geminiCli']) {
+      final OutlinedButton button = tester.widget<OutlinedButton>(
+        find.byKey(ValueKey<String>('launch-${project.id}-$agent')),
+      );
+      expect(button.onPressed, isNotNull, reason: agent);
+      expect(button.onLongPress, isNull, reason: agent);
+    }
+  });
+
   testWidgets('the folder dialog fills the repository path field', (
     WidgetTester tester,
   ) async {
