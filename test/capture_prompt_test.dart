@@ -8,22 +8,23 @@ RoutedCapture capture({
   String? summary,
   String? instruction,
   String title = '',
-}) =>
-    RoutedCapture(
-      id: 'r1',
-      projectId: null,
-      title: title,
-      body: body,
-      summary: summary,
-      instruction: instruction,
-      capturedAt: DateTime(2026, 10, 6),
-      type: CaptureType.audioRecording,
-    );
+}) => RoutedCapture(
+  id: 'r1',
+  projectId: null,
+  title: title,
+  body: body,
+  summary: summary,
+  instruction: instruction,
+  capturedAt: DateTime(2026, 10, 6),
+  type: CaptureType.audioRecording,
+);
 
 void main() {
   test('the trimmed body is the whole prompt', () {
     expect(
-      capturePrompt(capture(body: '  ask about X \n', summary: 's', title: 't')),
+      capturePrompt(
+        capture(body: '  ask about X \n', summary: 's', title: 't'),
+      ),
       'ask about X',
     );
   });
@@ -36,7 +37,10 @@ void main() {
   });
 
   test('no body and no summary falls back to the title', () {
-    expect(capturePrompt(capture(title: ' Recording 14:32 ')), 'Recording 14:32');
+    expect(
+      capturePrompt(capture(title: ' Recording 14:32 ')),
+      'Recording 14:32',
+    );
   });
 
   test('a capture with nothing at all answers empty', () {

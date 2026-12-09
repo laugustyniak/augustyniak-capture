@@ -194,9 +194,7 @@ class ProjectAgentHandoff implements AgentHandoff {
         // Bare since #531. Disarmed here as well as in `promptArguments`: not
         // every launcher spells the prompt through it, and a capture opening
         // with `--dangerously-skip-permissions` must never reach one as a flag.
-        prompt: ProjectAgent.disarmOptionLookalike(
-          request.instruction.trim(),
-        ),
+        prompt: ProjectAgent.disarmOptionLookalike(request.instruction.trim()),
         detached: request.detached,
       ),
     );
