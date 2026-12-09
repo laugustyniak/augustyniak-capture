@@ -196,7 +196,8 @@ class ZellijAgentSessionLauncher implements AgentSessionLauncher {
     if (!await _sessionExists(zellij, sessionName)) {
       throw AgentSessionLaunchException(
         'Session `$sessionName` is not running. Hand the capture off again '
-        'to start a new one.',
+        'to start a new one. If it was started under Herdr, switch SESSION '
+        'HOST back to Herdr in Config to attach it.',
       );
     }
     // The session has its own working directory; the window's is irrelevant,

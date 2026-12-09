@@ -9,6 +9,7 @@ import 'package:augustyniak_capture/features/recordings/domain/capture_type.dart
 import 'package:flutter_test/flutter_test.dart';
 
 class _FakeLauncher implements AgentSessionLauncher {
+  String? attachCommand;
   final List<AgentSessionLaunchRequest> requests =
       <AgentSessionLaunchRequest>[];
 
@@ -20,6 +21,7 @@ class _FakeLauncher implements AgentSessionLauncher {
     return AgentSessionLaunchResult(
       sessionName: request.sessionName ?? 'x',
       attachedToExistingSession: false,
+      attachCommand: attachCommand,
     );
   }
 
@@ -82,6 +84,18 @@ void main() {
     expect(launch.projectName, 'Capture');
     expect(result.taskPath, '.agent-tasks/cap-1.md');
     expect(handoff.workspacePathFor('cap-1', null), launch.repoPath);
+  });
+
+  test('the host\'s attach command reaches the handoff result', () async {
+    launcher.attachCommand = 'herdr-core attach t9';
+    final ProjectAgentHandoff handoff = handoffWith(
+      const <String, Project>{},
+      sessionsRoot: () => root,
+    );
+
+    final AgentHandoffResult result = await handoff.handoff(_request('cap-2'));
+
+    expect(result.attachCommand, 'herdr-core attach t9');
   });
 
   test('an empty repoPath and a dangling id both use the workspace', () async {

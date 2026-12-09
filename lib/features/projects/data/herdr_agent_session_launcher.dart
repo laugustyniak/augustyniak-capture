@@ -73,7 +73,9 @@ class HerdrAgentSessionLauncher implements AgentSessionLauncher {
       _executables,
       request.agent.executable,
     );
-    final String repoPath = repo.absolute.path;
+    // Resolved, so a symlinked or trailing-slash path still matches the folder
+    // Herdr reports and the same checkout never gets a second space.
+    final String repoPath = _canonical(repo);
 
     await _ensureWindow(app);
 
@@ -109,8 +111,25 @@ class HerdrAgentSessionLauncher implements AgentSessionLauncher {
     );
   }
 
+  static final RegExp _terminalAddress = RegExp(r'^t[0-9a-z]+$');
+
+  static String _canonical(Directory repo) {
+    try {
+      return repo.resolveSymbolicLinksSync();
+    } on FileSystemException {
+      return repo.absolute.path;
+    }
+  }
+
   @override
   Future<void> attach(String sessionName) async {
+    if (!_terminalAddress.hasMatch(sessionName)) {
+      throw AgentSessionLaunchException(
+        '`$sessionName` is not a Herdr terminal: it was started under another '
+        'session host (Zellij). Switch SESSION HOST back to Zellij in Config '
+        'to attach it.',
+      );
+    }
     final String app = await requireExecutable(_executables, 'herdr-app');
     final String core = await requireExecutable(_executables, 'herdr-core');
     if (await _terminalState(core, sessionName) != 'live') {

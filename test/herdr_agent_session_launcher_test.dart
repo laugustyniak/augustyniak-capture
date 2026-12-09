@@ -222,7 +222,7 @@ void main() {
   });
 
   test('a terminal that exited throws with the screen tail', () async {
-    final _FakeHerdr herdr = _FakeHerdr(states: <String>['exited']);
+    final _FakeHerdr herdr = _FakeHerdr(states: <String>['finished']);
 
     await expectLater(
       build(herdr).launch(request()),
@@ -234,6 +234,57 @@ void main() {
         ),
       ),
     );
+  });
+
+  test('a terminal that dies after its first live reading throws', () async {
+    final _FakeHerdr herdr = _FakeHerdr(states: <String>['live', 'finished']);
+
+    await expectLater(
+      build(herdr).launch(request()),
+      throwsA(isA<AgentSessionLaunchException>()),
+    );
+  });
+
+  test(
+    'a symlinked repo path matches the space by its resolved folder',
+    () async {
+      final Link link = Link('${repo.path}-link')..createSync(repo.path);
+      addTearDown(link.deleteSync);
+      final String resolved = repo.resolveSymbolicLinksSync();
+      final _FakeHerdr herdr = _FakeHerdr(
+        spaces: <Map<String, Object?>>[space('spOLD', folder: resolved)],
+      );
+
+      await build(herdr).launch(
+        AgentSessionLaunchRequest(
+          projectId: 'p1',
+          projectName: 'Pilot',
+          repoPath: '${link.path}/',
+          agent: ProjectAgent.claude,
+          prompt: 'go',
+        ),
+      );
+
+      final Map<String, dynamic> args = herdr.doArgs('tab.new');
+      expect(args['space'], 'spOLD');
+      expect(args['folder'], resolved);
+    },
+  );
+
+  test('attach refuses a name that is not a Herdr terminal', () async {
+    final _FakeHerdr herdr = _FakeHerdr();
+
+    await expectLater(
+      build(herdr).attach('augustyniak-pilot-p1-claude'),
+      throwsA(
+        isA<AgentSessionLaunchException>().having(
+          (AgentSessionLaunchException e) => e.message,
+          'message',
+          contains('Zellij'),
+        ),
+      ),
+    );
+    expect(herdr.calls, isEmpty);
   });
 
   test('a terminal that never appears throws', () async {
