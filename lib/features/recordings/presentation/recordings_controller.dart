@@ -67,6 +67,7 @@ import '../domain/capture_category.dart';
 import '../domain/capture_priority.dart';
 import '../domain/stale_rank.dart';
 import '../domain/capture_segment.dart';
+import '../domain/capture_draft.dart';
 import '../domain/capture_instruction.dart';
 import '../domain/commitment.dart';
 import '../domain/cleanup_proposal.dart';
@@ -99,6 +100,7 @@ import '../../switchboard/domain/decision_log.dart';
 // allowed to drift from what the card shows.
 import '../../gamification/presentation/gamification_controller.dart';
 import '../../momentum/domain/closure_event.dart';
+import 'capture_draft_controller.dart';
 import 'card_parts.dart';
 
 class RecordingsController extends ChangeNotifier {
@@ -414,6 +416,11 @@ class RecordingsController extends ChangeNotifier {
   final SourceContentHasher _contentHasher;
   final MediaPicker _mediaPicker;
   final MediaImporter _importer;
+
+  /// Notes, links and files gathered for the capture being recorded. Null
+  /// when the shell wires none (tests, the MCP reader): SAVE then behaves
+  /// exactly as it always has.
+  CaptureDraftController? captureDraft;
   final ScreenshotTaker _screenshotTaker;
   final CameraCapture _cameraCapture;
   late final ProcessorRegistry _registry;
@@ -2200,6 +2207,9 @@ class RecordingsController extends ChangeNotifier {
     _listenToLevel();
     _isRecordingPaused = false;
     _isRecording = true;
+    // Best effort: the binding only helps a crash mid-take find its audio
+    // again, and a draft that cannot be written must not cost the recording.
+    if (appendTo == null) unawaited(_bindDraftAudio(id));
     notifyListeners();
   }
 
@@ -2667,6 +2677,12 @@ class RecordingsController extends ChangeNotifier {
           audioErrors: take.audioErrors,
         );
       }
+
+      // After the audio is durably indexed and before anything is processed:
+      // the drain then runs once over the take *and* everything added beside
+      // it, so the instruction and enrichment see the whole capture. Never
+      // throws — an attachment that fails stays in the draft.
+      await _attachDraft(saved.id);
 
       // Processing is a separate step and starts only after durable save.
       // Enqueue for background processing and return; the drain loop runs the
@@ -6751,6 +6767,204 @@ class RecordingsController extends ChangeNotifier {
     );
     unawaited(_computeContentHash(parentId, segmentIndex: segment.index));
     await _enqueueAfterPersist(parentId);
+  }
+
+  Future<void> _bindDraftAudio(String id) async {
+    try {
+      await captureDraft?.bindAudio(id);
+    } catch (_) {}
+  }
+
+  /// Turn the draft into further segments of [parentId], in the draft's
+  /// order, with **one** index write and no enqueue — the caller enqueues
+  /// once, so the drain sees the whole capture. The text field counts too: a
+  /// line typed but never added is still something the user meant to keep.
+  ///
+  /// Never throws. An item that cannot be copied in is logged and stays in
+  /// the draft; one that made it is removed from the draft only after the
+  /// segments are persisted. [skip] names items the caller already used.
+  Future<void> _attachDraft(String parentId, {Set<String> skip = const <String>{}}) async {
+    final CaptureDraftController? draft = captureDraft;
+    if (draft == null) return;
+    try {
+      await draft.commitPendingText();
+      final List<CaptureDraftItem> items = <CaptureDraftItem>[
+        for (final CaptureDraftItem item in draft.items)
+          if (!skip.contains(item.id)) item,
+      ];
+      final Set<String> used = <String>{...skip};
+      final List<CaptureSegment> added = <CaptureSegment>[];
+      int? next = _nextSegmentIndexFor(parentId);
+      if (next == null) return;
+      for (final CaptureDraftItem item in items) {
+        try {
+          added.add(await _segmentFromDraftItem(parentId, next!, item));
+          used.add(item.id);
+          next++;
+        } catch (exception) {
+          _logSink.log(
+            'Draft item not attached, kept in the draft: $exception',
+            level: LogLevel.warn,
+            recordingId: parentId,
+          );
+        }
+      }
+      if (added.isNotEmpty) {
+        await _update(
+          parentId,
+          (Recording item) => item.copyWith(
+            segments: <CaptureSegment>[...item.segments, ...added],
+          ),
+          source: RevisionSource.user,
+        );
+        for (final CaptureSegment segment in added) {
+          unawaited(_computeContentHash(parentId, segmentIndex: segment.index));
+        }
+        _logSink.log(
+          '${added.length} draft item(s) attached',
+          recordingId: parentId,
+        );
+      }
+      await draft.removeItems(used);
+      if (draft.items.isEmpty) await draft.bindAudio(null);
+    } catch (exception) {
+      _logSink.log(
+        'Draft not attached, kept for later: $exception',
+        level: LogLevel.warn,
+        recordingId: parentId,
+      );
+    }
+  }
+
+  /// Copy one draft item in as segment [index] of [parentId], verified.
+  Future<CaptureSegment> _segmentFromDraftItem(
+    String parentId,
+    int index,
+    CaptureDraftItem item,
+  ) async {
+    if (item.kind == CaptureDraftItemKind.file) {
+      return _importer.importSegment(
+        parentId: parentId,
+        index: index,
+        type: item.type ?? CaptureType.file,
+        source: File(item.filePath!),
+        mimeType: item.mimeType,
+        createdAt: item.createdAt,
+      );
+    }
+    final File fragment = await _repository.createSegmentFile(
+      parentId,
+      index,
+      'txt',
+    );
+    await fragment.writeAsString(item.text!, flush: true);
+    final int bytes = await fragment.exists() ? await fragment.length() : 0;
+    if (bytes == 0) {
+      throw FileSystemException(
+        'Draft note was not persisted correctly.',
+        fragment.path,
+      );
+    }
+    return CaptureSegment(
+      index: index,
+      filePath: fragment.path,
+      type: CaptureType.text,
+      sourceMimeType: 'text/plain',
+      createdAt: item.createdAt,
+      sizeBytes: bytes,
+    );
+  }
+
+  /// SAVE for a draft with no recording running — the queue's DRAFT banner.
+  ///
+  /// When the draft was gathered beside a take the app did not get to save,
+  /// and `recoverOrphans` has since re-adopted that audio under the same id,
+  /// the draft joins it: the re-enqueue reruns the tail with the full text.
+  /// Otherwise the first item becomes a new capture and the rest its further
+  /// segments. Same order as every capture path: verify, persist, then
+  /// enqueue once. Returns whether anything was saved.
+  Future<bool> saveDraft() async {
+    final CaptureDraftController? draft = captureDraft;
+    if (draft == null) return false;
+    if (!_initialized || _indexUnreadable || _isRecording || _isBusy) {
+      return false;
+    }
+    await draft.commitPendingText();
+    if (draft.items.isEmpty) return false;
+    _isBusy = true;
+    _error = null;
+    notifyListeners();
+    try {
+      final String? audioId = draft.draft.audioId;
+      if (audioId != null && _nextSegmentIndexFor(audioId) != null) {
+        await _attachDraft(audioId);
+        await _update(
+          audioId,
+          (Recording item) => item.copyWith(
+            isProcessedByUser: false,
+            clearProcessedAt: true,
+          ),
+          source: RevisionSource.user,
+        );
+        await _enqueueAfterPersist(audioId);
+        return true;
+      }
+
+      final CaptureDraftItem first = draft.items.first;
+      final String id = const Uuid().v4();
+      final Recording saved;
+      if (first.kind == CaptureDraftItemKind.file) {
+        final Recording imported = await _importer.importFile(
+          id: id,
+          type: first.type ?? CaptureType.file,
+          source: File(first.filePath!),
+          mimeType: first.mimeType,
+          createdAt: DateTime.now(),
+        );
+        saved = imported.copyWith(
+          projectId: activeProjectId,
+          projectAuto: activeProjectId != null,
+        );
+      } else {
+        final File file = await _repository.createSourceFile(id, 'txt');
+        await file.writeAsString(first.text!, flush: true);
+        final int sizeBytes = await file.exists() ? await file.length() : 0;
+        if (sizeBytes == 0) {
+          throw FileSystemException(
+            'Note file was not persisted correctly.',
+            file.path,
+          );
+        }
+        saved = Recording(
+          id: id,
+          filePath: file.path,
+          createdAt: DateTime.now(),
+          durationMs: 0,
+          sizeBytes: sizeBytes,
+          status: RecordingStatus.saved,
+          type: CaptureType.text,
+          sourceMimeType: 'text/plain',
+          projectId: activeProjectId,
+          projectAuto: activeProjectId != null,
+        );
+      }
+      _recordings = <Recording>[saved, ..._recordings];
+      await _persistAll();
+      unawaited(_computeContentHash(saved.id));
+      unawaited(_gamificationController?.onCaptureCreated(_recordings.length));
+      _logSink.log('Draft saved as a capture', recordingId: saved.id);
+      _addedCapture.value = (seq: ++_addedCaptureSeq, id: saved.id);
+      await _attachDraft(saved.id, skip: <String>{first.id});
+      await _enqueueAfterPersist(saved.id);
+      return true;
+    } catch (exception) {
+      _error = exception.toString();
+      _logSink.log('Failed to save draft: $exception', level: LogLevel.error);
+      return false;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
   }
 
   /// The index the next fragment of [parentId] should take, or null when that
