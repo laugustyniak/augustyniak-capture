@@ -68,7 +68,7 @@ class ZellijAgentSessionLauncher implements AgentSessionLauncher {
   Future<AgentSessionLaunchResult> launch(
     AgentSessionLaunchRequest request,
   ) async {
-    _validateRequest(request);
+    request.validate();
 
     final Directory repo = Directory(request.repoPath);
     if (!repo.existsSync()) {
@@ -251,21 +251,7 @@ class ZellijAgentSessionLauncher implements AgentSessionLauncher {
     }
   }
 
-  /// Absolute path of [name], or a failure that names the missing tool.
-  ///
-  /// Reported before the window opens, deliberately: a missing binary that only
-  /// surfaces inside the terminal looks like the agent having nothing to say.
-  Future<String> _require(String name) async {
-    final String? resolved = await _executables.resolve(name);
-    if (resolved == null) {
-      throw AgentSessionLaunchException(
-        'Could not find `$name` on this machine. Install it, or make sure it '
-        'is in a standard location — a bundled app does not inherit the PATH '
-        'from your shell.',
-      );
-    }
-    return resolved;
-  }
+  Future<String> _require(String name) => requireExecutable(_executables, name);
 
   /// One fresh directory per launch under the system temp directory (or the
   /// `layoutDirectory` seam), restricted to the owner before the file is
@@ -369,29 +355,6 @@ class ZellijAgentSessionLauncher implements AgentSessionLauncher {
     return value.substring(0, max).replaceAll(RegExp(r'-+$'), '');
   }
 
-  static void _validateRequest(AgentSessionLaunchRequest request) {
-    if (request.projectId.trim().isEmpty) {
-      throw const AgentSessionLaunchException('Project id cannot be empty.');
-    }
-    if (request.repoPath.trim().isEmpty) {
-      throw const AgentSessionLaunchException(
-        'Repository path cannot be empty.',
-      );
-    }
-    for (final String argument in request.arguments) {
-      if (argument.contains('\u0000')) {
-        throw const AgentSessionLaunchException(
-          'Agent arguments cannot contain NUL characters.',
-        );
-      }
-    }
-    if (request.prompt?.contains('\u0000') ?? false) {
-      throw const AgentSessionLaunchException(
-        'Agent prompt cannot contain NUL characters.',
-      );
-    }
-  }
-
   static String _buildLayout(
     AgentSessionLaunchRequest request,
     String repoPath,
@@ -403,11 +366,7 @@ class ZellijAgentSessionLauncher implements AgentSessionLauncher {
         '  pane cwd="${_escapeKdl(repoPath)}" '
         'command="${_escapeKdl(agentExecutable)}" {',
       );
-    final List<String> arguments = <String>[
-      ...request.arguments,
-      if (request.prompt != null)
-        ...request.agent.promptArguments(request.prompt!),
-    ];
+    final List<String> arguments = request.agentArguments;
     if (arguments.isNotEmpty) {
       layout.write('    args');
       for (final String argument in arguments) {

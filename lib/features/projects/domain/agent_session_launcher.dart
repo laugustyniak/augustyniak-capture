@@ -105,6 +105,42 @@ class AgentSessionLaunchRequest {
   /// whose terminal cannot open one (#291) and what keeps a capture from
   /// stealing the screen every time it is handed off.
   final bool detached;
+
+  /// Argument vector after the agent executable: the project's own arguments,
+  /// then the prompt in this CLI's spelling.
+  ///
+  /// One definition for every launcher that starts the agent itself (Zellij
+  /// writes it into a layout, Herdr passes it as `argv`), so the positional
+  /// versus `--prompt-interactive` rule and the option-lookalike guard cannot
+  /// drift between hosts.
+  List<String> get agentArguments => <String>[
+    ...arguments,
+    if (prompt != null) ...agent.promptArguments(prompt!),
+  ];
+
+  /// Throws [AgentSessionLaunchException] for input no launcher may act on.
+  void validate() {
+    if (projectId.trim().isEmpty) {
+      throw const AgentSessionLaunchException('Project id cannot be empty.');
+    }
+    if (repoPath.trim().isEmpty) {
+      throw const AgentSessionLaunchException(
+        'Repository path cannot be empty.',
+      );
+    }
+    for (final String argument in arguments) {
+      if (argument.contains('\u0000')) {
+        throw const AgentSessionLaunchException(
+          'Agent arguments cannot contain NUL characters.',
+        );
+      }
+    }
+    if (prompt?.contains('\u0000') ?? false) {
+      throw const AgentSessionLaunchException(
+        'Agent prompt cannot contain NUL characters.',
+      );
+    }
+  }
 }
 
 class AgentSessionLaunchResult {
@@ -113,6 +149,7 @@ class AgentSessionLaunchResult {
     required this.attachedToExistingSession,
     this.detached = false,
     this.job,
+    this.attachCommand,
   });
 
   final String sessionName;
@@ -124,6 +161,10 @@ class AgentSessionLaunchResult {
 
   /// Native background job, absent for every legacy Zellij/window launch.
   final NativeAgentJobHandle? job;
+
+  /// What to type in a terminal to join the session, when the host is not
+  /// Zellij. Null falls back to [attachCommandFor].
+  final String? attachCommand;
 }
 
 /// What to type in any terminal to join [sessionName].

@@ -4482,7 +4482,7 @@ class RecordingsController extends ChangeNotifier {
                 '${result.record.target} · brief at ${result.taskPath}'
           : result.detached
           ? 'Started ${result.record.target} in the background · '
-                '${attachCommandFor(result.sessionName)} · '
+                '${result.attachCommand ?? attachCommandFor(result.sessionName)} · '
                 'brief at ${result.taskPath}'
           : 'Handed off to ${result.record.target} · brief at ${result.taskPath}',
       recordingId: id,

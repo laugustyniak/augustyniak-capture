@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:augustyniak_capture/features/settings/data/settings_repository.dart';
 import 'package:augustyniak_capture/features/settings/domain/app_settings.dart';
+import 'package:augustyniak_capture/features/settings/domain/session_host.dart';
 import 'package:augustyniak_capture/features/settings/domain/animation_speed.dart';
 import 'package:augustyniak_capture/features/settings/domain/app_theme_mode.dart';
 import 'package:augustyniak_capture/features/settings/domain/audio_config.dart';
@@ -454,6 +455,32 @@ void main() {
       expect(
         original.copyWith(themeMode: AppThemeMode.dark).queueSort,
         QueueSort.newest,
+      );
+    });
+
+    test('session host survives a round-trip and defaults to Herdr', () {
+      const AppSettings zellij = AppSettings(sessionHost: SessionHost.zellij);
+      expect(
+        AppSettings.fromJson(zellij.toJson()).sessionHost,
+        SessionHost.zellij,
+      );
+      // The default is not written: a legacy file serialises as before.
+      expect(const AppSettings().toJson().containsKey('sessionHost'), isFalse);
+      expect(
+        AppSettings.fromJson(<String, dynamic>{}).sessionHost,
+        SessionHost.herdr,
+      );
+      expect(
+        AppSettings.fromJson(<String, dynamic>{
+          'sessionHost': 'tmux',
+        }).sessionHost,
+        SessionHost.herdr,
+      );
+      expect(
+        AppSettings.fromJson(<String, dynamic>{
+          'sessionHost': 7,
+        }).sessionHost,
+        SessionHost.herdr,
       );
     });
 

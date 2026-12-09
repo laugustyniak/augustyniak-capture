@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import '../domain/agent_session_launcher.dart';
 import 'process_runner.dart';
 
 /// Turns a command name into an absolute path.
@@ -121,4 +122,23 @@ class PathExecutableResolver implements ExecutableResolver {
   }
 
   static bool _isExecutable(String path) => File(path).existsSync();
+}
+
+/// Absolute path of [name], or a failure that names the missing tool.
+///
+/// Reported before a window opens, deliberately: a missing binary that only
+/// surfaces inside the terminal looks like the agent having nothing to say.
+Future<String> requireExecutable(
+  ExecutableResolver executables,
+  String name,
+) async {
+  final String? resolved = await executables.resolve(name);
+  if (resolved == null) {
+    throw AgentSessionLaunchException(
+      'Could not find `$name` on this machine. Install it, or make sure it '
+      'is in a standard location — a bundled app does not inherit the PATH '
+      'from your shell.',
+    );
+  }
+  return resolved;
 }

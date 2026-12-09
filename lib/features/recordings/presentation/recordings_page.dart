@@ -55,6 +55,7 @@ import '../../processing/data/video_poster_extractor.dart';
 import '../../projects/data/terminal_launcher.dart';
 import '../../projects/data/hybrid_agent_session_launcher.dart';
 import '../../projects/data/native_agent_jobs.dart';
+import '../../projects/data/herdr_agent_session_launcher.dart';
 import '../../projects/data/zellij_agent_session_launcher.dart';
 import '../../projects/data/projects_repository.dart';
 import '../../projects/domain/agent_session_launcher.dart';
@@ -67,6 +68,7 @@ import '../../settings/data/settings_repository.dart';
 import '../../settings/domain/animation_speed.dart';
 import '../../settings/domain/app_settings.dart';
 import '../../settings/domain/app_theme_mode.dart';
+import '../../settings/domain/session_host.dart';
 import '../../projects/presentation/projects_controller.dart';
 import '../../projects/presentation/projects_tab.dart';
 import '../../settings/presentation/config_tab.dart';
@@ -433,9 +435,14 @@ class _RecordingsPageState extends State<RecordingsPage>
         return Directory(p.join(support.path, 'agent-jobs'));
       },
     );
+    final ZellijAgentSessionLauncher zellijLauncher =
+        ZellijAgentSessionLauncher();
+    final HerdrAgentSessionLauncher herdrLauncher = HerdrAgentSessionLauncher();
     final AgentSessionLauncher? launcher = TerminalLauncher.isSupportedPlatform
         ? HybridAgentSessionLauncher(
-            windowed: ZellijAgentSessionLauncher(),
+            windowed: () => settings.sessionHost == SessionHost.zellij
+                ? zellijLauncher
+                : herdrLauncher,
             jobs: agentJobs,
           )
         : null;

@@ -975,7 +975,7 @@ void _showSession(
     );
     return;
   }
-  final String command = attachCommandFor(result.sessionName);
+  final String command = result.attachCommand ?? attachCommandFor(result.sessionName);
   ScaffoldMessenger.of(context).showSnackBar(
     SnackBar(
       duration: const Duration(seconds: 12),

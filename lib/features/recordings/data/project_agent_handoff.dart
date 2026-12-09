@@ -214,6 +214,7 @@ class ProjectAgentHandoff implements AgentHandoff {
       attachedToExistingSession: session.attachedToExistingSession,
       detached: session.detached,
       job: session.job,
+      attachCommand: session.attachCommand,
     );
   }
 

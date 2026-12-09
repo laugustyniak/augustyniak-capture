@@ -13,6 +13,7 @@ import 'audio_config.dart';
 import 'provider_profile.dart';
 import 'queue_density.dart';
 import 'queue_sort.dart';
+import 'session_host.dart';
 import 'token_cipher.dart';
 
 class AppSettings {
@@ -35,6 +36,7 @@ class AppSettings {
     this.queueDensity = QueueDensity.compact,
     this.queueSort = QueueSort.priority,
     this.animationSpeed = AnimationSpeed.calm,
+    this.sessionHost = SessionHost.herdr,
     this.navRailExpanded = false,
     this.navRailWidth = defaultNavRailWidth,
     this.queueSplitRatio = defaultQueueSplitRatio,
@@ -206,6 +208,10 @@ class AppSettings {
   /// so a file that never touched it serialises exactly as before.
   final AnimationSpeed animationSpeed;
 
+  /// Where a windowed agent handoff opens. Written only when it is not the
+  /// default, so a file that never touched it serialises exactly as before.
+  final SessionHost sessionHost;
+
   /// Whether the wide shell's rail shows labels (220 px) or icons only
   /// (64 px, the default). Written only when expanded.
   final bool navRailExpanded;
@@ -359,6 +365,7 @@ class AppSettings {
     QueueDensity? queueDensity,
     QueueSort? queueSort,
     AnimationSpeed? animationSpeed,
+    SessionHost? sessionHost,
     bool? navRailExpanded,
     double? navRailWidth,
     bool resetNavRailWidth = false,
@@ -436,6 +443,7 @@ class AppSettings {
       queueDensity: queueDensity ?? this.queueDensity,
       queueSort: queueSort ?? this.queueSort,
       animationSpeed: animationSpeed ?? this.animationSpeed,
+      sessionHost: sessionHost ?? this.sessionHost,
       navRailExpanded: navRailExpanded ?? this.navRailExpanded,
       navRailWidth: resetNavRailWidth
           ? defaultNavRailWidth
@@ -508,6 +516,7 @@ class AppSettings {
       if (queueSort != QueueSort.priority) 'queueSort': queueSort.name,
       if (animationSpeed != AnimationSpeed.calm)
         'animationSpeed': animationSpeed.name,
+      if (sessionHost != SessionHost.herdr) 'sessionHost': sessionHost.name,
       if (navRailExpanded) 'navRailExpanded': true,
       if (navRailWidth != defaultNavRailWidth) 'navRailWidth': navRailWidth,
       if (queueSplitRatio != defaultQueueSplitRatio)
@@ -638,6 +647,9 @@ class AppSettings {
         json['animationSpeed'] is String
             ? json['animationSpeed'] as String
             : null,
+      ),
+      sessionHost: SessionHost.fromName(
+        json['sessionHost'] is String ? json['sessionHost'] as String : null,
       ),
       navRailExpanded: json['navRailExpanded'] == true,
       navRailWidth: json['navRailWidth'] is num
