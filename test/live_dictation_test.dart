@@ -223,6 +223,18 @@ class _OrderedGatedRecorder extends _GatedRecorder {
   }
 }
 
+/// Identity can change after a take starts, as a Models-tab edit would.
+class _MutableService extends _Service {
+  _MutableService(super.session);
+  String provider = 'api.deepgram.com';
+  String model = 'nova-3';
+
+  @override
+  String get usageProvider => provider;
+  @override
+  String get usageModel => model;
+}
+
 /// Notes every sink call in order; [failing] makes each one throw.
 class _Sink implements UsageSink {
   _Sink({this.failing = false});
@@ -1012,6 +1024,74 @@ void main() {
       await c.waitForProcessing();
 
       expect(sink.records, isEmpty);
+      c.dispose();
+    });
+
+    test('the identity pinned at take start is billed, not the live one',
+        () async {
+      final _MutableService mutable = _MutableService(session);
+      final _Sink sink = _Sink();
+      final RecordingsController c = build(live: mutable, usageSink: sink);
+      await recordTimedTake(c);
+      mutable.provider = 'api.soniox.com';
+      mutable.model = 'other-model';
+      session.result.complete('live text');
+      await c.waitForProcessing();
+
+      expect(sink.records, hasLength(1));
+      expect(sink.records.single.provider, 'api.deepgram.com');
+      expect(sink.records.single.model, 'nova-3');
+      c.dispose();
+    });
+
+    test('a capture deleted while its live text is awaited emits nothing',
+        () async {
+      final _Sink sink = _Sink();
+      final RecordingsController c = build(live: service, usageSink: sink);
+      await recordTimedTake(c);
+      final String id = c.recordings.single.id;
+      await _until(
+        () => c.recordings.single.status == RecordingStatus.transcribing,
+      );
+      await c.deleteRecording(id);
+      session.result.complete('late text');
+      await c.waitForProcessing();
+
+      expect(sink.records, isEmpty);
+      c.dispose();
+    });
+
+    test('a processing cancelled while its live text is awaited emits '
+        'nothing', () async {
+      final _Sink sink = _Sink();
+      final RecordingsController c = build(live: service, usageSink: sink);
+      await recordTimedTake(c);
+      final String id = c.recordings.single.id;
+      await _until(
+        () => c.recordings.single.status == RecordingStatus.transcribing,
+      );
+      await c.cancelProcessing(id);
+      session.result.complete('late text');
+      await c.waitForProcessing();
+
+      expect(sink.records, isEmpty);
+      c.dispose();
+    });
+
+    test('a retry after a used live text does not emit again', () async {
+      final _Sink sink = _Sink();
+      final RecordingsController c = build(live: service, usageSink: sink);
+      await recordTimedTake(c);
+      session.result.complete('live text');
+      await c.waitForProcessing();
+      expect(sink.records, hasLength(1));
+
+      await c.retryTranscription(c.recordings.single.id);
+      await c.waitForProcessing();
+
+      expect(sink.records, hasLength(1));
+      expect(batch.calls, 0);
+      expect(c.recordings.single.transcript, 'live text');
       c.dispose();
     });
   });
