@@ -151,6 +151,7 @@ class LinuxCameraCapture implements CameraCapture {
   }) : _listDevices = listDevices ?? systemVideoDevices;
 
   final Set<CameraProcess> _running = <CameraProcess>{};
+  final Set<File> _inFlight = <File>{};
   List<String>? _devices;
 
   /// Shown while a video records. Completes `true` to keep the take, `false` to
@@ -187,6 +188,15 @@ class LinuxCameraCapture implements CameraCapture {
     for (final CameraProcess process in _running.toList()) {
       process.kill(force: true);
     }
+    // A SIGKILLed mp4 has no moov atom; left behind, recoverOrphans would
+    // adopt it as a capture on the next launch.
+    for (final File file in _inFlight.toList()) {
+      try {
+        if (file.existsSync()) file.deleteSync();
+      } catch (_) {
+        // Best-effort, like every other cleanup here.
+      }
+    }
   }
 
   /// SIGTERM, then SIGKILL, each bounded by [stopGrace]. Gives up rather than
@@ -222,7 +232,26 @@ class LinuxCameraCapture implements CameraCapture {
   }
 
   @override
-  Future<String?> takePhoto(File destination) async {
+  Future<String?> takePhoto(File destination) =>
+      _tracked(destination, () => _takePhoto(destination));
+
+  @override
+  Future<String?> startVideo(File destination) =>
+      _tracked(destination, () => _startVideo(destination));
+
+  Future<String?> _tracked(
+    File destination,
+    Future<String?> Function() take,
+  ) async {
+    _inFlight.add(destination);
+    try {
+      return await take();
+    } finally {
+      _inFlight.remove(destination);
+    }
+  }
+
+  Future<String?> _takePhoto(File destination) async {
     final String device = _device();
     final CameraProcess process = await _start(<String>[
       '-y',
@@ -255,8 +284,7 @@ class LinuxCameraCapture implements CameraCapture {
     return destination.path;
   }
 
-  @override
-  Future<String?> startVideo(File destination) async {
+  Future<String?> _startVideo(File destination) async {
     final String device = _device();
     final CameraProcess process = await _start(<String>[
       '-y',
@@ -339,9 +367,13 @@ Future<bool> showVideoRecordingDialog(
   // Set by the buttons and by the dialog closing: whichever comes second must
   // not pop again, or it would pop the page underneath.
   bool settled = false;
+  // ffmpeg can exit in milliseconds (no device, no pulse), before the dialog
+  // has built; the builder then closes it itself so the error surfaces.
+  bool endedAlready = false;
   BuildContext? dialogContext;
   unawaited(
     ended.then((_) {
+      endedAlready = true;
       final BuildContext? context = dialogContext;
       if (settled || context == null || !context.mounted) return;
       settled = true;
@@ -359,6 +391,11 @@ Future<bool> showVideoRecordingDialog(
     barrierDismissible: false,
     builder: (BuildContext context) {
       dialogContext = context;
+      if (endedAlready) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (context.mounted) finish(context, true);
+        });
+      }
       return AlertDialog(
         title: const Text('Recording video'),
         content: const Text('The camera and microphone are recording.'),
