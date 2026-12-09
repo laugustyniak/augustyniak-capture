@@ -8,9 +8,6 @@ import 'package:augustyniak_capture/features/recordings/data/linux_camera_captur
 import 'package:augustyniak_capture/features/recordings/domain/camera_capture.dart';
 
 class _FakeProcess implements CameraProcess {
-  _FakeProcess(this._onStart);
-
-  final void Function(_FakeProcess) _onStart;
   final Completer<int> _exit = Completer<int>();
   final List<String> stdin = <String>[];
   bool killed = false;
@@ -54,9 +51,7 @@ class _FakeLauncher implements CameraProcessLauncher {
   Future<CameraProcess> start(String executable, List<String> arguments) async {
     if (startFailure != null) throw startFailure!;
     started.add(<String>[executable, ...arguments]);
-    final _FakeProcess process = _FakeProcess(
-      (_FakeProcess pr) => onStart?.call(pr, arguments),
-    );
+    final _FakeProcess process = _FakeProcess();
     processes.add(process);
     onStart?.call(process, arguments);
     return process;
@@ -121,21 +116,24 @@ void main() {
   });
 
   group('photo', () {
-    test('grabs one frame from the first device into the destination', () async {
-      launcher.onStart = (_FakeProcess pr, List<String> args) {
-        File(args.last).writeAsBytesSync(<int>[1, 2, 3]);
-        pr.finish(0);
-      };
+    test(
+      'grabs one frame from the first device into the destination',
+      () async {
+        launcher.onStart = (_FakeProcess pr, List<String> args) {
+          File(args.last).writeAsBytesSync(<int>[1, 2, 3]);
+          pr.finish(0);
+        };
 
-      final String? path = await camera.takePhoto(destination);
+        final String? path = await camera.takePhoto(destination);
 
-      expect(path, destination.path);
-      final List<String> args = launcher.started.single;
-      expect(args.first, 'ffmpeg');
-      expect(args.join(' '), contains('-f v4l2 -i /dev/video0'));
-      expect(args.join(' '), contains('-frames:v 1'));
-      expect(args.last, destination.path);
-    });
+        expect(path, destination.path);
+        final List<String> args = launcher.started.single;
+        expect(args.first, 'ffmpeg');
+        expect(args.join(' '), contains('-f v4l2 -i /dev/video0'));
+        expect(args.join(' '), contains('-frames:v 1'));
+        expect(args.last, destination.path);
+      },
+    );
 
     test('non-zero exit throws and leaves no file', () async {
       launcher.onStart = (_FakeProcess pr, List<String> args) {
@@ -202,13 +200,9 @@ void main() {
         pr.stderrTail = 'No such device';
         scheduleMicrotask(() => pr.finish(1));
       };
-      final Completer<void> never = Completer<void>();
       prompt = (Future<void> ended) async {
         await ended;
-        return never.future.timeout(
-          const Duration(milliseconds: 10),
-          onTimeout: () => true,
-        );
+        return true;
       };
 
       await expectLater(

@@ -84,7 +84,7 @@ entirely outside Dart.
   official plugin has **no Linux, macOS or Windows implementation**: the
   dependency still resolves and `flutter build linux` still links, because
   every camera call sits behind `CameraCapture` and only Android constructs
-  `AndroidCameraCapture`. iOS is not wired (it would need
+  `AndroidCameraCapture`. Linux uses `LinuxCameraCapture` (system `ffmpeg` plus a v4l2 device, no plugin). iOS is not wired (it would need
   `NSCameraUsageDescription` in `Info.plist`).
 - Verify Android by grepping the **merged** manifest after a build
   (`build/app/intermediates/merged_manifests/.../AndroidManifest.xml`) rather
