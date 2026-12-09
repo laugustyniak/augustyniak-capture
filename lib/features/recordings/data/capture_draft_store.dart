@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import '../../../core/security/owner_only_file.dart';
 import '../domain/capture_draft.dart';
 
 /// Keeps the unsaved capture draft on disk: `draft.json` plus `files/`, which
@@ -16,9 +17,18 @@ class FileCaptureDraftStore {
 
   final Future<Directory> Function() _directoryProvider;
 
+  bool _restricted = false;
+
+  /// Restricted to the owner once per store, like the recordings directory
+  /// (#301): it holds the same kind of data — dictated context and copies of
+  /// photos.
   Future<Directory> _directory() async {
     final Directory directory = await _directoryProvider();
     if (!await directory.exists()) await directory.create(recursive: true);
+    if (!_restricted) {
+      _restricted = true;
+      await restrictDirectoryToOwner(directory.path);
+    }
     return directory;
   }
 

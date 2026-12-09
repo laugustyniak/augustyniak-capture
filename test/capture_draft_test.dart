@@ -408,6 +408,38 @@ void main() {
       controller.dispose();
     });
 
+    test(
+      'after a crash the draft joins the audio recoverOrphans re-adopts, even '
+      'while that audio is still being processed',
+      () async {
+        const String takeId = '3f0c2a52-9d7e-4c1b-8a55-0f2b8e6d1c44';
+        await File(
+          p.join(recordingsDir.path, '$takeId.m4a'),
+        ).writeAsString('recovered words');
+        final _MemoryRepo repo = _MemoryRepo(recordingsDir);
+        final RecordingsController controller = build(repo);
+        final CaptureDraftController draft = await loadedDraft();
+        await draft.bindAudio(takeId);
+        await draft.addText('typed before the crash');
+        controller.captureDraft = draft;
+        await controller.initialize();
+
+        await controller.recoverOrphans();
+        // Not waiting for the drain: the banner's SAVE can land mid-job.
+        expect(await controller.saveDraft(), isTrue);
+        await controller.waitForProcessing();
+
+        final Recording item = controller.recordings.single;
+        expect(item.id, takeId);
+        expect(item.segments, hasLength(2));
+        expect(item.segments.every((CaptureSegment s) => !s.isPending), isTrue);
+        expect(item.transcript, contains('recovered words'));
+        expect(item.transcript, contains('typed before the crash'));
+        expect(draft.draft.isEmpty, isTrue);
+        controller.dispose();
+      },
+    );
+
     test('without that recording the draft becomes a new capture', () async {
       final _MemoryRepo repo = _MemoryRepo(recordingsDir);
       final RecordingsController controller = build(repo);

@@ -178,7 +178,11 @@ class RecordingView extends StatelessWidget {
                       const SizedBox(height: 16),
                       _LevelMeter(level: controller.levelTicker),
                       _LiveTranscriptPanel(ticker: controller.liveTicker),
-                      if (draft case final CaptureDraftController draft)
+                      // Not on an append take: that branch of SAVE attaches
+                      // only the new audio, so the panel would promise what
+                      // the pipeline does not do.
+                      if ((target == null ? draft : null)
+                          case final CaptureDraftController draft)
                         Padding(
                           padding: const EdgeInsets.only(top: 18),
                           child: ConstrainedBox(
