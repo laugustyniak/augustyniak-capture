@@ -7,6 +7,7 @@ import 'package:augustyniak_capture/features/projects/domain/agent_session_launc
 import 'package:augustyniak_capture/features/projects/domain/project.dart';
 import 'package:augustyniak_capture/features/projects/presentation/projects_controller.dart';
 import 'package:augustyniak_capture/features/projects/presentation/projects_tab.dart';
+import 'package:augustyniak_capture/features/settings/domain/session_host.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -110,7 +111,12 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: ThemeData.dark(useMaterial3: true),
-        home: Scaffold(body: ProjectsTab(controller: controller)),
+        home: Scaffold(
+          body: ProjectsTab(
+            controller: controller,
+            sessionHost: SessionHost.zellij,
+          ),
+        ),
       ),
     );
 
@@ -133,6 +139,112 @@ void main() {
 
     expect(launcher.requests.single.prompt, 'Inspect the failing test');
     expect(launcher.requests.single.detached, isTrue);
+  });
+
+  testWidgets('under Herdr a tap opens the window, a long press is a job', (
+    WidgetTester tester,
+  ) async {
+    controller.dispose();
+    final _FakeLauncher launcher = _FakeLauncher();
+    controller = ProjectsController(
+      repository: ProjectsRepository(directoryProvider: () async => directory),
+      launcher: launcher,
+    );
+    await tester.runAsync(controller.initialize);
+    final Project project = controller.projects.single;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(useMaterial3: true),
+        home: Scaffold(body: ProjectsTab(controller: controller)),
+      ),
+    );
+    final Finder button = find.byKey(
+      ValueKey<String>('launch-${project.id}-codex'),
+    );
+    expect(
+      tester
+          .widget<Tooltip>(
+            find.ancestor(of: button, matching: find.byType(Tooltip)),
+          )
+          .message,
+      'Tap: open in Herdr · Long press: start a background job',
+    );
+
+    await tester.tap(button);
+    await tester.pump();
+
+    // No prompt dialog: that belongs to the background path.
+    expect(
+      find.byKey(const ValueKey<String>('project-background-prompt')),
+      findsNothing,
+    );
+    expect(launcher.requests.single.detached, isFalse);
+  });
+
+  testWidgets('under Herdr a long press starts a background job', (
+    WidgetTester tester,
+  ) async {
+    controller.dispose();
+    final _FakeLauncher launcher = _FakeLauncher();
+    controller = ProjectsController(
+      repository: ProjectsRepository(directoryProvider: () async => directory),
+      launcher: launcher,
+    );
+    await tester.runAsync(controller.initialize);
+    final Project project = controller.projects.single;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(useMaterial3: true),
+        home: Scaffold(body: ProjectsTab(controller: controller)),
+      ),
+    );
+
+    await tester.longPress(
+      find.byKey(ValueKey<String>('launch-${project.id}-codex')),
+    );
+    await tester.pump();
+    await tester.enterText(
+      find.byKey(const ValueKey<String>('project-background-prompt')),
+      'Inspect the failing test',
+    );
+    await tester.tap(
+      find.byKey(const ValueKey<String>('project-run-background')),
+    );
+    await tester.pump();
+
+    expect(launcher.requests.single.detached, isTrue);
+  });
+
+  testWidgets('under Herdr OpenCode and Gemini only have the window action', (
+    WidgetTester tester,
+  ) async {
+    controller.dispose();
+    controller = ProjectsController(
+      repository: ProjectsRepository(directoryProvider: () async => directory),
+      launcher: _FakeLauncher(),
+    );
+    await tester.runAsync(controller.initialize);
+    final Project project = controller.projects.single;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(useMaterial3: true),
+        home: Scaffold(
+          body: ProjectsTab(
+            controller: controller,
+            // Herdr is the default; named here because the case is about it.
+            sessionHost: SessionHost.herdr,
+          ),
+        ),
+      ),
+    );
+
+    for (final String agent in <String>['opencode', 'geminiCli']) {
+      final OutlinedButton button = tester.widget<OutlinedButton>(
+        find.byKey(ValueKey<String>('launch-${project.id}-$agent')),
+      );
+      expect(button.onPressed, isNotNull, reason: agent);
+      expect(button.onLongPress, isNull, reason: agent);
+    }
   });
 
   testWidgets('the folder dialog fills the repository path field', (
@@ -296,8 +408,10 @@ void main() {
         home: Scaffold(
           body: ListenableBuilder(
             listenable: controller,
-            builder: (BuildContext context, Widget? child) =>
-                ProjectsTab(controller: controller),
+            builder: (BuildContext context, Widget? child) => ProjectsTab(
+              controller: controller,
+              sessionHost: SessionHost.zellij,
+            ),
           ),
         ),
       ),

@@ -31,6 +31,7 @@ import 'package:augustyniak_capture/features/recordings/domain/suggested_route.d
 import 'package:augustyniak_capture/features/recordings/presentation/recordings_controller.dart';
 import 'package:augustyniak_capture/features/settings/data/settings_repository.dart';
 import 'package:augustyniak_capture/features/settings/domain/app_settings.dart';
+import 'package:augustyniak_capture/features/settings/domain/session_host.dart';
 import 'package:augustyniak_capture/features/settings/presentation/settings_controller.dart';
 import 'package:augustyniak_capture/features/transcription/data/transcription_service.dart';
 import 'package:augustyniak_capture/features/transcription/domain/local_transcription_engine.dart';
@@ -142,6 +143,10 @@ Future<RecordingsController> buildRecordingsController(
   NoteVault noteVault = const DisabledNoteVault(),
   Directory? Function()? connectionVaultRoot,
   Project? Function(String projectId)? projectById,
+  List<Project> Function()? projectsResolver,
+  // Zellij by default: it is the host the suites written before Herdr became
+  // the default were written against. The Herdr cases ask for it by name.
+  SessionHost sessionHost = SessionHost.zellij,
   GamificationController? gamificationController,
   CommandClient commandClient = const DisabledCommandClient(),
   String? Function()? commandBaseUrl,
@@ -168,6 +173,8 @@ Future<RecordingsController> buildRecordingsController(
     noteVault: noteVault,
     connectionVaultRoot: connectionVaultRoot,
     projectById: projectById,
+    projectsResolver: projectsResolver,
+    sessionHostResolver: () => sessionHost,
     gamificationController: gamificationController,
     commandClient: commandClient,
     commandBaseUrl: commandBaseUrl,

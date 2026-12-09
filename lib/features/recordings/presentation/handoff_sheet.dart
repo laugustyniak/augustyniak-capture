@@ -3,7 +3,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../../app/ui_kit.dart';
 import '../../projects/domain/agent_session_launcher.dart'
     show attachCommandFor;
-import '../../projects/domain/project.dart' show AgentKind;
+import '../../projects/domain/project.dart' show AgentKind, Project;
+import '../../settings/domain/session_host.dart';
 import '../../projects/presentation/agent_jobs_sheet.dart';
 import '../domain/agent_handoff.dart';
 import '../domain/assistant_target.dart';
@@ -35,10 +36,11 @@ Future<void> showHandoffSheet(
   String? preselectAgentId,
 }) async {
   final List<HandoffAgent> agents = controller.handoffAgents(recording);
+  final bool canPickProject = controller.canPickHandoffProject(recording);
   // Read before the sheet exists so it never has to render a loading state:
   // the probe for a `claude://` handler is the only slow part and it is short.
   final List<SendTarget> targets = await controller.sendTargets();
-  if (agents.isEmpty && targets.isEmpty) return;
+  if (agents.isEmpty && !canPickProject && targets.isEmpty) return;
   if (!context.mounted) return;
 
   await showModalBottomSheet<void>(
@@ -85,7 +87,16 @@ class _HandoffSheetState extends State<_HandoffSheet> {
   bool _busy = false;
   bool _launching = false;
 
-  String get _agentLabel => widget.agents
+  /// The PROJECT picker: the projects a handoff can run in, and the one
+  /// selected. Null selects the scratch folder. [_agents] follows the
+  /// selection, since a project brings its own default agent and settings.
+  late final List<Project> _projects;
+  late final bool _pickerVisible;
+  late final bool _scratchOffered;
+  String? _projectId;
+  late List<HandoffAgent> _agents;
+
+  String get _agentLabel => _agents
       .firstWhere((HandoffAgent agent) => agent.id == _agentId)
       .label;
 
@@ -95,9 +106,17 @@ class _HandoffSheetState extends State<_HandoffSheet> {
       _agentId == AgentKind.opencode.name;
 
   /// Start the session in the background rather than in a terminal window.
-  /// On by default: a handoff should not take the screen, and the window is
-  /// one tap away afterwards through ATTACH.
-  bool _detached = true;
+  /// On by default under Zellij: a handoff should not take the screen, and the
+  /// window is one tap away afterwards through ATTACH. Off under Herdr, whose
+  /// window path is the whole point of that host — a default background job
+  /// would never reach it.
+  late bool _detached;
+
+  SessionHost get _host => widget.controller.sessionHost;
+  String get _windowLabel =>
+      _host == SessionHost.herdr ? 'HERDR' : 'WINDOW · ZELLIJ';
+  String get _backgroundLabel =>
+      _host == SessionHost.herdr ? 'BACKGROUND JOB' : 'DETACHED · NO ZELLIJ';
 
   /// A launch that did not open a window — a session started in the
   /// background, or one found already running — keeps the sheet open to say
@@ -113,21 +132,59 @@ class _HandoffSheetState extends State<_HandoffSheet> {
     // (the project's, then this device's primary), or simply the first:
     // launching the usual agent has to stay one tap, and a sheet that opens
     // with nothing selected would make the common case cost two.
-    if (widget.agents.isNotEmpty) {
-      _agentId = widget.agents
-          .firstWhere(
-            (HandoffAgent agent) => agent.id == widget.preselectAgentId,
-            orElse: () => widget.agents.firstWhere(
-              (HandoffAgent agent) => agent.isDefault,
-              orElse: () => widget.agents.first,
-            ),
-          )
-          .id;
+    _detached = _host == SessionHost.zellij;
+    final RecordingsController controller = widget.controller;
+    final Recording recording = widget.recording;
+    _projects = controller.handoffProjects();
+    _pickerVisible = controller.canPickHandoffProject(recording);
+    final String current = recording.projectId?.trim() ?? '';
+    final bool listed = _projects.any((Project p) => p.id == current);
+    _projectId = recording.projectId;
+    _agents = widget.agents;
+    if (_pickerVisible) {
+      // Scratch is for a capture that has no repository-backed project of its
+      // own. A capture that has one can move to another project, but not back
+      // to a folder: the sheet never clears a project.
+      _scratchOffered =
+          !listed && controller.handoffAgentsFor(recording, null).isNotEmpty;
+      final String? active = controller.activeProjectId;
+      _projectId = listed
+          ? current
+          : current.isEmpty && _projects.any((Project p) => p.id == active)
+          ? active
+          : _scratchOffered
+          ? null
+          : _projects.first.id;
+      _agents = controller.handoffAgentsFor(recording, _projectId);
+    } else {
+      _scratchOffered = false;
     }
+    _agentId = _defaultAgentId(widget.preselectAgentId);
     _instruction = TextEditingController(
       text: widget.controller.handoffPrompt(widget.recording),
     );
   }
+
+  /// The suggested agent while it is still offered, else the resolved default
+  /// (the project's, then this device's primary), or simply the first.
+  String _defaultAgentId(String? preselect) {
+    if (_agents.isEmpty) return '';
+    return _agents
+        .firstWhere(
+          (HandoffAgent agent) => agent.id == preselect,
+          orElse: () => _agents.firstWhere(
+            (HandoffAgent agent) => agent.isDefault,
+            orElse: () => _agents.first,
+          ),
+        )
+        .id;
+  }
+
+  void _selectProject(String? projectId) => setState(() {
+    _projectId = projectId;
+    _agents = widget.controller.handoffAgentsFor(widget.recording, projectId);
+    _agentId = _defaultAgentId(null);
+  });
 
   @override
   void dispose() {
@@ -173,6 +230,31 @@ class _HandoffSheetState extends State<_HandoffSheet> {
       _launching = true;
       _error = null;
     });
+    // The capture is pinned to the project it is handed to, before the handoff
+    // reads it: the session opens in that project's repository, and the card
+    // keeps saying where the work went. A scratch selection assigns nothing.
+    // Compared with the row as it is now, not as the sheet opened: a retry
+    // after a failed handoff must not assign the same project twice.
+    final String? currentProjectId = widget.controller.recordings
+        .where((Recording item) => item.id == widget.recording.id)
+        .firstOrNull
+        ?.projectId;
+    if (_pickerVisible &&
+        _projectId != null &&
+        _projectId != currentProjectId) {
+      try {
+        await widget.controller.setProject(widget.recording.id, _projectId);
+      } catch (exception) {
+        if (!mounted) return;
+        setState(() {
+          _busy = false;
+          _launching = false;
+          _error = exception.toString();
+        });
+        return;
+      }
+      if (!mounted) return;
+    }
     final AgentHandoffResult? result = await widget.controller.handoff(
       widget.recording.id,
       agentId: _agentId,
@@ -307,7 +389,8 @@ class _HandoffSheetState extends State<_HandoffSheet> {
               const SizedBox(height: 18),
             ],
 
-            if (widget.agents.isNotEmpty) ..._terminalGroup(taskPath),
+            if (_agents.isNotEmpty || _pickerVisible)
+              ..._terminalGroup(taskPath),
             ..._targetGroups(),
           ],
         ),
@@ -315,8 +398,23 @@ class _HandoffSheetState extends State<_HandoffSheet> {
     );
   }
 
+  /// Where the selected project's session will run, said before anything is
+  /// created. Null when there is nothing to say: a project the sheet cannot
+  /// resolve (for instance one bound to Command).
+  String? _runsIn() {
+    final String? workspace = widget.controller.handoffWorkspaceFor(
+      widget.recording,
+      _projectId,
+    );
+    if (workspace != null) return 'Runs in a scratch folder: $workspace';
+    for (final Project project in _projects) {
+      if (project.id == _projectId) return 'Runs in ${project.repoPath}';
+    }
+    return null;
+  }
+
   /// The selected agent runs with its tool approvals off.
-  bool get _approvalsOff => widget.agents.any(
+  bool get _approvalsOff => _agents.any(
     (HandoffAgent agent) => agent.id == _agentId && agent.skipPermissions,
   );
 
@@ -338,18 +436,48 @@ class _HandoffSheetState extends State<_HandoffSheet> {
         Expanded(
           child: Text(
             'Local run on this machine. Background jobs report status and '
-            'results; window sessions remain attached through Zellij.',
+            'results; window sessions '
+            '${_host == SessionHost.herdr ? 'open in Herdr' : 'remain attached through Zellij'}.',
             style: ConsoleText.micro.copyWith(color: Console.amber),
           ),
         ),
       ],
     ),
     const SizedBox(height: 12),
+    if (_pickerVisible) ...<Widget>[
+      SectionHeader(title: 'PROJECT'),
+      const SizedBox(height: 9),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: <Widget>[
+          for (final Project project in _projects)
+            ConsoleChip(
+              key: ValueKey<String>('handoff-project-${project.id}'),
+              label: project.name,
+              selected: _projectId == project.id,
+              onSelected: _busy || _attached != null
+                  ? () {}
+                  : () => _selectProject(project.id),
+            ),
+          if (_scratchOffered)
+            ConsoleChip(
+              key: const ValueKey<String>('handoff-project-scratch'),
+              label: 'No project · scratch folder',
+              selected: _projectId == null,
+              onSelected: _busy || _attached != null
+                  ? () {}
+                  : () => _selectProject(null),
+            ),
+        ],
+      ),
+      const SizedBox(height: 12),
+    ],
     Wrap(
       spacing: 8,
       runSpacing: 8,
       children: <Widget>[
-        for (final HandoffAgent agent in widget.agents)
+        for (final HandoffAgent agent in _agents)
           ConsoleChip(
             label: agent.label.toUpperCase(),
             selected: agent.id == _agentId,
@@ -377,7 +505,7 @@ class _HandoffSheetState extends State<_HandoffSheet> {
       children: <Widget>[
         ConsoleChip(
           key: const ValueKey<String>('handoff-mode-background'),
-          label: 'DETACHED · NO ZELLIJ',
+          label: _backgroundLabel,
           selected: _detached,
           onSelected: _busy || _attached != null
               ? () {}
@@ -385,7 +513,7 @@ class _HandoffSheetState extends State<_HandoffSheet> {
         ),
         ConsoleChip(
           key: const ValueKey<String>('handoff-mode-window'),
-          label: 'WINDOW · ZELLIJ',
+          label: _windowLabel,
           selected: !_detached,
           onSelected: _busy || _attached != null
               ? () {}
@@ -397,7 +525,7 @@ class _HandoffSheetState extends State<_HandoffSheet> {
       const SizedBox(height: 9),
       Text(
         '$_agentLabel background jobs are unavailable. '
-        'Choose WINDOW · ZELLIJ.',
+        'Choose $_windowLabel.',
         key: const ValueKey<String>('gemini-native-unavailable'),
         style: ConsoleText.micro.copyWith(color: Console.amber),
       ),
@@ -421,19 +549,14 @@ class _HandoffSheetState extends State<_HandoffSheet> {
         ),
       ],
     ),
-    if (widget.controller.handoffWorkspace(widget.recording)
-        case final String workspace) ...<Widget>[
+    if (_runsIn() case final String where) ...<Widget>[
       const SizedBox(height: 6),
       Row(
         children: <Widget>[
           Icon(Icons.folder_outlined, size: 13, color: Console.dimText),
           const SizedBox(width: 6),
           Expanded(
-            child: Text(
-              'Runs in a scratch folder: $workspace',
-              maxLines: 3,
-              style: ConsoleText.micro,
-            ),
+            child: Text(where, maxLines: 3, style: ConsoleText.micro),
           ),
         ],
       ),
@@ -471,6 +594,7 @@ class _HandoffSheetState extends State<_HandoffSheet> {
       // again.
       label: _attached == null ? 'LAUNCH SESSION' : 'DONE',
       onTap: _busy ||
+              _agentId.isEmpty ||
               (_attached == null && _detached && _backgroundUnavailable)
           ? null
           : _attached == null

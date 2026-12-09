@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../app/ui_kit.dart';
 import '../../recordings/domain/recording.dart';
 import '../../recordings/presentation/recordings_controller.dart';
+import '../../settings/domain/session_host.dart';
 import '../../command/domain/command_client.dart';
 import '../data/directory_picker.dart';
 import '../data/native_agent_jobs.dart';
@@ -24,10 +25,16 @@ class ProjectsTab extends StatelessWidget {
     this.commandClient = const DisabledCommandClient(),
     this.onNavigateToQueue,
     this.agentJobs,
+    this.sessionHost = SessionHost.herdr,
   });
 
   final ProjectsController controller;
   final RecordingsController? recordingsController;
+
+  /// Where a window launch opens. Under Herdr a tap opens the window and a
+  /// long press starts a background job; under Zellij it is the other way
+  /// round, as it always was.
+  final SessionHost sessionHost;
 
   /// Fills the repository-path field from a native folder dialog. Injectable so
   /// the widget suite never reaches `file_picker`'s platform channel.
@@ -104,6 +111,7 @@ class ProjectsTab extends StatelessWidget {
                     onViewCaptures: () => _openCaptures(context, project),
                     capturesCount: count,
                     agentJobs: agentJobs,
+                    sessionHost: sessionHost,
                   ),
                 );
               },
@@ -238,11 +246,13 @@ class _ProjectCard extends StatelessWidget {
     this.onViewCaptures,
     this.capturesCount = 0,
     this.agentJobs,
+    this.sessionHost = SessionHost.herdr,
   });
 
   final Project project;
   final ProjectsController controller;
   final bool active;
+  final SessionHost sessionHost;
   final VoidCallback onSelect;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
@@ -378,6 +388,7 @@ class _ProjectCard extends StatelessWidget {
                   controller: controller,
                   preferred: project.defaultAgent == agent,
                   agentJobs: agentJobs,
+                  sessionHost: sessionHost,
                 ),
               ),
             ],
@@ -400,8 +411,10 @@ class _AgentButton extends StatelessWidget {
     required this.controller,
     required this.preferred,
     required this.agentJobs,
+    required this.sessionHost,
   });
 
+  final SessionHost sessionHost;
   final Project project;
   final AgentKind agent;
   final ProjectsController controller;
@@ -444,18 +457,32 @@ class _AgentButton extends StatelessWidget {
 
     final bool backgroundAvailable =
         agent != AgentKind.geminiCli && agent != AgentKind.opencode;
+    // Zellij: tap is a background job, long press a window. Herdr: the other
+    // way round, because Herdr only replaces the window path and a tap that
+    // silently started a windowless job would never reach it.
+    final bool tapDetached = sessionHost == SessionHost.zellij;
+    final String windowName = sessionHost == SessionHost.herdr
+        ? 'Herdr'
+        : 'a window';
+    final bool tapAvailable = !tapDetached || backgroundAvailable;
+    final bool longPressAvailable = tapDetached || backgroundAvailable;
     return Tooltip(
-      message: backgroundAvailable
-          ? 'Tap: start in the background · Long press: open in a window'
-          : '${_agentLabel(agent)}: long press to open in a window',
+      message: tapDetached
+          ? backgroundAvailable
+                ? 'Tap: start in the background · Long press: open in $windowName'
+                : '${_agentLabel(agent)}: long press to open in $windowName'
+          : backgroundAvailable
+          ? 'Tap: open in $windowName · Long press: start a background job'
+          : '${_agentLabel(agent)}: tap to open in $windowName '
+                '(no background job)',
       child: OutlinedButton.icon(
         key: ValueKey<String>('launch-${project.id}-${agent.name}'),
-        onPressed: !controller.canLaunch || launching || !backgroundAvailable
+        onPressed: !controller.canLaunch || launching || !tapAvailable
             ? null
-            : () => start(detached: true),
-        onLongPress: !controller.canLaunch || launching
+            : () => start(detached: tapDetached),
+        onLongPress: !controller.canLaunch || launching || !longPressAvailable
             ? null
-            : () => start(detached: false),
+            : () => start(detached: !tapDetached),
         style: OutlinedButton.styleFrom(
           foregroundColor: preferred ? Console.accent : Console.textSoft,
           side: BorderSide(
