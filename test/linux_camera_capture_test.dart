@@ -94,8 +94,10 @@ void main() {
   group('availability', () {
     test('false with no video device, true with one', () {
       devices = <String>[];
+      camera.refreshDevices();
       expect(camera.isAvailable, isFalse);
       devices = <String>['/dev/video0'];
+      camera.refreshDevices();
       expect(camera.isAvailable, isTrue);
     });
 
@@ -141,9 +143,9 @@ void main() {
         expect(args.first, 'ffmpeg');
         expect(args.join(' '), contains('-f v4l2 -i /dev/video0'));
         expect(args.join(' '), contains('-frames:v 1'));
-      // No shell: the comma is escaped for ffmpeg's filter parser only.
-      expect(args, contains(r'select=gte(n\,8)'));
-      expect(args.indexOf('-vf'), lessThan(args.indexOf('-frames:v')));
+        // No shell: the comma is escaped for ffmpeg's filter parser only.
+        expect(args, contains(r'select=gte(n\,8)'));
+        expect(args.indexOf('-vf'), lessThan(args.indexOf('-frames:v')));
         expect(args.last, destination.path);
       },
     );

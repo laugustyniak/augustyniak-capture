@@ -278,6 +278,7 @@ class _RecordingsPageState extends State<RecordingsPage>
   late final LogStore logs;
   late final GamificationController gamification;
   late final RecordingsController controller;
+  LinuxCameraCapture? _linuxCamera;
 
   /// Built on first use because the inbox lives under the application-support
   /// directory, which is only known asynchronously.
@@ -471,10 +472,10 @@ class _RecordingsPageState extends State<RecordingsPage>
       cameraCapture: Platform.isAndroid
           ? AndroidCameraCapture(navigator: () => Navigator.of(context))
           : Platform.isLinux
-          ? LinuxCameraCapture(
+          ? (_linuxCamera = LinuxCameraCapture(
               promptStop: (Future<void> ended) =>
                   showVideoRecordingDialog(Navigator.of(context), ended),
-            )
+            ))
           : const UnavailableCameraCapture(),
       // The durable record of what was finished, one appended line per capture.
       // Deliberately not derived from `recordings.json`: that index is
@@ -1381,6 +1382,7 @@ class _RecordingsPageState extends State<RecordingsPage>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
     if (state == AppLifecycleState.resumed) {
+      _linuxCamera?.refreshDevices();
       unawaited(controller.refreshCommandOutcomes());
       unawaited(controller.resumeInterruptedProcessing());
       unawaited(_drainInbox());
@@ -1406,6 +1408,7 @@ class _RecordingsPageState extends State<RecordingsPage>
     unawaited(shortcutLinks.dispose());
     unawaited(shortcuts.dispose());
     clipboardWatcher.dispose();
+    _linuxCamera?.dispose();
     controller.dispose();
     projects.dispose();
     timer.dispose();

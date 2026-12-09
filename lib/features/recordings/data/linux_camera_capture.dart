@@ -12,14 +12,15 @@ abstract interface class CameraProcess {
   /// Completes with the exit code once the process has ended.
   Future<int> get exitCode;
 
-  /// The last of what the process wrote to stderr.
-  String get stderrTail;
+  /// The last line ffmpeg wrote to stderr, read once the stream has closed (or
+  /// a short timeout has passed) so a late write is not missed.
+  Future<String> readStderrTail();
 
-  /// Asks ffmpeg to finish the file and exit (`q` on its stdin).
-  void requestStop();
+  /// Writes to ffmpeg's stdin; `q` makes it finish the file and exit.
+  void writeStdin(String text);
 
-  /// Ends the process now.
-  void kill();
+  /// Ends the process: SIGTERM, or SIGKILL when [force].
+  void kill({bool force = false});
 }
 
 /// Test seam around process creation. Throws [ProcessException] when the
@@ -45,29 +46,36 @@ class _SystemCameraProcess implements CameraProcess {
   _SystemCameraProcess(this._process) {
     // Both pipes must be drained or ffmpeg blocks on a full buffer.
     _process.stdout.drain<void>();
-    _process.stderr.listen((List<int> chunk) {
-      _stderr.addAll(chunk);
-      if (_stderr.length > _keepBytes * 2) {
-        _stderr.removeRange(0, _stderr.length - _keepBytes);
-      }
-    });
+    _stderrDone = _process.stderr
+        .listen((List<int> chunk) {
+          _stderr.addAll(chunk);
+          if (_stderr.length > _keepBytes * 2) {
+            _stderr.removeRange(0, _stderr.length - _keepBytes);
+          }
+        })
+        .asFuture<void>()
+        .catchError((Object _) {});
   }
 
   static const int _keepBytes = 4096;
 
   final Process _process;
   final List<int> _stderr = <int>[];
+  late final Future<void> _stderrDone;
 
   @override
   Future<int> get exitCode => _process.exitCode;
 
   @override
-  String get stderrTail => ffmpegErrorSummary(_stderr);
+  Future<String> readStderrTail() async {
+    await _stderrDone.timeout(const Duration(seconds: 1), onTimeout: () {});
+    return ffmpegErrorSummary(_stderr);
+  }
 
   @override
-  void requestStop() {
+  void writeStdin(String text) {
     try {
-      _process.stdin.write('q');
+      _process.stdin.write(text);
       _process.stdin.flush().catchError((Object _) {});
     } catch (_) {
       // stdin already closed: the process is ending anyway.
@@ -75,7 +83,8 @@ class _SystemCameraProcess implements CameraProcess {
   }
 
   @override
-  void kill() => _process.kill();
+  void kill({bool force = false}) =>
+      _process.kill(force ? ProcessSignal.sigkill : ProcessSignal.sigterm);
 }
 
 /// The last non-empty line of ffmpeg's stderr, which is where it puts the
@@ -137,9 +146,12 @@ class LinuxCameraCapture implements CameraCapture {
     this.launcher = const SystemCameraProcessLauncher(),
     List<String> Function()? listDevices,
     this.executable = 'ffmpeg',
-    this.photoTimeout = const Duration(seconds: 15),
+    this.photoTimeout = const Duration(seconds: 20),
     this.stopGrace = const Duration(seconds: 5),
   }) : _listDevices = listDevices ?? systemVideoDevices;
+
+  final Set<CameraProcess> _running = <CameraProcess>{};
+  List<String>? _devices;
 
   /// Shown while a video records. Completes `true` to keep the take, `false` to
   /// discard it. [ended] completes if ffmpeg exits on its own, so the prompt
@@ -155,18 +167,53 @@ class LinuxCameraCapture implements CameraCapture {
   static const CameraUnavailableException _noDevice =
       CameraUnavailableException('No camera found (no /dev/video* device).');
 
+  /// Probed once and then cached: the UI asks on every rebuild, and the probe
+  /// reads `/dev` and sysfs synchronously. [refreshDevices] (app resume) and
+  /// every capture attempt re-probe.
   @override
-  bool get isAvailable => _listDevices().isNotEmpty;
+  bool get isAvailable => (_devices ??= _listDevices()).isNotEmpty;
+
+  void refreshDevices() => _devices = _listDevices();
 
   String _device() {
-    final List<String> devices = _listDevices();
-    if (devices.isEmpty) throw _noDevice;
-    return devices.first;
+    refreshDevices();
+    if (_devices!.isEmpty) throw _noDevice;
+    return _devices!.first;
+  }
+
+  /// Kills a running ffmpeg so quitting the app leaves no orphan holding the
+  /// camera. Best-effort and synchronous; the take's own future then settles.
+  void dispose() {
+    for (final CameraProcess process in _running.toList()) {
+      process.kill(force: true);
+    }
+  }
+
+  /// SIGTERM, then SIGKILL, each bounded by [stopGrace]. Gives up rather than
+  /// wait forever on a process stuck in an uninterruptible device open, so the
+  /// controller's busy flags are always released.
+  Future<void> _terminate(CameraProcess process) async {
+    process.kill();
+    try {
+      await process.exitCode.timeout(stopGrace);
+      return;
+    } on TimeoutException {
+      // fall through
+    }
+    process.kill(force: true);
+    try {
+      await process.exitCode.timeout(stopGrace);
+    } on TimeoutException {
+      // Give up: the take is discarded either way.
+    }
   }
 
   Future<CameraProcess> _start(List<String> args) async {
     try {
-      return await launcher.start(executable, args);
+      final CameraProcess process = await launcher.start(executable, args);
+      _running.add(process);
+      unawaited(process.exitCode.then((_) => _running.remove(process)));
+      return process;
     } on ProcessException {
       throw const CameraUnavailableException(
         'ffmpeg is not installed, so the camera cannot be used.',
@@ -183,6 +230,10 @@ class LinuxCameraCapture implements CameraCapture {
       'v4l2',
       '-i',
       device,
+      // Skip warm-up frames: auto-exposure has not settled on the first ones.
+      // The comma is escaped for ffmpeg's filter parser; there is no shell.
+      '-vf',
+      r'select=gte(n\,8)',
       '-frames:v',
       '1',
       '-q:v',
@@ -193,12 +244,12 @@ class LinuxCameraCapture implements CameraCapture {
     try {
       code = await process.exitCode.timeout(photoTimeout);
     } on TimeoutException {
-      process.kill();
+      await _terminate(process);
     }
     if (code != 0 || !await _hasContent(destination)) {
       await _delete(destination);
       throw CameraUnavailableException(
-        _failure('Photo capture failed', process),
+        await _failure('Photo capture failed', process),
       );
     }
     return destination.path;
@@ -232,28 +283,23 @@ class LinuxCameraCapture implements CameraCapture {
     final bool keep = await promptStop(ended);
     final bool diedOnItsOwn = await _isDone(process);
 
-    if (!keep && !diedOnItsOwn) {
-      process.kill();
-      await process.exitCode;
+    if (!keep) {
+      if (!diedOnItsOwn) await _terminate(process);
       await _delete(destination);
       return null;
     }
-    if (!diedOnItsOwn) process.requestStop();
+    if (!diedOnItsOwn) process.writeStdin('q');
 
     int? code;
     try {
       code = await process.exitCode.timeout(stopGrace);
     } on TimeoutException {
-      process.kill();
-    }
-    if (!keep && code == 0) {
-      await _delete(destination);
-      return null;
+      await _terminate(process);
     }
     if (code != 0 || !await _hasContent(destination)) {
       await _delete(destination);
       throw CameraUnavailableException(
-        _failure('Video recording failed', process),
+        await _failure('Video recording failed', process),
       );
     }
     return destination.path;
@@ -267,8 +313,8 @@ class LinuxCameraCapture implements CameraCapture {
     return done;
   }
 
-  static String _failure(String what, CameraProcess process) {
-    final String reason = process.stderrTail;
+  static Future<String> _failure(String what, CameraProcess process) async {
+    final String reason = await process.readStderrTail();
     return reason.isEmpty ? '$what.' : '$what: $reason';
   }
 
@@ -290,30 +336,45 @@ Future<bool> showVideoRecordingDialog(
   NavigatorState navigator,
   Future<void> ended,
 ) async {
-  bool open = true;
+  // Set by the buttons and by the dialog closing: whichever comes second must
+  // not pop again, or it would pop the page underneath.
+  bool settled = false;
+  BuildContext? dialogContext;
   unawaited(
     ended.then((_) {
-      if (open && navigator.mounted) navigator.pop<bool>(true);
+      final BuildContext? context = dialogContext;
+      if (settled || context == null || !context.mounted) return;
+      settled = true;
+      Navigator.of(context).pop(true);
     }),
   );
+  void finish(BuildContext context, bool keep) {
+    if (settled) return;
+    settled = true;
+    Navigator.of(context).pop(keep);
+  }
+
   final bool? keep = await showDialog<bool>(
     context: navigator.context,
     barrierDismissible: false,
-    builder: (BuildContext context) => AlertDialog(
-      title: const Text('Recording video'),
-      content: const Text('The camera and microphone are recording.'),
-      actions: <Widget>[
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(false),
-          child: const Text('Discard'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.of(context).pop(true),
-          child: const Text('Stop'),
-        ),
-      ],
-    ),
+    builder: (BuildContext context) {
+      dialogContext = context;
+      return AlertDialog(
+        title: const Text('Recording video'),
+        content: const Text('The camera and microphone are recording.'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => finish(context, false),
+            child: const Text('Discard'),
+          ),
+          FilledButton(
+            onPressed: () => finish(context, true),
+            child: const Text('Stop'),
+          ),
+        ],
+      );
+    },
   );
-  open = false;
+  settled = true;
   return keep ?? false;
 }
