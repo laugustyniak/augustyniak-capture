@@ -53,6 +53,10 @@ class _Service implements LiveTranscriptionService {
   @override
   int get sampleRate => 16000;
   @override
+  String get usageProvider => '';
+  @override
+  String get usageModel => '';
+  @override
   LiveTranscriptionSession start() => session;
 }
 
