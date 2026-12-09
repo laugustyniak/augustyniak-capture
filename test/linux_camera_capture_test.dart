@@ -349,14 +349,41 @@ void main() {
     final Completer<bool> open = Completer<bool>();
     prompt = (Future<void> ended) => open.future;
     final File out = File(p.join(dir.path, 'live.mp4'));
+    launcher.onStart = (_FakeProcess pr, List<String> args) =>
+        File(args.last).writeAsBytesSync(<int>[1, 2, 3]);
     final Future<String?> take = camera.startVideo(out);
     await Future<void>.delayed(Duration.zero);
 
     camera.dispose();
 
     expect(launcher.processes.single.kills, <bool>[true]);
+    // A SIGKILLed mp4 has no moov atom; recoverOrphans must never adopt it.
+    expect(out.existsSync(), isFalse);
     open.complete(false);
     expect(await take, isNull);
+  });
+
+  testWidgets('ffmpeg already ended before the dialog built still closes it', (
+    WidgetTester tester,
+  ) async {
+    final GlobalKey<NavigatorState> nav = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: nav,
+        home: const Scaffold(body: Text('underneath')),
+      ),
+    );
+
+    // Completed before the first pump: the builder has not run yet.
+    final Future<bool> result = showVideoRecordingDialog(
+      nav.currentState!,
+      Future<void>.value(),
+    );
+    await tester.pumpAndSettle();
+
+    expect(await result, isTrue);
+    expect(find.text('Recording video'), findsNothing);
+    expect(find.text('underneath'), findsOneWidget);
   });
 
   testWidgets('ffmpeg ending as Stop is tapped does not pop the page', (
