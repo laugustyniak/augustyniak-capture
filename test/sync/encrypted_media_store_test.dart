@@ -168,4 +168,21 @@ void main() {
     ];
     expect(bytes, raw);
   });
+
+  test('the key fingerprint is stable per key, differs across keys and '
+      'reveals neither key', () async {
+    final E2eeCipher other = await _cipher('another-passphrase');
+    final EncryptedMediaStore otherStore =
+        EncryptedMediaStore(inner: innerStore, cipher: other, ownerId: 'user123');
+
+    final String mine = await encryptedStore.keyFingerprint();
+    expect(await encryptedStore.keyFingerprint(), mine);
+    expect(
+      await EncryptedMediaStore(inner: innerStore, cipher: cipher, ownerId: 'x')
+          .keyFingerprint(),
+      mine,
+    );
+    expect(await otherStore.keyFingerprint(), isNot(mine));
+    expect(mine, matches(RegExp(r'^[0-9a-f]{32}$')));
+  });
 }

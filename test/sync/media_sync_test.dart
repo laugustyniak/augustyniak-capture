@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:augustyniak_capture/core/sync/cloud_sync_coordinator.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_type.dart';
 import 'package:augustyniak_capture/features/logs/domain/log_event.dart';
 import 'package:augustyniak_capture/features/recordings/domain/recording.dart';
@@ -657,6 +658,158 @@ void main() {
     expect(result.failureReason, contains('StateError'));
   });
 
+  group('an object that cannot be decrypted is quarantined (#528)', () {
+    late _KeyedStore keyed;
+    late _MemoryQuarantine quarantine;
+
+    setUp(() {
+      keyed = _KeyedStore();
+      keyed.objects['captures/r1/r1.m4a'] = audio;
+      quarantine = _MemoryQuarantine();
+    });
+
+    MediaSyncService service({
+      MediaObjectStore? store,
+      PlaintextRead read = PlaintextRead.never,
+    }) => MediaSyncService(
+      store: store ?? keyed,
+      quarantine: quarantine,
+      mayReadPlaintext: (_) => read,
+    );
+
+    Future<MediaSyncResult> run({
+      MediaObjectStore? store,
+      PlaintextRead read = PlaintextRead.never,
+      String? hash,
+    }) => service(store: store, read: read).sync(<MediaSyncJob>[
+      job('r1.m4a', hash: hash ?? hashOf(audio), sizeBytes: audio.length),
+    ], downloadRoot: dir.path);
+
+    test('is attempted once, then skipped and counted apart', () async {
+      final MediaSyncResult first = await run();
+      final MediaSyncResult second = await run();
+      final MediaSyncResult third = await run();
+
+      expect(first.failed, 1);
+      expect(first.quarantined, 0);
+      expect(keyed.downloads, 1);
+      expect(second.failed, 0);
+      expect(second.quarantined, 1);
+      expect(third.quarantined, 1);
+      expect(keyed.downloads, 1, reason: 'never downloaded again');
+      expect(second.success, isTrue);
+      expect(second.failureReason, isNull);
+    });
+
+    test('a raw read that does not hash to the row is quarantined', () async {
+      keyed.objects['captures/r1/r1.m4a'] = <int>[9, 9, 9, 9];
+
+      final MediaSyncResult first = await run(read: PlaintextRead.always);
+      final MediaSyncResult second = await run(read: PlaintextRead.always);
+
+      expect(first.rejected, 1);
+      expect(second.quarantined, 1);
+      expect(keyed.downloads, 1);
+    });
+
+    test('a key change clears it', () async {
+      await run();
+      keyed.fingerprint = 'k2';
+      final MediaSyncResult again = await run();
+
+      expect(again.quarantined, 0);
+      expect(again.failed, 1);
+      expect(keyed.downloads, 2);
+    });
+
+    test('a new contentHash for the row clears it', () async {
+      await run();
+      final MediaSyncResult again = await run(hash: hashOf(<int>[7]));
+
+      expect(again.quarantined, 0);
+      expect(keyed.downloads, 2);
+    });
+
+    test('a manual reset clears it', () async {
+      await run();
+      expect(quarantine.clear(), 1);
+      final MediaSyncResult again = await run();
+
+      expect(again.quarantined, 0);
+      expect(keyed.downloads, 2);
+    });
+
+    test('a raw read that lands is not quarantined', () async {
+      final MediaSyncResult result = await run(read: PlaintextRead.always);
+
+      expect(result.downloaded, 1);
+      expect(quarantine.entries, isEmpty);
+    });
+
+    test('a raw read that dies mid-stream is not quarantined', () async {
+      keyed.failAfterChunks = 0;
+
+      final MediaSyncResult result = await run(read: PlaintextRead.always);
+
+      expect(result.failed, 1);
+      expect(quarantine.entries, isEmpty);
+    });
+
+    test('a download still rate limited is not quarantined', () async {
+      final MediaSyncResult result = await MediaSyncService(
+        store: _RateLimitedKeyedStore(),
+        quarantine: quarantine,
+        delay: (_) async {},
+      ).sync(<MediaSyncJob>[
+        job('r1.m4a', hash: hashOf(audio), sizeBytes: audio.length),
+      ], downloadRoot: dir.path);
+
+      expect(result.rateLimited, 1);
+      expect(quarantine.entries, isEmpty);
+    });
+
+    test('a store with no key fingerprint never quarantines', () async {
+      final _SealedOnlyStore unkeyed = _SealedOnlyStore();
+      unkeyed.objects['captures/r1/r1.m4a'] = audio;
+
+      await run(store: unkeyed);
+      final MediaSyncResult second = await run(store: unkeyed);
+
+      expect(second.failed, 1);
+      expect(quarantine.entries, isEmpty);
+    });
+
+    test('a quarantine that throws never costs a transfer', () async {
+      quarantine.throwing = true;
+
+      final MediaSyncResult first = await run();
+      final MediaSyncResult second = await run(read: PlaintextRead.always);
+
+      expect(first.failed, 1);
+      expect(second.downloaded, 1);
+    });
+
+    test('never deletes, rewrites or uploads the object', () async {
+      await run();
+      await run();
+
+      expect(keyed.objects.keys, <String>['captures/r1/r1.m4a']);
+      expect(keyed.objects['captures/r1/r1.m4a'], audio);
+      expect(keyed.uploads, 0);
+    });
+
+    test('the Storage line names quarantined objects apart from failed', () {
+      final CloudSyncReport report = CloudSyncReport(
+        completedAt: DateTime.utc(2026, 12, 11),
+        media: const MediaSyncResult(downloaded: 2, quarantined: 1),
+      );
+
+      expect(report.success, isTrue);
+      expect(report.message, contains('1 quarantined'));
+      expect(report.message, isNot(contains('failed')));
+    });
+  });
+
   group('MediaSyncJob.forRecordings', () {
     Recording rec(String id, String filePath) => Recording(
       id: id,
@@ -776,4 +929,85 @@ class _RateLimitedStore implements MediaObjectStore {
   @override
   Stream<List<int>> download(String key, {required int maxBytes}) =>
       inner.download(key, maxBytes: maxBytes);
+}
+
+/// An encrypted store as the quarantine sees it: every sealed read fails, the
+/// raw read hands the bytes over, and the key it opens with has a name.
+class _KeyedStore extends FakeMediaStore
+    implements PlaintextFallbackMediaStore, KeyedMediaStore {
+  String fingerprint = 'k1';
+  int downloads = 0;
+  int uploads = 0;
+
+  @override
+  Future<void> upload(String key, File source, {required String sha256}) {
+    uploads++;
+    return super.upload(key, source, sha256: sha256);
+  }
+
+  @override
+  Stream<List<int>> download(String key, {required int maxBytes}) {
+    downloads++;
+    return Stream<List<int>>.error(
+      const E2eeDecryptionException('Authentication failed'),
+    );
+  }
+
+  @override
+  Stream<List<int>> downloadUnsealed(String key, {required int maxBytes}) =>
+      super.download(key, maxBytes: maxBytes);
+
+  @override
+  Future<String> keyFingerprint() async => fingerprint;
+}
+
+/// A keyed store whose object exists but whose every download answers 429.
+class _RateLimitedKeyedStore extends _KeyedStore {
+  _RateLimitedKeyedStore() {
+    objects['captures/r1/r1.m4a'] = <int>[1, 2, 3, 4];
+  }
+
+  @override
+  Stream<List<int>> download(String key, {required int maxBytes}) {
+    downloads++;
+    return Stream<List<int>>.error(const MediaRateLimitedException());
+  }
+}
+
+class _MemoryQuarantine implements MediaQuarantine {
+  final Map<String, (String, String)> entries = <String, (String, String)>{};
+  bool throwing = false;
+
+  @override
+  bool contains(
+    String objectKey, {
+    required String contentHash,
+    required String keyFingerprint,
+  }) {
+    if (throwing) throw StateError('database is locked');
+    return entries[objectKey] == (contentHash, keyFingerprint);
+  }
+
+  @override
+  void add(
+    String objectKey, {
+    required String contentHash,
+    required String keyFingerprint,
+  }) {
+    if (throwing) throw StateError('database is locked');
+    entries[objectKey] = (contentHash, keyFingerprint);
+  }
+
+  @override
+  void remove(String objectKey) {
+    if (throwing) throw StateError('database is locked');
+    entries.remove(objectKey);
+  }
+
+  @override
+  int clear() {
+    final int n = entries.length;
+    entries.clear();
+    return n;
+  }
 }
