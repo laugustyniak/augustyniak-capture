@@ -16,6 +16,8 @@ data class WatchRecording(
     val sizeBytes: Long,
     /** `false` for a `.pending` file the recorder never finished renaming. */
     val finished: Boolean,
+    /** The phone acknowledged this take; the watch keeps it for a week more. */
+    val sent: Boolean = false,
 )
 
 object Recordings {
@@ -24,6 +26,9 @@ object Recordings {
     /** Finished recordings only, so the count matches what the queue can play. */
     fun savedCount(directory: File): Int =
         directory.listFiles().orEmpty().count { it.isFile && it.extension == "m4a" }
+
+    /** Finished takes the phone has not acknowledged yet. */
+    fun unsentCount(directory: File): Int = WearOutbox.unsent(directory).size
 
     /**
      * Newest first. [activeFile] is the `.pending` file still being written, which
@@ -41,6 +46,7 @@ object Recordings {
                     durationMs = if (finished) durationOf(it) else null,
                     sizeBytes = it.length(),
                     finished = finished,
+                    sent = finished && WearOutbox.isSent(directory, it.nameWithoutExtension),
                 )
             }
 
