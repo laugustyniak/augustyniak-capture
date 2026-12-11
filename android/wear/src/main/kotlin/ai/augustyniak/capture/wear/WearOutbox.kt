@@ -64,8 +64,10 @@ object WearOutbox {
 
     /**
      * Deletes takes sent [RETENTION_MS] ago or more, markers whose take is gone,
-     * and stray `.sent.tmp` files: [markSent] is synchronous, so one found here
-     * is left over from a failed write.
+     * and `.sent.tmp` files. Most are left over from a failed write, but an ack
+     * landing on the listener thread can race a prune and lose its tmp; that
+     * [markSent] then returns false, the take stays unsent and is sent again,
+     * which the phone answers idempotently.
      */
     fun prune(dir: File, now: Long) {
         for (file in dir.listFiles().orEmpty()) {
