@@ -1,7 +1,6 @@
 import 'dart:io';
 
 import 'package:augustyniak_capture/features/projects/data/projects_repository.dart';
-import 'package:augustyniak_capture/features/projects/domain/project.dart';
 import 'package:augustyniak_capture/features/projects/presentation/projects_controller.dart';
 import 'package:augustyniak_capture/features/projects/presentation/projects_tab.dart';
 import 'package:augustyniak_capture/features/settings/domain/session_host.dart';

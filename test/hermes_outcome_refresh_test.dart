@@ -57,7 +57,7 @@ class _SecondTaskRouter implements CaptureRouter {
   );
 }
 
-final DateTime _then = DateTime.utc(2026, 12, 11, 9);
+final DateTime _then = DateTime.utc(2026, 1, 1);
 
 RouteRecord _route(
   CommandState state, {
