@@ -120,6 +120,7 @@ class Project {
     this.commandHost,
     this.commandWorkspace,
     this.commandBoundAt,
+    this.hermesProfile,
   });
 
   final String id;
@@ -160,6 +161,23 @@ class Project {
       (commandHost?.trim().isNotEmpty ?? false) &&
       (commandWorkspace?.trim().isNotEmpty ?? false);
 
+  /// The Hermes kanban assignee captures of this project are created for, on
+  /// **this machine**: like [agentSettings] it never syncs and is not imported
+  /// from a backup, because a profile name is meaningful only to the Hermes
+  /// install that has it. Absent unless the user binds it.
+  final String? hermesProfile;
+
+  /// A capture can be created on the Hermes board for [hermesProfile].
+  ///
+  /// The profile reaches argv, so only a plain name counts: anything a parser
+  /// could read as an option (a leading dash) is not a binding.
+  bool get isBoundToHermes {
+    final String? profile = hermesProfile?.trim();
+    return profile != null && _profileName.hasMatch(profile);
+  }
+
+  static final RegExp _profileName = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$');
+
   AgentSettings settingsFor(AgentKind agent) =>
       agentSettings[agent] ?? const AgentSettings();
 
@@ -177,6 +195,8 @@ class Project {
     String? commandWorkspace,
     DateTime? commandBoundAt,
     bool clearCommandBinding = false,
+    String? hermesProfile,
+    bool clearHermesBinding = false,
   }) {
     return Project(
       id: id,
@@ -197,6 +217,9 @@ class Project {
       commandBoundAt: clearCommandBinding
           ? null
           : (commandBoundAt ?? this.commandBoundAt),
+      hermesProfile: clearHermesBinding
+          ? null
+          : (hermesProfile ?? this.hermesProfile),
     );
   }
 
@@ -224,6 +247,7 @@ class Project {
     if (commandWorkspace != null) 'commandWorkspace': commandWorkspace,
     if (commandBoundAt != null)
       'commandBoundAt': commandBoundAt!.toIso8601String(),
+    if (hermesProfile != null) 'hermesProfile': hermesProfile,
   };
 
   factory Project.fromJson(Map<String, dynamic> json) {
@@ -264,6 +288,7 @@ class Project {
       // binding's *age*, never the binding — the same degrade every other
       // optional field here makes, and the pair is what addresses the work.
       commandBoundAt: DateTime.tryParse(_text(json['commandBoundAt']) ?? ''),
+      hermesProfile: _text(json['hermesProfile']),
     );
   }
 

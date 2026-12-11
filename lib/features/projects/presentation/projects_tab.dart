@@ -201,6 +201,7 @@ class ProjectsTab extends StatelessWidget {
           agentSettings: draft.agentSettings,
           commandHost: draft.commandHost,
           commandWorkspace: draft.commandWorkspace,
+          hermesProfile: existing.hermesProfile,
         );
       }
     } catch (exception) {

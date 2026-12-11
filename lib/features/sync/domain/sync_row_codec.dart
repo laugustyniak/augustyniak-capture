@@ -306,7 +306,10 @@ class SyncRowCodec {
       ..remove('id')
       ..remove('name')
       ..remove('repoPath')
-      ..remove('agentSettings'),
+      ..remove('agentSettings')
+      // The Hermes profile is device-local too: it names an assignee on this
+      // machine's Hermes install and must not travel.
+      ..remove('hermesProfile'),
   };
 
   static Project? projectFromRow(Map<String, Object?> row) {
@@ -322,6 +325,7 @@ class SyncRowCodec {
     };
     // Rows pushed by older builds still carry launch settings; never read them.
     json.remove('agentSettings');
+    json.remove('hermesProfile');
     try {
       return Project.fromJson(json);
     } catch (_) {
