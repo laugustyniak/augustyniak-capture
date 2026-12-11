@@ -354,14 +354,15 @@ install_android() {
   # application id and are built from different modules, so each device gets its
   # own APK: the phone build is never pushed to a watch and the wear build never
   # to a phone (#533). Probed with `if`, like the model below, so a device that
-  # cannot answer does not end the script; it is classed as a phone and skipped
-  # by the install loop with the other unreachable devices.
+  # cannot answer does not end the script; it is classed unknown and skipped by
+  # the install loop, because guessing "phone" could push the phone APK to a watch.
   local classified="" kind chars serial
   for serial in $devices; do
-    kind=phone
+    kind=unknown
     if chars="$("$adb" -s "$serial" shell getprop ro.build.characteristics 2>/dev/null | tr -d '\r')"; then
       case ",$chars," in
         *,watch,*) kind=watch ;;
+        *) kind=phone ;;
       esac
     fi
     classified="$classified $kind|$serial"
@@ -426,6 +427,10 @@ install_android() {
     # that cannot answer is skipped and named, not counted as a failure.
     if ! model="$("$adb" -s "$serial" shell getprop ro.product.model 2>/dev/null | tr -d '\r')"; then
       echo "deploy: $serial not reachable — skipped"
+      continue
+    fi
+    if [ "$kind" = unknown ]; then
+      echo "deploy: $serial kind unknown (ro.build.characteristics unreadable) — skipped"
       continue
     fi
     echo "deploy: installing on ${model:-unknown} ($serial, $kind)"

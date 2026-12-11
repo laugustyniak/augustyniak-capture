@@ -85,7 +85,10 @@ shift 2
 case "\$1" in
   shell)
     case "\$*" in
-      *ro.build.characteristics*) chars_of "\$serial" ;;
+      *ro.build.characteristics*)
+        out="\$(chars_of "\$serial")"
+        [ "\$out" = FAIL ] && { echo "error: closed" >&2; exit 1; }
+        echo "\$out" ;;
       *) echo "Pixel Fake" ;;
     esac
     exit 0 ;;
@@ -181,5 +184,22 @@ exit 1
 
     expect(result.exitCode, 0, reason: output(result));
     expect(installs(), <String>['watch-serial $wearApk']);
+  });
+
+  // A device whose characteristics probe fails could be either kind; guessing
+  // "phone" could push the phone APK onto a watch (#533), so it is skipped.
+  test('a device whose characteristics probe fails receives nothing', () async {
+    final ProcessResult result = await deploy(
+      <String, String>{'mystery-serial': 'ok', 'good-serial': 'ok'},
+      characteristics: <String, String>{'mystery-serial': 'FAIL'},
+    );
+
+    expect(
+      installs().where((String l) => l.startsWith('mystery-serial')),
+      isEmpty,
+    );
+    expect(installs(), contains('good-serial $apk'));
+    expect(output(result), contains('mystery-serial'));
+    expect(output(result), contains('unknown'));
   });
 }
