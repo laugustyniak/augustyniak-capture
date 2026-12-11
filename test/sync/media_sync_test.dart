@@ -746,6 +746,32 @@ void main() {
       expect(quarantine.entries, isEmpty);
     });
 
+    test(
+      'a raw read that lands forgets a stale entry for the object',
+      () async {
+        quarantine.entries['captures/r1/r1.m4a'] = (hashOf(audio), 'old-key');
+
+        final MediaSyncResult result = await run(read: PlaintextRead.always);
+
+        expect(result.downloaded, 1);
+        expect(quarantine.entries, isEmpty);
+      },
+    );
+
+    test('never holds back an upload', () async {
+      quarantine.entries['captures/r1/r1.m4a'] = (hashOf(audio), 'k1');
+      keyed.objects.remove('captures/r1/r1.m4a');
+      await File(p.join(dir.path, 'r1.m4a')).writeAsBytes(audio);
+
+      final MediaSyncResult uploaded = await run();
+      final MediaSyncResult present = await run();
+
+      expect(uploaded.uploaded, 1);
+      expect(uploaded.quarantined, 0);
+      expect(present.unchanged, 1);
+      expect(present.quarantined, 0);
+    });
+
     test('a raw read that dies mid-stream is not quarantined', () async {
       keyed.failAfterChunks = 0;
 
@@ -756,13 +782,14 @@ void main() {
     });
 
     test('a download still rate limited is not quarantined', () async {
-      final MediaSyncResult result = await MediaSyncService(
-        store: _RateLimitedKeyedStore(),
-        quarantine: quarantine,
-        delay: (_) async {},
-      ).sync(<MediaSyncJob>[
-        job('r1.m4a', hash: hashOf(audio), sizeBytes: audio.length),
-      ], downloadRoot: dir.path);
+      final MediaSyncResult result =
+          await MediaSyncService(
+            store: _RateLimitedKeyedStore(),
+            quarantine: quarantine,
+            delay: (_) async {},
+          ).sync(<MediaSyncJob>[
+            job('r1.m4a', hash: hashOf(audio), sizeBytes: audio.length),
+          ], downloadRoot: dir.path);
 
       expect(result.rateLimited, 1);
       expect(quarantine.entries, isEmpty);

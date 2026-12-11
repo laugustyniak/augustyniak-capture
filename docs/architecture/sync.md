@@ -556,6 +556,14 @@ synced and not in the backup archive.
 - **What it never does.** Delete, rewrite or upload the object.
 - **Best-effort.** An error reading the table answers "not quarantined", and
   an error writing it is swallowed. Neither can cost a transfer.
+- **Known limits.** One undecryptable read is enough, as the decision asks
+  ("once per clearing event"). A body that arrives whole but wrong would
+  therefore quarantine an object that is healthy, and only a reset would
+  bring it back. TLS rules out a garbled body. A connection that closes
+  before the declared length makes the HTTP client throw, which is the
+  transient path, so that case is not quarantined. A reset made while a
+  sync is running can be undone by that run's own failures; resetting
+  again after it finishes clears them.
 
 **Step 3 — hand-off.** When anything downloaded, `_performCloudSync` calls
 `resumeInterruptedProcessing()` — after its own `reloadFromStorage()`, never

@@ -605,10 +605,14 @@ class MediaSyncService {
     // a verdict about its bytes: a network error, a 429 or a dropped stream
     // on the way says nothing about the object, and is tried again next run.
     final _Attempt attempt = _Attempt();
-    _Outcome rejected() {
+    void rememberIfUndecryptable() {
       if (attempt.undecryptable && fingerprint != null) {
         _remember(job, expected, fingerprint);
       }
+    }
+
+    _Outcome rejected() {
+      rememberIfUndecryptable();
       return _Outcome.rejected;
     }
 
@@ -636,7 +640,7 @@ class MediaSyncService {
       } on _RawSizeMismatch {
         return rejected();
       } on E2eeDecryptionException {
-        if (fingerprint != null) _remember(job, expected, fingerprint);
+        rememberIfUndecryptable();
         rethrow;
       } finally {
         // Flushed and closed on the error path too, so the .part can be removed.
