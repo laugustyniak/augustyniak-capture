@@ -62,9 +62,17 @@ object WearOutbox {
         }
     }
 
-    /** Deletes takes sent [RETENTION_MS] ago or more, and markers whose take is gone. */
+    /**
+     * Deletes takes sent [RETENTION_MS] ago or more, markers whose take is gone,
+     * and stray `.sent.tmp` files: [markSent] is synchronous, so one found here
+     * is left over from a failed write.
+     */
     fun prune(dir: File, now: Long) {
         for (file in dir.listFiles().orEmpty()) {
+            if (file.isFile && file.name.endsWith("$MARKER.tmp")) {
+                file.delete()
+                continue
+            }
             if (!file.isFile || !file.name.endsWith(MARKER)) continue
             val id = file.name.removeSuffix(MARKER)
             if (!WireFormat.isValidId(id)) continue

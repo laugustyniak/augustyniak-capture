@@ -12,13 +12,17 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.google.android.gms.tasks.Tasks
 import com.google.android.gms.wearable.CapabilityClient
+import com.google.android.gms.wearable.ChannelClient
 import com.google.android.gms.wearable.Node
 import com.google.android.gms.wearable.Wearable
 import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -52,16 +56,15 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         WearOutbox.prune(dir, System.currentTimeMillis())
         OutboxEvents.bump()
         val node = phoneNode() ?: return
+        // A take the phone refused is not retried in this pass; the next trigger does.
+        val refused = mutableSetOf<File>()
         // A take recorded while this runs is covered by the work its finalize
         // appended; the rescan covers one that landed between listing and finishing.
         while (true) {
-            val pending = WearOutbox.unsent(dir)
-            var progressed = false
-            for (take in pending) {
-                if (!send(node, take, dir)) return
-                progressed = true
-            }
-            if (!progressed) return
+            val pending = WearOutbox.unsent(dir).filter { it !in refused }
+            val result = sendPass(pending) { send(node, it, dir) }
+            refused += result.refused
+            if (result.noNode || result.acked.isEmpty()) return
         }
     }
 
@@ -70,31 +73,62 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         val info = Tasks.await(
             Wearable.getCapabilityClient(applicationContext)
                 .getCapability(WireFormat.PHONE_CAPABILITY, CapabilityClient.FILTER_REACHABLE),
+            CALL_TIMEOUT_S,
+            TimeUnit.SECONDS,
         )
         return info.nodes.firstOrNull { it.isNearby } ?: info.nodes.firstOrNull()
     }
 
-    /** `true` once the phone acknowledged this exact take. */
-    private suspend fun send(node: Node, take: File, dir: File): Boolean {
+    private suspend fun send(node: Node, take: File, dir: File): SendResult {
         val id = take.nameWithoutExtension
         val client = Wearable.getChannelClient(applicationContext)
-        val channel = Tasks.await(client.openChannel(node.id, WireFormat.audioPath(id)))
+        val channel = try {
+            Tasks.await(client.openChannel(node.id, WireFormat.audioPath(id)), CALL_TIMEOUT_S, TimeUnit.SECONDS)
+        } catch (e: Exception) {
+            Log.w(TAG, "could not open a channel", e)
+            return SendResult.NO_NODE
+        }
         try {
             val length = take.length()
-            Tasks.await(client.getOutputStream(channel)).use { out ->
-                out.write(WireFormat.encodeHeader(length))
-                take.inputStream().use { it.copyTo(out) }
+            try {
+                // The write is blocking and a stalled link never errors by itself,
+                // so a watchdog closes the channel once the deadline passes, which
+                // fails the write.
+                coroutineScope {
+                    val watchdog = launch {
+                        delay(transferDeadlineMs(length))
+                        closeQuietly(client, channel)
+                    }
+                    try {
+                        Tasks.await(client.getOutputStream(channel), CALL_TIMEOUT_S, TimeUnit.SECONDS).use { out ->
+                            out.write(WireFormat.encodeHeader(length))
+                            take.inputStream().use { it.copyTo(out) }
+                        }
+                    } finally {
+                        watchdog.cancel()
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "transfer failed", e)
+                return SendResult.NO_NODE
             }
             // The stream is closed, so the phone sees EOF; now wait for its verdict.
-            return withTimeoutOrNull(ACK_TIMEOUT_MS) {
+            val acked = withTimeoutOrNull(ACK_TIMEOUT_MS) {
                 OutboxEvents.revision.first { WearOutbox.isSent(dir, id) }
                 true
             } ?: false
+            return if (acked) SendResult.ACKED else SendResult.REFUSED
         } finally {
-            try {
-                Tasks.await(client.close(channel))
-            } catch (_: Exception) {
-            }
+            closeQuietly(client, channel)
+        }
+    }
+
+    private fun closeQuietly(client: ChannelClient, channel: ChannelClient.Channel) {
+        try {
+            Tasks.await(client.close(channel), CALL_TIMEOUT_S, TimeUnit.SECONDS)
+        } catch (_: Exception) {
         }
     }
 
@@ -103,6 +137,7 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         private const val ONE_TIME = "send-takes"
         private const val PERIODIC = "send-takes-periodic"
         private const val ACK_TIMEOUT_MS = 30_000L
+        private const val CALL_TIMEOUT_S = 15L
 
         /**
          * Runs a send pass soon. Unique work with APPEND_OR_REPLACE: a pass already
