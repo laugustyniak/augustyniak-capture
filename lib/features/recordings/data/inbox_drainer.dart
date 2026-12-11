@@ -66,8 +66,8 @@ class InboxDrainer {
             files.add((e, await e.lastModified()));
           } else if (e.path.endsWith('.m4a.tmp') &&
               DateTime.now().difference(await e.lastModified()) > _staleTmp) {
-            // An interrupted car recording: never swept, it may be the only
-            // copy of what the user said.
+            // An interrupted car recording or watch transfer: never swept; a
+            // car take may be the only copy of what the user said.
             partialAudio++;
           } else if (e.path.endsWith('.txt.tmp') &&
               DateTime.now().difference(await e.lastModified()) > _staleTmp) {
@@ -86,7 +86,7 @@ class InboxDrainer {
     }
     if (partialAudio > 0) {
       _log(
-        'Inbox: $partialAudio interrupted car recording(s) '
+        'Inbox: $partialAudio interrupted recording(s) '
         '(*.m4a.tmp) kept for manual recovery',
       );
     }
