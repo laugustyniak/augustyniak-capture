@@ -103,6 +103,61 @@ void main() {
     expect(gateway.signOutCalls, 1);
   });
 
+  testWidgets('RESET QUARANTINE clears it and says how many come back', (
+    WidgetTester tester,
+  ) async {
+    final _FakeAuthGateway gateway = _FakeAuthGateway(
+      currentIdentity: const AuthIdentity(
+        id: 'owner-1',
+        email: 'owner@example.com',
+        displayName: 'Owner',
+      ),
+    );
+    final AuthController controller = AuthController(gateway)..initialize();
+    addTearDown(controller.dispose);
+    addTearDown(() => changesClose(gateway.changes));
+    int resets = 0;
+
+    await tester.pumpWidget(
+      hostTab(
+        () => AccountSection(
+          controller: controller,
+          onResetMediaQuarantine: () async {
+            resets++;
+            return 3;
+          },
+        ),
+      ),
+    );
+
+    expect(find.text('undecryptable files are skipped'), findsOneWidget);
+    await tester.tap(find.text('RESET QUARANTINE'));
+    await tester.pump();
+    expect(resets, 1);
+    expect(find.text('3 files retried on the next sync'), findsOneWidget);
+  });
+
+  testWidgets('without a reset callback there is no QUARANTINE row', (
+    WidgetTester tester,
+  ) async {
+    final _FakeAuthGateway gateway = _FakeAuthGateway(
+      currentIdentity: const AuthIdentity(
+        id: 'owner-1',
+        email: 'owner@example.com',
+        displayName: 'Owner',
+      ),
+    );
+    final AuthController controller = AuthController(gateway)..initialize();
+    addTearDown(controller.dispose);
+    addTearDown(() => changesClose(gateway.changes));
+
+    await tester.pumpWidget(
+      hostTab(() => AccountSection(controller: controller)),
+    );
+
+    expect(find.text('RESET QUARANTINE'), findsNothing);
+  });
+
   testWidgets(
     'the card names the encryption state and offers set-up, lock and forget (#317)',
     (WidgetTester tester) async {

@@ -23,19 +23,35 @@ void main() {
     quarantine.add('captures/a/a.m4a', contentHash: 'h1', keyFingerprint: 'k1');
 
     expect(
-      quarantine.contains('captures/a/a.m4a', contentHash: 'h1', keyFingerprint: 'k1'),
+      quarantine.contains(
+        'captures/a/a.m4a',
+        contentHash: 'h1',
+        keyFingerprint: 'k1',
+      ),
       isTrue,
     );
     expect(
-      quarantine.contains('captures/a/a.m4a', contentHash: 'h2', keyFingerprint: 'k1'),
+      quarantine.contains(
+        'captures/a/a.m4a',
+        contentHash: 'h2',
+        keyFingerprint: 'k1',
+      ),
       isFalse,
     );
     expect(
-      quarantine.contains('captures/a/a.m4a', contentHash: 'h1', keyFingerprint: 'k2'),
+      quarantine.contains(
+        'captures/a/a.m4a',
+        contentHash: 'h1',
+        keyFingerprint: 'k2',
+      ),
       isFalse,
     );
     expect(
-      quarantine.contains('captures/b/b.m4a', contentHash: 'h1', keyFingerprint: 'k1'),
+      quarantine.contains(
+        'captures/b/b.m4a',
+        contentHash: 'h1',
+        keyFingerprint: 'k1',
+      ),
       isFalse,
     );
   });
@@ -46,12 +62,20 @@ void main() {
     quarantine.add('captures/b/b.m4a', contentHash: 'h1', keyFingerprint: 'k1');
 
     expect(
-      quarantine.contains('captures/a/a.m4a', contentHash: 'h2', keyFingerprint: 'k1'),
+      quarantine.contains(
+        'captures/a/a.m4a',
+        contentHash: 'h2',
+        keyFingerprint: 'k1',
+      ),
       isTrue,
     );
     quarantine.remove('captures/a/a.m4a');
     expect(
-      quarantine.contains('captures/a/a.m4a', contentHash: 'h2', keyFingerprint: 'k1'),
+      quarantine.contains(
+        'captures/a/a.m4a',
+        contentHash: 'h2',
+        keyFingerprint: 'k1',
+      ),
       isFalse,
     );
     expect(quarantine.clear(), 1);
@@ -61,14 +85,20 @@ void main() {
   test('a database from before the table gains it', () async {
     final Database old = sqlite3.openInMemory();
     addTearDown(old.close);
-    old.execute('CREATE TABLE settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL)');
+    old.execute(
+      'CREATE TABLE settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL)',
+    );
     AppDatabase.resetForTesting();
     await AppDatabase.getInstance(overrideDb: old);
 
     final SqliteMediaQuarantine migrated = SqliteMediaQuarantine(old);
     migrated.add('captures/a/a.m4a', contentHash: 'h', keyFingerprint: 'k');
     expect(
-      migrated.contains('captures/a/a.m4a', contentHash: 'h', keyFingerprint: 'k'),
+      migrated.contains(
+        'captures/a/a.m4a',
+        contentHash: 'h',
+        keyFingerprint: 'k',
+      ),
       isTrue,
     );
   });

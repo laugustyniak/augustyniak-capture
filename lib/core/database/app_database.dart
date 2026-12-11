@@ -161,6 +161,18 @@ class AppDatabase {
       );
     }
 
+    // Media objects this device could not decrypt (#528), skipped until the
+    // key or the row's contentHash changes or Config resets it. Device-local
+    // like sync_rows: never synced, not in the backup archive.
+    _db.execute('''
+      CREATE TABLE IF NOT EXISTS media_quarantine (
+        object_key TEXT PRIMARY KEY,
+        content_hash TEXT NOT NULL,
+        key_fingerprint TEXT NOT NULL,
+        quarantined_at TEXT NOT NULL
+      )
+    ''');
+
     _db.execute('''
       CREATE TABLE IF NOT EXISTS encrypted_secrets (
         key TEXT PRIMARY KEY,

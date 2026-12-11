@@ -530,6 +530,33 @@ travelled through the version-gated RPC — not the object's metadata. A
 `unverifiable` only show in the counts. The report line is
 `Storage: N uploaded · N downloaded · …`.
 
+**Quarantine (#528).** An object this device could not decrypt would
+otherwise be downloaded, fail and be counted again on every run. So
+`MediaSyncService` remembers it in `MediaQuarantine`, the device-local
+SQLite table `media_quarantine` (`SqliteMediaQuarantine`). It is never
+synced and not in the backup archive.
+
+- **What enters.** A download where the store threw `E2eeDecryptionException`
+  and the transfer then ended on a verdict about the bytes: the failure
+  stood (`failed`), or the raw read was `rejected`. A network error, a 429,
+  a timeout or a stream that died on the way says nothing about the object,
+  so that object is tried again next run. A raw read that lands removes the
+  entry.
+- **The key.** The entry stores the object key, the row's `contentHash` and
+  the key fingerprint that `KeyedMediaStore.keyFingerprint()` reports
+  (`EncryptedMediaStore`: an HKDF of the data key under its own domain;
+  never logged, never sent). A store without a fingerprint, as in a
+  plaintext run, never quarantines.
+- **What skips.** A later run returns `quarantined` before it even asks the
+  store whether the object exists. It counts apart from `failed`, does not
+  fail the slot, and the report line says `N quarantined`.
+- **What clears it.** Any of three events: another key (the fingerprint no
+  longer matches), a new `contentHash` for the row, or RESET QUARANTINE in
+  the Config tab's account card (`RecordingsController.resetMediaQuarantine`).
+- **What it never does.** Delete, rewrite or upload the object.
+- **Best-effort.** An error reading the table answers "not quarantined", and
+  an error writing it is swallowed. Neither can cost a transfer.
+
 **Step 3 — hand-off.** When anything downloaded, `_performCloudSync` calls
 `resumeInterruptedProcessing()` — after its own `reloadFromStorage()`, never
 before, since a reload landing between the drain's in-memory update and its

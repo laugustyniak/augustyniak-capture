@@ -109,6 +109,7 @@ class CloudSyncReport {
         if (result.waiting > 0) '${result.waiting} waiting',
         if (result.unverifiable > 0) '${result.unverifiable} unverifiable',
         if (result.rejected > 0) '${result.rejected} rejected',
+        if (result.quarantined > 0) '${result.quarantined} quarantined',
       ];
       final String detail = counts.isEmpty ? 'no files' : counts.join(' · ');
       lines.add(

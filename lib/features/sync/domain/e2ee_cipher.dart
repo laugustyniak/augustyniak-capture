@@ -145,11 +145,28 @@ class E2eeCipher {
   static const String _dataKeyInfo = 'ai.augustyniak.capture/e2ee/data/v1';
   static const String _keyCheckInfo =
       'ai.augustyniak.capture/e2ee/key-check/v1';
+  static const String _fingerprintInfo =
+      'ai.augustyniak.capture/e2ee/local-fingerprint/v1';
 
   static final Hkdf _hkdf = Hkdf(hmac: Hmac.sha256(), outputLength: 32);
 
   final SecretKey _key;
   final AesGcm _algorithm = AesGcm.with256bits();
+
+  /// Names this key on this device only (the media quarantine, #528): HKDF
+  /// of the key under its own domain, 16 bytes in hex. Equal for the same
+  /// key, different for another; it opens nothing and is never sent.
+  Future<String> localFingerprint() async {
+    final SecretKey tag = await _hkdf.deriveKey(
+      secretKey: _key,
+      info: utf8.encode(_fingerprintInfo),
+    );
+    final List<int> bytes = await tag.extractBytes();
+    return bytes
+        .take(16)
+        .map((int b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+  }
 
   /// True for any E2EE envelope — this version, an older one or a newer one
   /// — "this value is ciphertext, not content", which is what a reader

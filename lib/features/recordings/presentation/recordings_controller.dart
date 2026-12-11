@@ -35,6 +35,7 @@ import '../../clipboard/data/clipboard_repository.dart';
 import '../../settings/domain/audio_config.dart';
 import '../../settings/domain/session_host.dart';
 import '../../sync/data/repository_sync_applier.dart';
+import '../../sync/data/sqlite_media_quarantine.dart';
 import '../../sync/data/sync_rows_store.dart';
 import '../../sync/domain/media_sync.dart';
 import '../../sync/domain/sync_binding.dart';
@@ -1453,6 +1454,18 @@ class RecordingsController extends ChangeNotifier {
   /// refused tombstone is retried on the next run rather than counted done.
   bool _hasRecording(String id) => _recordings.any((Recording r) => r.id == id);
 
+  /// Forgets every media object this device could not decrypt (#528), so
+  /// the next sync tries each one again. Answers how many there were.
+  Future<int> resetMediaQuarantine() async {
+    final AppDatabase db = await AppDatabase.getInstance();
+    final int cleared = SqliteMediaQuarantine(db.rawDb).clear();
+    _logSink.log(
+      'Storage: quarantine reset, $cleared object'
+      '${cleared == 1 ? '' : 's'} will be tried again',
+    );
+    return cleared;
+  }
+
   /// Runs every configured cloud backend and keeps each outcome visible.
   Future<CloudSyncReport> syncCloud({void Function(CloudSyncProgress)? onProgress}) {
     final Future<CloudSyncReport>? active = _cloudSyncInFlight;
@@ -1632,6 +1645,7 @@ class RecordingsController extends ChangeNotifier {
                 store: resolvedMediaStore,
                 log: _logSink,
                 mayReadPlaintext: plaintextReadGate(rowStates),
+                quarantine: SqliteMediaQuarantine(db.rawDb),
                 // A capture deleted while its download was in flight must
                 // not come back as an orphan the next launch re-adopts.
                 stillWanted: (MediaSyncJob job) => _recordings.any(

@@ -2503,7 +2503,8 @@ class _CloudSyncStatus extends StatelessWidget {
     if (!passed) return 'waiting';
     if (result == null) return 'not configured';
     if (!result.success) return result.failureReason ?? 'failed';
-    return '${result.uploaded} uploaded · ${result.downloaded} downloaded';
+    return '${result.uploaded} uploaded · ${result.downloaded} downloaded'
+        '${result.quarantined > 0 ? ' · ${result.quarantined} quarantined' : ''}';
   }
 }
 
