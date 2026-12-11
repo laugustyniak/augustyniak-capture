@@ -683,12 +683,18 @@ class RecordingCard extends StatelessWidget {
             if (recording.routes.last.outcome case final RouteOutcome outcome)
               Builder(
                 builder: (BuildContext context) {
+                  // A Hermes task id is not a brief id: only a Command outcome
+                  // has anywhere to open.
                   final bool canOpen =
                       onOpenOutcome != null &&
+                      recording.routes.last.kind == RouteKind.command &&
                       (canOpenOutcome?.call(outcome) ?? true);
                   return Padding(
                     padding: const EdgeInsets.only(top: 5, left: 18),
-                    child: Row(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                    Row(
                       children: <Widget>[
                         Flexible(
                           child: InkWell(
@@ -697,7 +703,10 @@ class RecordingCard extends StatelessWidget {
                                 : null,
                             borderRadius: BorderRadius.circular(6),
                             child: Text(
-                              outcomeLineFor(outcome),
+                              outcomeLineFor(
+                                outcome,
+                                kind: recording.routes.last.kind,
+                              ),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: ConsoleText.micro.copyWith(
@@ -726,6 +735,13 @@ class RecordingCard extends StatelessWidget {
                             tooltip: 'Record a reply onto this capture',
                             onTap: reply,
                           ),
+                      ],
+                    ),
+                    if (outcome.summary case final String summary)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 3),
+                        child: OutcomeSummaryLine(summary: summary),
+                      ),
                       ],
                     ),
                   );
@@ -950,6 +966,8 @@ class _SuggestedRouteChip extends StatelessWidget {
   /// What the tap will do, in the words of the control it stands in for.
   String get label {
     final String verb = switch (action.kind) {
+      SuggestedRouteKind.command when action.delivers == RouteKind.hermes =>
+        'SEND TO HERMES',
       SuggestedRouteKind.command => 'SEND TO COMMAND',
       SuggestedRouteKind.file => 'SEND TO INBOX',
       SuggestedRouteKind.agent when action.ruleId != null =>

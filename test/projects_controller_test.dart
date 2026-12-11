@@ -69,6 +69,153 @@ void main() {
     },
   );
 
+  test(
+    'applySyncedProjects keeps this device\'s Hermes profile for a known id '
+    'and gives a new id none',
+    () async {
+      const Project mine = Project(
+        id: 'known',
+        name: 'Old name',
+        repoPath: '/work/known',
+        hermesProfile: 'research',
+      );
+      await repository.saveAll(<Project>[mine], activeProjectId: null);
+      final ProjectsController controller = ProjectsController(
+        repository: repository,
+      );
+      await controller.initialize();
+
+      await controller.applySyncedProjects(<Project>[
+        // A row from another machine that (against the contract) carries one.
+        mine.copyWith(name: 'New name', hermesProfile: 'elsewhere'),
+        const Project(
+          id: 'fresh',
+          name: 'Fresh',
+          repoPath: '/work/fresh',
+          hermesProfile: 'elsewhere',
+        ),
+      ]);
+
+      final Project known = controller.projects.firstWhere(
+        (Project p) => p.id == 'known',
+      );
+      expect(known.name, 'New name');
+      expect(known.hermesProfile, 'research');
+      expect(
+        controller.projects.firstWhere((Project p) => p.id == 'fresh')
+            .hermesProfile,
+        isNull,
+      );
+      // And it is what reached the disk.
+      expect(
+        (await repository.loadAll())
+            .firstWhere((Project p) => p.id == 'known')
+            .hermesProfile,
+        'research',
+      );
+    },
+  );
+
+  group('Hermes binding through the controller (#537)', () {
+    late ProjectsController controller;
+
+    setUp(() async {
+      controller = ProjectsController(repository: repository);
+      await controller.initialize();
+    });
+
+    test('create stores the profile', () async {
+      final Project created = await controller.create(
+        name: 'Acme',
+        repoPath: '/work/acme',
+        hermesProfile: '  research ',
+      );
+
+      expect(created.hermesProfile, 'research');
+      expect(created.isBoundToHermes, isTrue);
+      expect(
+        (await repository.loadAll()).single.hermesProfile,
+        'research',
+      );
+    });
+
+    test('a blank profile is no binding', () async {
+      final Project created = await controller.create(
+        name: 'Acme',
+        repoPath: '/work/acme',
+        hermesProfile: '   ',
+      );
+
+      expect(created.hermesProfile, isNull);
+    });
+
+    test('Command wins when both are given, and Hermes is cleared', () async {
+      final Project created = await controller.create(
+        name: 'Acme',
+        repoPath: '/work/acme',
+        commandHost: 'studio',
+        commandWorkspace: 'capture',
+        hermesProfile: 'research',
+      );
+
+      expect(created.isBoundToCommand, isTrue);
+      expect(created.hermesProfile, isNull);
+    });
+
+    test('binding Command clears Hermes and vice versa', () async {
+      final Project hermes = await controller.create(
+        name: 'Acme',
+        repoPath: '/work/acme',
+        hermesProfile: 'research',
+      );
+
+      await controller.update(
+        project: hermes,
+        name: hermes.name,
+        repoPath: hermes.repoPath,
+        commandHost: 'studio',
+        commandWorkspace: 'capture',
+        hermesProfile: hermes.hermesProfile,
+      );
+      final Project command = controller.projects.single;
+      expect(command.isBoundToCommand, isTrue);
+      expect(command.hermesProfile, isNull);
+
+      await controller.update(
+        project: command,
+        name: command.name,
+        repoPath: command.repoPath,
+        hermesProfile: 'research',
+      );
+      final Project back = controller.projects.single;
+      expect(back.hermesProfile, 'research');
+      expect(back.isBoundToCommand, isFalse);
+      expect(back.commandHost, isNull);
+    });
+
+    test('saving with a null profile clears it', () async {
+      final Project hermes = await controller.create(
+        name: 'Acme',
+        repoPath: '/work/acme',
+        hermesProfile: 'research',
+      );
+
+      await controller.update(
+        project: hermes,
+        name: hermes.name,
+        repoPath: hermes.repoPath,
+      );
+
+      expect(controller.projects.single.hermesProfile, isNull);
+      expect(
+        (await repository.loadAll()).single.toJson().containsKey(
+          'hermesProfile',
+        ),
+        isFalse,
+      );
+    });
+  });
+
   test('create, update, select and delete stay durable', () async {
     final ProjectsController controller = ProjectsController(
       repository: repository,

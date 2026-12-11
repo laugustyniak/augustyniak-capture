@@ -52,7 +52,16 @@ enum RouteKind {
   /// **Not `agent`**: that kind means a session this app opened. The cost is
   /// the one [command] and [assistant] accepted: an older build reading a row
   /// with this kind drops it, because [fromName] refuses to guess.
-  external;
+  external,
+
+  /// Created as a task on this machine's Hermes kanban board, for the profile
+  /// the project is bound to; Hermes' dispatcher then picks it up.
+  ///
+  /// **Not `command`**: that kind means a brief on the Command control plane.
+  /// Here the board is a local CLI and the outcome comes from `kanban show`.
+  /// The cost is the one [command] accepted: an older build reading a row
+  /// with this kind drops it, because [fromName] refuses to guess.
+  hermes;
 
   /// Null for an unrecognised name, which drops that one row on load.
   ///
@@ -116,13 +125,26 @@ enum CommandState {
 /// — and absent, too, on a delivery to a destination that cannot report back.
 /// `inbox.md` is a file; it has no state to fetch.
 class RouteOutcome {
-  const RouteOutcome({
+  RouteOutcome({
     required this.briefId,
     required this.state,
     required this.checkedAt,
     this.issues = const <int>[],
     this.prUrl,
-  });
+    String? summary,
+  }) : summary = _cappedSummary(summary);
+
+  /// The longest summary kept. It syncs with the route row and sits on a card.
+  static const int maxSummaryLength = 500;
+
+  static String? _cappedSummary(String? value) {
+    if (value == null) return null;
+    final String trimmed = value.trim();
+    if (trimmed.isEmpty) return null;
+    return trimmed.length > maxSummaryLength
+        ? trimmed.substring(0, maxSummaryLength)
+        : trimmed;
+  }
 
   /// What the control plane calls this brief, and the key every later poll uses.
   final String briefId;
@@ -133,6 +155,11 @@ class RouteOutcome {
   final List<int> issues;
 
   final String? prUrl;
+
+  /// What the agent last wrote about the task (Hermes' `latest_summary`).
+  /// Absent for a destination that has none, and the key stays out of the JSON
+  /// then. Synced with the route row, capped at [maxSummaryLength].
+  final String? summary;
 
   /// When this app last got an answer — **not** when the state changed.
   ///
@@ -146,12 +173,14 @@ class RouteOutcome {
     List<int>? issues,
     String? prUrl,
     DateTime? checkedAt,
+    String? summary,
   }) => RouteOutcome(
     briefId: briefId,
     state: state ?? this.state,
     issues: issues ?? this.issues,
     prUrl: prUrl ?? this.prUrl,
     checkedAt: checkedAt ?? this.checkedAt,
+    summary: summary ?? this.summary,
   );
 
   Map<String, dynamic> toJson() => <String, dynamic>{
@@ -160,6 +189,7 @@ class RouteOutcome {
     'checkedAt': checkedAt.toIso8601String(),
     if (issues.isNotEmpty) 'issues': issues,
     if (prUrl != null) 'prUrl': prUrl,
+    if (summary != null) 'summary': summary,
   };
 
   /// Null when the row cannot be trusted. The *record* survives that — only its
@@ -186,6 +216,7 @@ class RouteOutcome {
           ? issues.whereType<int>().toList(growable: false)
           : const <int>[],
       prUrl: prUrl is String && prUrl.trim().isNotEmpty ? prUrl.trim() : null,
+      summary: json['summary'] is String ? json['summary'] as String : null,
     );
   }
 }

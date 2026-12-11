@@ -784,7 +784,10 @@ class ZipCaptureArchive implements CaptureArchive {
         // Launch settings are device-local (see SyncRowCodec.project); an
         // archive made elsewhere must not decide how an agent is started here.
         merged.add(
-          incoming.copyWith(agentSettings: const <AgentKind, AgentSettings>{}),
+          incoming.copyWith(
+            agentSettings: const <AgentKind, AgentSettings>{},
+            clearHermesBinding: true,
+          ),
         );
         known.add(incoming.id);
         changed = true;

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../../../app/ui_kit.dart';
 import '../domain/capture_type.dart';
 import '../domain/recording.dart';
+import '../domain/route_record.dart';
 import '../domain/suggested_route.dart';
 import 'recording_editor.dart';
 import 'recordings_controller.dart';
@@ -62,6 +63,8 @@ class CaptureResultHeader extends StatelessWidget {
 
   static String routeLabelFor(SuggestedRouteAction action) =>
       switch (action.kind) {
+        SuggestedRouteKind.command when action.delivers == RouteKind.hermes =>
+          'Send to Hermes',
         SuggestedRouteKind.command => 'Send to Command',
         SuggestedRouteKind.file => 'Send to inbox',
         SuggestedRouteKind.agent when action.ruleId != null =>

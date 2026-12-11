@@ -8,6 +8,104 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('Project', () {
+    group('Hermes binding (#537)', () {
+      const Project plain = Project(
+        id: 'p1',
+        name: 'Acme',
+        repoPath: '/tmp/acme',
+      );
+
+      test('a project nobody binds serialises byte for byte as before', () {
+        final Map<String, dynamic> legacy = plain.toJson();
+
+        expect(legacy.containsKey('hermesProfile'), isFalse);
+        expect(plain.hermesProfile, isNull);
+        expect(plain.isBoundToHermes, isFalse);
+        expect(
+          jsonEncode(Project.fromJson(legacy).toJson()),
+          jsonEncode(legacy),
+        );
+      });
+
+      test('a profile round-trips and travels through copyWith', () {
+        final Project bound = plain.copyWith(hermesProfile: 'research');
+
+        final Project back = Project.fromJson(bound.toJson());
+
+        expect(bound.toJson()['hermesProfile'], 'research');
+        expect(back.hermesProfile, 'research');
+        expect(back.isBoundToHermes, isTrue);
+        // An unrelated edit keeps it.
+        expect(bound.copyWith(name: 'Renamed').hermesProfile, 'research');
+      });
+
+      test('clearHermesBinding removes the profile and its key', () {
+        final Project cleared = plain
+            .copyWith(hermesProfile: 'research')
+            .copyWith(clearHermesBinding: true);
+
+        expect(cleared.hermesProfile, isNull);
+        expect(cleared.isBoundToHermes, isFalse);
+        expect(cleared.toJson().containsKey('hermesProfile'), isFalse);
+      });
+
+      test('a blank stored profile reads as unbound', () {
+        final Project read = Project.fromJson(<String, dynamic>{
+          ...plain.toJson(),
+          'hermesProfile': '   ',
+        });
+
+        expect(read.hermesProfile, isNull);
+        expect(read.isBoundToHermes, isFalse);
+      });
+
+      test('only a profile name is a binding, never an option lookalike', () {
+        // The profile arrives from disk, and it ends up in argv: anything a
+        // parser could read as a flag is not a binding.
+        for (final String bad in <String>[
+          '',
+          '   ',
+          '--x',
+          '-h',
+          '--assignee',
+          'a b',
+          'a;b',
+          r'$(x)',
+          '../x',
+          '.hidden',
+          '_x',
+        ]) {
+          expect(
+            Project(
+              id: 'p1',
+              name: 'Acme',
+              repoPath: '/tmp/acme',
+              hermesProfile: bad,
+            ).isBoundToHermes,
+            isFalse,
+            reason: '"$bad"',
+          );
+        }
+        for (final String good in <String>[
+          'default',
+          'my-profile.2',
+          'Research_1',
+          ' default ',
+        ]) {
+          expect(
+            Project(
+              id: 'p1',
+              name: 'Acme',
+              repoPath: '/tmp/acme',
+              hermesProfile: good,
+            ).isBoundToHermes,
+            isTrue,
+            reason: '"$good"',
+          );
+        }
+      });
+    });
+
     test('JSON round-trip preserves launch context', () {
       const Project original = Project(
         id: 'augustyniak-capture',

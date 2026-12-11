@@ -419,6 +419,42 @@ void main() {
     expect(settings.additionalArgs, isEmpty);
   });
 
+  test('a project row never carries the Hermes profile (#537)', () {
+    final Map<String, Object?> row = SyncRowCodec.project(
+      const Project(
+        id: 'proj-1',
+        name: 'Capture',
+        repoPath: '/home/me/capture',
+        hermesProfile: 'research',
+      ),
+    )..['version'] = 1;
+
+    expect((row['payload'] as Map).containsKey('hermesProfile'), isFalse);
+    expect(SyncRowCodec.projectFromRow(row)!.hermesProfile, isNull);
+  });
+
+  test('a pulled project row\'s Hermes profile is ignored even when present', () {
+    final Map<String, Object?> row = SyncRowCodec.project(
+      const Project(id: 'proj-1', name: 'Capture', repoPath: '/home/me/capture'),
+    )..['version'] = 1;
+    (row['payload'] as Map<String, Object?>)['hermesProfile'] = 'elsewhere';
+
+    final Project? back = SyncRowCodec.projectFromRow(row);
+
+    expect(back, isNotNull);
+    expect(back!.hermesProfile, isNull);
+    expect(back.isBoundToHermes, isFalse);
+  });
+
+  test('editing the Hermes profile does not change the project row hash', () {
+    const Project a = Project(id: 'proj-1', name: 'Capture', repoPath: '/r');
+    final Project b = a.copyWith(hermesProfile: 'research');
+    expect(
+      SyncRowCodec.hash(SyncRowCodec.project(b)),
+      SyncRowCodec.hash(SyncRowCodec.project(a)),
+    );
+  });
+
   test('editing launch settings does not change the project row hash', () {
     const Project a = Project(id: 'proj-1', name: 'Capture', repoPath: '/r');
     final Project b = a.copyWith(

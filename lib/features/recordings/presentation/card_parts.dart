@@ -384,8 +384,16 @@ IconData typeIconFor(CaptureType type) => switch (type) {
 /// the line says so — "nobody has looked lately" and "nothing has happened"
 /// are different facts and the whole reason a failed refresh keeps the previous
 /// answer instead of clearing it.
-String outcomeLineFor(RouteOutcome outcome) {
-  final StringBuffer buffer = StringBuffer(commandStateLabel(outcome.state));
+///
+/// [kind] words the one state whose meaning depends on the destination: a
+/// Hermes task that is `submitted` is already on the board, ready, and waiting
+/// for the dispatcher to claim it — derived here, never stored.
+String outcomeLineFor(RouteOutcome outcome, {RouteKind? kind}) {
+  final StringBuffer buffer = StringBuffer(
+    kind == RouteKind.hermes && outcome.state == CommandState.submitted
+        ? 'READY · waiting for Hermes'
+        : commandStateLabel(outcome.state),
+  );
   if (outcome.issues.isNotEmpty) {
     final String numbers = outcome.issues
         .take(3)
@@ -410,3 +418,20 @@ String commandStateLabel(CommandState state) => switch (state) {
   CommandState.blocked => 'BLOCKED',
   CommandState.needsReview => 'NEEDS REVIEW',
 };
+
+/// What the agent last wrote about a delivered task, as one quiet line under
+/// the outcome. Not a widget with a `const` constructor: it paints a palette
+/// colour.
+class OutcomeSummaryLine extends StatelessWidget {
+  OutcomeSummaryLine({super.key, required this.summary});
+
+  final String summary;
+
+  @override
+  Widget build(BuildContext context) => Text(
+    summary,
+    maxLines: 1,
+    overflow: TextOverflow.ellipsis,
+    style: ConsoleText.micro.copyWith(color: Console.muted),
+  );
+}

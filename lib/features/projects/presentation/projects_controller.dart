@@ -81,6 +81,7 @@ class ProjectsController extends ChangeNotifier {
         const <AgentKind, AgentSettings>{},
     String? commandHost,
     String? commandWorkspace,
+    String? hermesProfile,
   }) async {
     final Project project = _bind(
       Project(
@@ -94,6 +95,7 @@ class ProjectsController extends ChangeNotifier {
       ),
       host: commandHost,
       workspace: commandWorkspace,
+      hermesProfile: hermesProfile,
       previous: null,
     );
     final String nextActive = _activeProjectId ?? project.id;
@@ -111,6 +113,7 @@ class ProjectsController extends ChangeNotifier {
     Map<AgentKind, AgentSettings>? agentSettings,
     String? commandHost,
     String? commandWorkspace,
+    String? hermesProfile,
   }) async {
     if (!_projects.any((Project item) => item.id == project.id)) {
       throw StateError('Project ${project.id} no longer exists.');
@@ -129,6 +132,7 @@ class ProjectsController extends ChangeNotifier {
       ),
       host: commandHost,
       workspace: commandWorkspace,
+      hermesProfile: hermesProfile,
       previous: project,
     );
     await _save(
@@ -150,17 +154,26 @@ class ProjectsController extends ChangeNotifier {
     Project project, {
     required String? host,
     required String? workspace,
+    required String? hermesProfile,
     required Project? previous,
   }) {
     final String? boundHost = _optional(host);
     final String? boundWorkspace = _optional(workspace);
     if (boundHost == null || boundWorkspace == null) {
-      return project.copyWith(clearCommandBinding: true);
+      // Command wins when both are given; without it, Hermes may bind. A null
+      // profile clears it, so the caller passes the current one to keep it.
+      final String? profile = _optional(hermesProfile);
+      return project.copyWith(
+        clearCommandBinding: true,
+        hermesProfile: profile,
+        clearHermesBinding: profile == null,
+      );
     }
     final bool unchanged =
         previous?.commandHost == boundHost &&
         previous?.commandWorkspace == boundWorkspace;
     return project.copyWith(
+      clearHermesBinding: true,
       commandHost: boundHost,
       commandWorkspace: boundWorkspace,
       commandBoundAt: unchanged ? previous?.commandBoundAt : DateTime.now(),
@@ -208,6 +221,8 @@ class ProjectsController extends ChangeNotifier {
       // project keeps this device's own and a new one starts with none.
       byId[p.id] = p.copyWith(
         agentSettings: mine?.agentSettings ?? const <AgentKind, AgentSettings>{},
+        hermesProfile: mine?.hermesProfile,
+        clearHermesBinding: mine?.hermesProfile == null,
       );
     }
     await _save(byId.values.toList(), activeProjectId: _activeProjectId);

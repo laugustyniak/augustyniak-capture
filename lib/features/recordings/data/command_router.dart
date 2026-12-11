@@ -159,11 +159,17 @@ class ProjectCaptureRouter implements CaptureRouter {
   const ProjectCaptureRouter({
     required CaptureRouter command,
     required CaptureRouter fallback,
+    CaptureRouter hermes = const DisabledCaptureRouter(),
     this.commandCategories = defaultCommandCategories,
   }) : _command = command,
+       _hermes = hermes,
        _fallback = fallback;
 
   final CaptureRouter _command;
+
+  /// The Hermes board, consulted after Command: a project bound to both goes
+  /// to Command.
+  final CaptureRouter _hermes;
   final CaptureRouter _fallback;
 
   /// What the control plane is for. Deliberately a set rather than a hard-coded
@@ -173,22 +179,25 @@ class ProjectCaptureRouter implements CaptureRouter {
 
   @override
   bool canRoute(String? projectId) =>
-      _command.canRoute(projectId) || _fallback.canRoute(projectId);
+      _command.canRoute(projectId) ||
+      _hermes.canRoute(projectId) ||
+      _fallback.canRoute(projectId);
 
-  bool _toCommand(RoutedCapture capture) =>
-      capture.category != null &&
-      commandCategories.contains(capture.category) &&
-      _command.canRoute(capture.projectId);
-
-  @override
-  RouteKind? resolvedKind(RoutedCapture capture) => _toCommand(capture)
-      ? _command.resolvedKind(capture)
-      : _fallback.resolvedKind(capture);
-
-  @override
-  Future<RouteRecord> route(RoutedCapture capture) {
-    return _toCommand(capture)
-        ? _command.route(capture)
-        : _fallback.route(capture);
+  /// The destination for [capture]: Command, then Hermes, for work an agent is
+  /// meant to execute; the inbox for everything else.
+  CaptureRouter _destination(RoutedCapture capture) {
+    final bool forAgent =
+        capture.category != null && commandCategories.contains(capture.category);
+    if (forAgent && _command.canRoute(capture.projectId)) return _command;
+    if (forAgent && _hermes.canRoute(capture.projectId)) return _hermes;
+    return _fallback;
   }
+
+  @override
+  RouteKind? resolvedKind(RoutedCapture capture) =>
+      _destination(capture).resolvedKind(capture);
+
+  @override
+  Future<RouteRecord> route(RoutedCapture capture) =>
+      _destination(capture).route(capture);
 }

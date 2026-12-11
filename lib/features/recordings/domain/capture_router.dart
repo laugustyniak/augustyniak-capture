@@ -13,11 +13,13 @@ class RoutedCapture {
     required this.body,
     required this.capturedAt,
     required this.type,
+    this.rawTitle,
     this.summary,
     this.instruction,
     this.category,
     this.tags = const <String>[],
     this.sourceFiles = const <String>[],
+    this.deliveries = 0,
   });
 
   /// The capture's own id.
@@ -47,6 +49,19 @@ class RoutedCapture {
   /// the card's fallback name when it does not. A destination must never have
   /// to reimplement that cascade.
   final String title;
+
+  /// The capture's own title, before [title]'s fallback cascade — null or
+  /// blank when it has none. A destination with a title of its own to fill
+  /// (a task board) wants to tell "named by the user or the model" from "a
+  /// generated `Voice note · 17:09` label".
+  final String? rawTitle;
+
+  /// How many times this capture was already delivered (its routes so far).
+  ///
+  /// Zero for the first send and for every retry of it, since a failed
+  /// delivery appends no route. A destination that deduplicates by key uses it
+  /// to tell "the same send, again" from "a follow-up after REPLY".
+  final int deliveries;
 
   /// The processor output: transcript, OCR text, or the note body.
   final String body;

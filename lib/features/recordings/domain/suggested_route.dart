@@ -1,3 +1,5 @@
+import 'route_record.dart';
+
 /// Where enrichment thinks a capture should go next.
 ///
 /// The three delivery kinds mirror `RouteKind` (`file`, `command`, `agent`),
@@ -125,6 +127,7 @@ class SuggestedRouteAction {
     this.agentLabel,
     this.agentId,
     this.ruleId,
+    this.delivers,
   });
 
   /// Never [SuggestedRouteKind.none].
@@ -140,4 +143,9 @@ class SuggestedRouteAction {
 
   /// The Switchboard rule behind the suggestion, null for the model's own.
   final String? ruleId;
+
+  /// The destination accepting this suggestion would really deliver to, for a
+  /// [SuggestedRouteKind.command] suggestion — [RouteKind.hermes] when the
+  /// project's control plane is Hermes, so the label can say so. Never stored.
+  final RouteKind? delivers;
 }

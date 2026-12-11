@@ -118,8 +118,14 @@ import '../domain/camera_capture.dart';
 import '../domain/screenshot_taker.dart';
 import '../data/plugin_capture_sender.dart';
 import '../data/project_agent_handoff.dart';
+import '../../projects/data/executable_resolver.dart';
+import '../../projects/data/process_runner.dart';
 import '../data/command_router.dart';
+import '../data/hermes_cli_status_client.dart';
+import '../data/hermes_router.dart';
 import '../data/project_inbox_router.dart';
+import '../domain/capture_router.dart';
+import '../domain/hermes_status_client.dart';
 import '../data/recordings_repository.dart';
 import '../data/android_camera_capture.dart';
 import '../data/linux_camera_capture.dart';
@@ -318,6 +324,13 @@ class _RecordingsPageState extends State<RecordingsPage>
   late final WindowPresenter windowPresenter = _buildWindowPresenter();
   late final BackupCoordinator backup;
   late final Listenable listenable;
+
+  /// Whether `hermes` is on this machine. Found asynchronously in
+  /// `_bootstrap()`, after the controller exists, so the router reads it live
+  /// and the page listens: the destination appears once it resolves.
+  final ValueNotifier<bool> _hermesAvailable = ValueNotifier<bool>(false);
+  final bool _hermesSupported = Platform.isLinux || Platform.isMacOS;
+  final ExecutableResolver _hermesExecutables = PathExecutableResolver();
 
   int navigationIndex = queueIndex;
   String? storagePath;
@@ -560,8 +573,23 @@ class _RecordingsPageState extends State<RecordingsPage>
           // delivery without rebuilding the page.
           client: settings.commandClient,
         ),
+        // Desktop only: `hermes` is a local CLI. Elsewhere it is Disabled.
+        hermes: _hermesSupported
+            ? HermesRouter(
+                projectById: _projectById,
+                runner: const SystemProcessRunner(),
+                executables: _hermesExecutables,
+                available: () => _hermesAvailable.value,
+              )
+            : const DisabledCaptureRouter(),
         fallback: ProjectInboxRouter(projectById: _projectById),
       ),
+      hermesStatusClient: _hermesSupported
+          ? HermesCliStatusClient(
+              runner: const SystemProcessRunner(),
+              executables: _hermesExecutables,
+            )
+          : const DisabledHermesStatusClient(),
       // Proposes the next step for each enriched capture and logs why; the
       // card only suggests it, nothing launches (`docs/plans/2026-11-22-switchboard.md`).
       capturePolicy: const RuleTableCapturePolicy(
@@ -770,6 +798,7 @@ class _RecordingsPageState extends State<RecordingsPage>
       // all six tabs four times a second.
       timer,
       momentum,
+      _hermesAvailable,
     ]);
     _bootstrap();
   }
@@ -936,7 +965,17 @@ class _RecordingsPageState extends State<RecordingsPage>
     }
   }
 
+  /// Looks for `hermes` once. Best-effort: a failed lookup leaves the
+  /// destination out, which is how an install without Hermes already looks.
+  Future<void> _resolveHermes() async {
+    try {
+      final bool found = await _hermesExecutables.resolve('hermes') != null;
+      if (mounted) _hermesAvailable.value = found;
+    } catch (_) {}
+  }
+
   Future<void> _bootstrap() async {
+    if (_hermesSupported) unawaited(_resolveHermes());
     await logs.initialize();
     // Best-effort and unrelated to everything else here: a Supabase sync
     // run reads `_appVersion` through a resolver, so a plugin that never
@@ -1436,6 +1475,7 @@ class _RecordingsPageState extends State<RecordingsPage>
     _decisionTimer?.cancel();
     settings.removeListener(_applySettings);
     projects.removeListener(_applyActiveProject);
+    _hermesAvailable.dispose();
     // The OS keeps a registration until it is told otherwise. This cannot be
     // awaited here, so the coordinator sets its `_disposed` flag synchronously
     // and refuses presses landing in the gap before the unregister completes.
@@ -1682,6 +1722,7 @@ class _RecordingsPageState extends State<RecordingsPage>
                                     // an address edited in Config reaches the
                                     // next binding without rebuilding the tab.
                                     commandClient: settings.commandClient,
+                                    hermesAvailable: _hermesAvailable.value,
                                     onNavigateToQueue: (String projectId) {
                                       setState(() {
                                         activeQueueProjectFilterId = projectId;

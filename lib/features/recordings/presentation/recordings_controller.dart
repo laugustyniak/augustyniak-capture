@@ -86,6 +86,7 @@ import '../domain/screenshot_taker.dart';
 import '../domain/upload_grouping.dart';
 import '../domain/recording_revision.dart';
 import '../domain/recording_tag.dart';
+import '../domain/hermes_status_client.dart';
 import '../domain/route_record.dart';
 import '../domain/agent_decision.dart';
 import '../domain/recording_version.dart';
@@ -147,6 +148,7 @@ class RecordingsController extends ChangeNotifier {
     GamificationController? gamificationController,
     ClosureLog closureLog = const NoopClosureLog(),
     CommandClient commandClient = const DisabledCommandClient(),
+    HermesStatusClient hermesStatusClient = const DisabledHermesStatusClient(),
     String? Function()? commandBaseUrl,
     OutcomeNotifier outcomeNotifier = const NoopOutcomeNotifier(),
     OutcomeSpeaker outcomeSpeaker = const UnavailableOutcomeSpeaker(),
@@ -205,6 +207,7 @@ class RecordingsController extends ChangeNotifier {
        _editSyncDelay = editSyncDelay,
        _repository = repository,
        _commandClient = commandClient,
+       _hermesStatusClient = hermesStatusClient,
        _commandBaseUrl = commandBaseUrl,
        _outcomeNotifier = outcomeNotifier,
        _outcomeSpeaker = outcomeSpeaker,
@@ -351,6 +354,10 @@ class RecordingsController extends ChangeNotifier {
   /// "not configured" and [refreshCommandOutcomes] then does nothing, which is
   /// the state of every install with no control plane.
   final CommandClient _commandClient;
+
+  /// Reads back a Hermes task. Disabled by default, which makes
+  /// [refreshCommandOutcomes] leave Hermes routes alone.
+  final HermesStatusClient _hermesStatusClient;
 
   /// Briefs the control plane has said it no longer knows.
   ///
@@ -4281,10 +4288,15 @@ class RecordingsController extends ChangeNotifier {
         return const DecisionOutcome.applied();
       case AgentDecisionAction.routeFile:
       case AgentDecisionAction.routeCommand:
-        final RouteKind want = d.action == AgentDecisionAction.routeFile
-            ? RouteKind.file
-            : RouteKind.command;
-        if (_captureRouter.resolvedKind(_routedCapture(recording)) != want) {
+        // `routeCommand` means the project's agent control plane, which is
+        // Hermes for a Hermes-bound project.
+        final RouteKind? resolved = _captureRouter.resolvedKind(
+          _routedCapture(recording),
+        );
+        final bool ok = d.action == AgentDecisionAction.routeFile
+            ? resolved == RouteKind.file
+            : resolved == RouteKind.command || resolved == RouteKind.hermes;
+        if (!ok) {
           return const DecisionOutcome.rejected('kind unavailable');
         }
         final String? error = await _deliverAndClose(recording.id, by: d);
@@ -4321,11 +4333,22 @@ class RecordingsController extends ChangeNotifier {
         suggestion != null &&
         suggestion.auto &&
         suggestion.ruleId != null &&
-        suggestion.kind.name == record.kind.name;
+        suggestion.kind == _suggestedKindFor(record.kind);
     return record.withDecision(
       _agentDecision(followed ? suggestion.ruleId! : 'agent', d),
     );
   }
+
+  /// The suggestion kind that proposes delivering as [kind], or null for a
+  /// kind no suggestion names. Hermes is a Command-shaped destination — the
+  /// project's agent control plane — so it reuses [SuggestedRouteKind.command]
+  /// rather than adding a value an older build could not read.
+  static SuggestedRouteKind? _suggestedKindFor(RouteKind? kind) => switch (kind) {
+    RouteKind.file => SuggestedRouteKind.file,
+    RouteKind.command || RouteKind.hermes => SuggestedRouteKind.command,
+    RouteKind.agent => SuggestedRouteKind.agent,
+    _ => null,
+  };
 
   /// The destinations a suggestion for [recording] may name: what [route] would
   /// really do for it right now (one kind, never both file and Command), plus
@@ -4336,10 +4359,7 @@ class RecordingsController extends ChangeNotifier {
       _routedCapture(recording),
     );
     return <SuggestedRouteKind>[
-      if (resolved == RouteKind.command)
-        SuggestedRouteKind.command
-      else if (resolved == RouteKind.file)
-        SuggestedRouteKind.file,
+      if (_suggestedKindFor(resolved) case final SuggestedRouteKind kind) kind,
       if (canHandoff(recording)) SuggestedRouteKind.agent,
     ];
   }
@@ -4375,6 +4395,9 @@ class RecordingsController extends ChangeNotifier {
       agentLabel: agent?.label,
       agentId: agent?.id,
       ruleId: suggestion.ruleId,
+      delivers: suggestion.kind == SuggestedRouteKind.command
+          ? _captureRouter.resolvedKind(_routedCapture(recording))
+          : null,
     );
   }
 
@@ -4474,6 +4497,8 @@ class RecordingsController extends ChangeNotifier {
     // Resolved here so a destination never has to reimplement the card's
     // fallback cascade — and never writes a uuid as a heading.
     title: displayNameFor(recording),
+    rawTitle: recording.title,
+    deliveries: recording.routes.length,
     body: recording.transcript ?? '',
     sourceFiles: <String>[
       for (final CaptureSegment segment in recording.segments) segment.filePath,
@@ -4814,20 +4839,51 @@ class RecordingsController extends ChangeNotifier {
             : null;
         final RouteOutcome? known = route?.outcome;
         if (route == null || known == null) continue;
-        if (route.kind != RouteKind.command) continue;
+        final bool hermes = route.kind == RouteKind.hermes;
+        if (route.kind != RouteKind.command && !hermes) continue;
+        // A finished Hermes task cannot become unfinished: stop asking.
+        if (hermes && known.state == CommandState.done) continue;
         if (_abandonedBriefs.contains(known.briefId)) continue;
 
-        final CommandBriefStatus status;
+        final RouteOutcome next;
         try {
-          status = await _commandClient.briefStatus(known.briefId);
+          if (hermes) {
+            final HermesTaskStatus status = await _hermesStatusClient.status(
+              known.briefId,
+            );
+            next = known.copyWith(
+              state: status.state ?? known.state,
+              // An absent summary does not blank one already known.
+              summary: status.summary,
+              checkedAt: DateTime.now(),
+            );
+          } else {
+            final CommandBriefStatus status = await _commandClient.briefStatus(
+              known.briefId,
+            );
+            next = known.copyWith(
+              // A state this build cannot read keeps the one it had: the poll
+              // is a cache refresh, and a newer label must not blank out a
+              // known answer.
+              state: status.state ?? known.state,
+              issues: status.issues.isEmpty ? known.issues : status.issues,
+              prUrl: status.prUrl ?? known.prUrl,
+              checkedAt: DateTime.now(),
+            );
+          }
         } on CommandBriefGoneException catch (error) {
           // The one failure that will not come right by waiting.
           _abandonedBriefs.add(known.briefId);
           _logSink.log('$error', level: LogLevel.warn, recordingId: id);
           continue;
+        } on HermesTaskGoneException catch (error) {
+          _abandonedBriefs.add(known.briefId);
+          _logSink.log('$error', level: LogLevel.warn, recordingId: id);
+          continue;
         } catch (exception) {
           _logSink.log(
-            'Could not refresh the Command outcome: $exception',
+            'Could not refresh the ${hermes ? 'Hermes' : 'Command'} outcome: '
+            '$exception',
             level: LogLevel.warn,
             recordingId: id,
           );
@@ -4835,14 +4891,16 @@ class RecordingsController extends ChangeNotifier {
         }
         if (_disposed) return updated;
 
-        final RouteOutcome next = known.copyWith(
-          // A state this build cannot read keeps the one it had: the poll is a
-          // cache refresh, and a newer label must not blank out a known answer.
-          state: status.state ?? known.state,
-          issues: status.issues.isEmpty ? known.issues : status.issues,
-          prUrl: status.prUrl ?? known.prUrl,
-          checkedAt: DateTime.now(),
-        );
+        // The request awaited: the capture may have been routed again or
+        // deleted meanwhile. The answer belongs to the delivery it was asked
+        // about and to no other.
+        final RouteRecord? latest = _recordingOrNull(id)?.routes.lastOrNull;
+        if (latest == null ||
+            latest.kind != route.kind ||
+            latest.outcome?.briefId != known.briefId) {
+          continue;
+        }
+
         updated++;
         await _update(
           id,
@@ -4962,7 +5020,7 @@ class RecordingsController extends ChangeNotifier {
       return true;
     } catch (exception) {
       _logSink.log(
-        'Could not read the Command outcome aloud: $exception',
+        'Could not read the outcome aloud: $exception',
         level: LogLevel.warn,
         recordingId: id,
       );
@@ -6490,7 +6548,7 @@ class RecordingsController extends ChangeNotifier {
     if (suggestion == null ||
         !suggestion.auto ||
         suggestion.ruleId == null ||
-        suggestion.kind.name != record.kind.name) {
+        suggestion.kind != _suggestedKindFor(record.kind)) {
       return record;
     }
     return record.withDecision(
@@ -6718,7 +6776,8 @@ class RecordingsController extends ChangeNotifier {
       // it — a separate kind here would split one habit across two bars.
       RouteKind.agent ||
       RouteKind.command ||
-      RouteKind.assistant => ClosureKind.handoff,
+      RouteKind.assistant ||
+      RouteKind.hermes => ClosureKind.handoff,
       RouteKind.external => ClosureKind.agent,
     };
   }

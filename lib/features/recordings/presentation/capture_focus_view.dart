@@ -15,6 +15,7 @@ import '../domain/capture_type.dart';
 import '../domain/agent_artifact.dart';
 import '../domain/note_vault.dart';
 import '../domain/recording.dart';
+import '../domain/route_record.dart';
 import '../domain/recording_revision.dart';
 import 'audio_waveform_visualizer.dart';
 import 'agent_artifact_viewer_modal.dart';
@@ -461,6 +462,7 @@ class _FocusBody extends StatelessWidget {
                         ),
                       ],
                     ),
+                    _RouteOutcomeBlock(route: recording.routes.last),
                     const SizedBox(height: 10),
                   ],
                   VerificationLine(recording: recording, costUsd: costUsd),
@@ -1559,6 +1561,7 @@ class _CaptureDetailPanelState extends State<CaptureDetailPanel> {
             ),
           ],
         ),
+        _RouteOutcomeBlock(route: recording.routes.last),
       ],
       if (CaptureThread.appliesTo(
         CaptureThread.entriesFor(recording, revisions),
@@ -2611,5 +2614,38 @@ class _PanelMeta extends StatelessWidget {
       RecordingStatus.completed =>
         recording.category == null ? 'ready' : 'enriched',
     };
+  }
+}
+
+/// The latest delivery's outcome line and the agent's summary, under its
+/// target in the detail panel. Nothing when the destination reports nothing.
+class _RouteOutcomeBlock extends StatelessWidget {
+  _RouteOutcomeBlock({required this.route});
+
+  final RouteRecord route;
+
+  @override
+  Widget build(BuildContext context) {
+    final RouteOutcome? outcome = route.outcome;
+    if (outcome == null) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 5, left: 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            outcomeLineFor(outcome, kind: route.kind),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: ConsoleText.micro.copyWith(color: Console.mutedSoft),
+          ),
+          if (outcome.summary case final String summary)
+            Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: OutcomeSummaryLine(summary: summary),
+            ),
+        ],
+      ),
+    );
   }
 }
