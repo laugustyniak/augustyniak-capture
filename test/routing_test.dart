@@ -1,12 +1,17 @@
 import 'dart:io';
 
+import 'package:augustyniak_capture/features/momentum/domain/closure_event.dart';
+import 'package:augustyniak_capture/features/projects/data/executable_resolver.dart';
+import 'package:augustyniak_capture/features/projects/data/process_runner.dart';
 import 'package:augustyniak_capture/features/projects/domain/project.dart';
+import 'package:augustyniak_capture/features/recordings/data/hermes_router.dart';
 import 'package:augustyniak_capture/features/recordings/data/project_inbox_router.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_category.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_router.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_type.dart';
 import 'package:augustyniak_capture/features/recordings/domain/recording.dart';
 import 'package:augustyniak_capture/features/recordings/domain/route_record.dart';
+import 'package:augustyniak_capture/features/recordings/domain/suggested_route.dart';
 import 'package:augustyniak_capture/features/recordings/presentation/recordings_controller.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -14,6 +19,52 @@ import 'support/harness.dart';
 
 /// Fails every delivery, to prove that a capture whose routing threw is left
 /// exactly as it was rather than closed on a promise nothing kept.
+/// Plays the `hermes` CLI: `create` answers a task id, or fails when told to.
+class _HermesRunner implements ProcessRunner {
+  _HermesRunner({this.fail = false});
+
+  final bool fail;
+  final List<List<String>> calls = <List<String>>[];
+
+  @override
+  Future<CommandResult> run(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+  }) async {
+    calls.add(List<String>.of(arguments));
+    if (fail) {
+      return const CommandResult(
+        exitCode: 1,
+        stdout: '',
+        stderr: 'kanban unavailable',
+      );
+    }
+    return const CommandResult(
+      exitCode: 0,
+      stdout: '{"id":"t_00000001"}',
+      stderr: '',
+    );
+  }
+}
+
+class _Hermes implements ExecutableResolver {
+  const _Hermes();
+
+  @override
+  Future<String?> resolve(String name) async => '/opt/fake/bin/$name';
+}
+
+class _Closures implements ClosureLog {
+  final List<ClosureEvent> appended = <ClosureEvent>[];
+
+  @override
+  Future<List<ClosureEvent>> load() async => const <ClosureEvent>[];
+
+  @override
+  Future<void> append(ClosureEvent event) async => appended.add(event);
+}
+
 class _FailingRouter implements CaptureRouter {
   const _FailingRouter();
 
@@ -226,5 +277,170 @@ void main() {
     // and only one of them is the user's problem to fix.
     expect(controller.error, contains('Project repository not found'));
     expect(controller.recordings.single.isProcessedByUser, isFalse);
+  });
+  group('Hermes (#537)', () {
+    HermesRouter hermesFor(_HermesRunner runner) => HermesRouter(
+      projectById: (String id) => id == 'p1'
+          ? Project(
+              id: 'p1',
+              name: 'Acme',
+              repoPath: repo.path,
+              hermesProfile: 'default',
+            )
+          : null,
+      runner: runner,
+      executables: const _Hermes(),
+      available: () => true,
+    );
+
+    test('a failed create sets the error and leaves the capture open',
+        () async {
+      final _HermesRunner runner = _HermesRunner(fail: true);
+      final RecordingsController controller = await buildRecordingsController(
+        appDir,
+        seed: <Recording>[
+          makeRecording(
+            id: 'r1',
+            projectId: 'p1',
+            title: 'Ship it',
+            category: CaptureCategory.agentTask,
+          ),
+        ],
+        captureRouter: hermesFor(runner),
+      );
+
+      await controller.route('r1');
+
+      expect(runner.calls, hasLength(1));
+      expect(controller.error, contains('kanban unavailable'));
+      final Recording item = controller.recordings.single;
+      expect(item.routes, isEmpty);
+      expect(item.isProcessedByUser, isFalse);
+    });
+
+    test('routing records a hermes delivery and closes the capture', () async {
+      final RecordingsController controller = await buildRecordingsController(
+        appDir,
+        seed: <Recording>[
+          makeRecording(
+            id: 'r1',
+            projectId: 'p1',
+            title: 'Ship it',
+            category: CaptureCategory.agentTask,
+          ),
+        ],
+        captureRouter: hermesFor(_HermesRunner()),
+      );
+
+      await controller.route('r1');
+
+      final Recording item = controller.recordings.single;
+      expect(item.routes.single.kind, RouteKind.hermes);
+      expect(item.routes.single.outcome?.briefId, 't_00000001');
+      expect(item.isProcessedByUser, isTrue);
+    });
+
+    test('an untitled multiline capture reaches the CLI with its first line '
+        'as the title', () async {
+      final _HermesRunner runner = _HermesRunner();
+      final RecordingsController controller = await buildRecordingsController(
+        appDir,
+        seed: <Recording>[
+          makeRecording(
+            id: 'r1',
+            projectId: 'p1',
+            transcript: 'Fix the flaky upload test\nthen rerun CI twice',
+            category: CaptureCategory.agentTask,
+          ),
+        ],
+        captureRouter: hermesFor(runner),
+      );
+
+      await controller.route('r1');
+
+      expect(runner.calls.single[2], 'Fix the flaky upload test');
+    });
+
+    test('a hermes-resolved capture is offered as the command destination',
+        () async {
+      final RecordingsController controller = await buildRecordingsController(
+        appDir,
+        seed: <Recording>[
+          makeRecording(
+            id: 'r1',
+            projectId: 'p1',
+            category: CaptureCategory.agentTask,
+            suggestedRoute: const SuggestedRoute(
+              kind: SuggestedRouteKind.command,
+              reason: 'an agent should do this',
+              ruleId: 'R10',
+            ),
+          ),
+        ],
+        captureRouter: hermesFor(_HermesRunner()),
+      );
+      final Recording item = controller.recordings.single;
+
+      expect(controller.availableRouteKinds(item), <SuggestedRouteKind>[
+        SuggestedRouteKind.command,
+      ]);
+      final SuggestedRouteAction? action = controller.suggestedRouteAction(
+        item,
+      );
+      expect(action, isNotNull);
+      expect(action!.kind, SuggestedRouteKind.command);
+      expect(action.delivers, RouteKind.hermes);
+    });
+
+    test('accepting the suggestion on a hermes route stamps its rule',
+        () async {
+      final RecordingsController controller = await buildRecordingsController(
+        appDir,
+        seed: <Recording>[
+          makeRecording(
+            id: 'r1',
+            projectId: 'p1',
+            category: CaptureCategory.agentTask,
+            suggestedRoute: const SuggestedRoute(
+              kind: SuggestedRouteKind.command,
+              reason: 'an agent should do this',
+              ruleId: 'R10',
+            ),
+          ),
+        ],
+        captureRouter: hermesFor(_HermesRunner()),
+      );
+
+      await controller.route('r1');
+
+      final RouteRecord route = controller.recordings.single.routes.single;
+      expect(route.kind, RouteKind.hermes);
+      expect(route.decision?.ruleId, 'R10');
+    });
+
+    test('closing a hermes-routed capture counts as a handoff', () async {
+      final _Closures closures = _Closures();
+      final RecordingsController controller = await buildRecordingsController(
+        appDir,
+        seed: <Recording>[
+          makeRecording(
+            id: 'r1',
+            projectId: 'p1',
+            routes: <RouteRecord>[
+              RouteRecord(
+                at: DateTime.utc(2026, 12, 11),
+                kind: RouteKind.hermes,
+                target: 'hermes · default · t_00000001',
+              ),
+            ],
+          ),
+        ],
+        closureLog: closures,
+      );
+
+      await controller.toggleProcessed('r1');
+
+      expect(closures.appended.single.kind, ClosureKind.handoff);
+    });
   });
 }

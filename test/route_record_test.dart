@@ -240,4 +240,94 @@ void main() {
       isNull,
     );
   });
+  // --- #537: hermes kind and the optional outcome summary ------------------
+
+  test('a hermes route round-trips and an older build drops only that row', () {
+    final RouteRecord record = RouteRecord(
+      at: DateTime.utc(2026, 12, 11, 9),
+      kind: RouteKind.hermes,
+      target: 'hermes · default · t_ab12cd34',
+    );
+
+    final RouteRecord? back = RouteRecord.fromJson(record.toJson());
+
+    expect(back?.kind, RouteKind.hermes);
+    expect(back?.target, 'hermes · default · t_ab12cd34');
+    expect(record.toJson()['kind'], 'hermes');
+    expect(RouteKind.fromName('hermes'), RouteKind.hermes);
+    // The stated cost of a new kind, same as command/assistant/external: a
+    // build that predates it cannot name the kind and drops the row.
+    expect(RouteKind.fromName('hermess'), isNull);
+  });
+
+  Map<String, dynamic> outcomeJson({Object? summary}) => <String, dynamic>{
+    'briefId': 't_1',
+    'state': 'submitted',
+    'checkedAt': '2026-12-11T09:00:00.000Z',
+    'summary': ?summary,
+  };
+
+  test('an outcome summary round-trips and survives copyWith', () {
+    final RouteOutcome outcome = RouteOutcome.fromJson(
+      outcomeJson(summary: 'Parser split done'),
+    )!;
+
+    expect(outcome.summary, 'Parser split done');
+    expect(outcome.toJson()['summary'], 'Parser split done');
+    expect(
+      outcome.copyWith(state: CommandState.done).summary,
+      'Parser split done',
+    );
+    expect(outcome.copyWith(summary: 'Newer').summary, 'Newer');
+  });
+
+  test('legacy outcome JSON serialises byte for byte and gains no summary', () {
+    final Map<String, dynamic> legacy = outcomeJson();
+
+    final RouteOutcome outcome = RouteOutcome.fromJson(legacy)!;
+
+    expect(outcome.summary, isNull);
+    expect(jsonEncode(outcome.toJson()), jsonEncode(legacy));
+    expect(outcome.toJson().containsKey('summary'), isFalse);
+  });
+
+  test('a blank or mistyped summary reads as absent', () {
+    for (final Object bad in <Object>['', '   ', 7, true]) {
+      final RouteOutcome? outcome = RouteOutcome.fromJson(
+        outcomeJson(summary: bad),
+      );
+      expect(outcome, isNotNull, reason: '$bad');
+      expect(outcome!.summary, isNull, reason: '$bad');
+      expect(outcome.toJson().containsKey('summary'), isFalse, reason: '$bad');
+    }
+  });
+
+  test('a summary is capped at 500 characters', () {
+    final RouteOutcome fromJson = RouteOutcome.fromJson(
+      outcomeJson(summary: 'x' * 800),
+    )!;
+    expect(fromJson.summary, hasLength(500));
+
+    final RouteOutcome copied = fromJson.copyWith(summary: 'y' * 900);
+    expect(copied.summary, hasLength(500));
+    expect(copied.toJson()['summary'], hasLength(500));
+  });
+
+  test('a summary rides along when the record takes a new outcome', () {
+    final RouteRecord record = RouteRecord(
+      at: DateTime.utc(2026, 12, 11, 9),
+      kind: RouteKind.hermes,
+      target: 'hermes · default · t_1',
+      outcome: RouteOutcome(
+        briefId: 't_1',
+        state: CommandState.done,
+        checkedAt: DateTime.utc(2026, 12, 11, 10),
+        summary: 'Shipped',
+      ),
+    );
+
+    final RouteRecord? back = RouteRecord.fromJson(record.toJson());
+
+    expect(back?.outcome?.summary, 'Shipped');
+  });
 }

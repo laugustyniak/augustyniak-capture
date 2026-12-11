@@ -151,6 +151,49 @@ void main() {
     expect(closures.appended.single.kind, ClosureKind.route);
   });
 
+  test('route_command is performed by a Hermes project too (#537)', () async {
+    // The MCP action means "the project's control plane": for a Hermes-bound
+    // project that is Hermes, and the suggestion's rule is borrowed because
+    // the suggestion names the `command` destination.
+    router.kind = RouteKind.hermes;
+    final RecordingsController c = await controllerWith(<Recording>[
+      seedRecording('r1').copyWith(
+        suggestedRoute: const SuggestedRoute(
+          kind: SuggestedRouteKind.command,
+          reason: 'an agent should do this',
+          ruleId: 'R10',
+        ),
+      ),
+    ]);
+
+    final DecisionOutcome o = await c.applyAgentDecision(
+      decide(c, 'r1', AgentDecisionAction.routeCommand),
+    );
+
+    expectKind(o, DecisionOutcomeKind.applied);
+    final RouteRecord route = byId(c, 'r1').routes.single;
+    expect(route.kind, RouteKind.hermes);
+    final Map<String, dynamic> decision =
+        route.toJson()['decision'] as Map<String, dynamic>;
+    expect(decision['ruleId'], 'R10');
+    expect(decision['decidedBy'], 'agent:codex');
+  });
+
+  test('route_file is still refused when the project resolves to Hermes',
+      () async {
+    router.kind = RouteKind.hermes;
+    final RecordingsController c = await controllerWith(<Recording>[
+      seedRecording('r1'),
+    ]);
+
+    final DecisionOutcome o = await c.applyAgentDecision(
+      decide(c, 'r1', AgentDecisionAction.routeFile),
+    );
+
+    expectKind(o, DecisionOutcomeKind.rejected);
+    expect(router.calls, 0);
+  });
+
   test('attribution is "agent" unless the suggestion is auto, has a rule and '
       'names the delivered kind', () async {
     // AC-5 (gate: attribution)

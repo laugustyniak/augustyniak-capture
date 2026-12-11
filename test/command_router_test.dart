@@ -65,6 +65,31 @@ class _FakeCommandClient implements CommandClient {
       throw UnimplementedError();
 }
 
+/// A Hermes destination that records what it was asked to deliver.
+class _StubHermes implements CaptureRouter {
+  _StubHermes({this.canRouteAnything = true});
+
+  final bool canRouteAnything;
+  final List<String> routed = <String>[];
+
+  @override
+  bool canRoute(String? projectId) => canRouteAnything;
+
+  @override
+  RouteKind? resolvedKind(RoutedCapture capture) =>
+      canRouteAnything ? RouteKind.hermes : null;
+
+  @override
+  Future<RouteRecord> route(RoutedCapture capture) async {
+    routed.add(capture.id);
+    return RouteRecord(
+      at: DateTime.now(),
+      kind: RouteKind.hermes,
+      target: 'hermes · default · t_1',
+    );
+  }
+}
+
 Project _project({
   String repoPath = '/tmp/acme',
   bool bound = true,
@@ -295,6 +320,144 @@ void main() {
       expect(bound.canRoute('p1'), isTrue);
       // Unbound but with a repository: the inbox still takes it.
       expect(unbound.canRoute('p1'), isTrue);
+    });
+  });
+
+  group('a Hermes-bound project (#537)', () {
+    late Directory repo;
+
+    setUp(() {
+      repo = Directory.systemTemp.createTempSync('augustyniak_hermes_route_');
+    });
+
+    tearDown(() => repo.deleteSync(recursive: true));
+
+    ProjectCaptureRouter routerFor(
+      _FakeCommandClient client,
+      _StubHermes hermes, {
+      bool commandBound = false,
+    }) => ProjectCaptureRouter(
+      command: CommandRouter(
+        projectById: (String _) =>
+            _project(repoPath: repo.path, bound: commandBound),
+        client: client,
+      ),
+      hermes: hermes,
+      fallback: ProjectInboxRouter(
+        projectById: (String _) =>
+            _project(repoPath: repo.path, bound: commandBound),
+      ),
+    );
+
+    test('an agentTask goes to Hermes', () async {
+      final _FakeCommandClient client = _FakeCommandClient();
+      final _StubHermes hermes = _StubHermes();
+
+      final RouteRecord record = await routerFor(client, hermes).route(
+        _capture(),
+      );
+
+      expect(record.kind, RouteKind.hermes);
+      expect(hermes.routed, <String>['cap-1']);
+      expect(client.briefs, isEmpty);
+      expect(File(p.join(repo.path, 'inbox.md')).existsSync(), isFalse);
+    });
+
+    test('any other category, or none, still goes to the inbox', () async {
+      final _FakeCommandClient client = _FakeCommandClient();
+      final _StubHermes hermes = _StubHermes();
+      final ProjectCaptureRouter router = routerFor(client, hermes);
+
+      final RouteRecord note = await router.route(
+        _capture(category: CaptureCategory.note),
+      );
+      final RouteRecord none = await router.route(_capture(category: null));
+
+      expect(note.kind, RouteKind.file);
+      expect(none.kind, RouteKind.file);
+      expect(hermes.routed, isEmpty);
+      expect(File(p.join(repo.path, 'inbox.md')).existsSync(), isTrue);
+    });
+
+    test('Command wins when the project is bound to both', () async {
+      final _FakeCommandClient client = _FakeCommandClient();
+      final _StubHermes hermes = _StubHermes();
+
+      final RouteRecord record = await routerFor(
+        client,
+        hermes,
+        commandBound: true,
+      ).route(_capture());
+
+      expect(record.kind, RouteKind.command);
+      expect(hermes.routed, isEmpty);
+    });
+
+    test('a Hermes that is not available falls back to the inbox', () async {
+      final _StubHermes hermes = _StubHermes(canRouteAnything: false);
+
+      final RouteRecord record = await routerFor(
+        _FakeCommandClient(),
+        hermes,
+      ).route(_capture());
+
+      expect(record.kind, RouteKind.file);
+      expect(hermes.routed, isEmpty);
+    });
+
+    test('canRoute is the union of all three destinations', () {
+      final ProjectCaptureRouter hermesOnly = ProjectCaptureRouter(
+        command: const DisabledCaptureRouter(),
+        hermes: _StubHermes(),
+        fallback: const DisabledCaptureRouter(),
+      );
+      final ProjectCaptureRouter none = ProjectCaptureRouter(
+        command: const DisabledCaptureRouter(),
+        hermes: _StubHermes(canRouteAnything: false),
+        fallback: const DisabledCaptureRouter(),
+      );
+
+      expect(hermesOnly.canRoute('p1'), isTrue);
+      expect(none.canRoute('p1'), isFalse);
+    });
+
+    test('resolvedKind says what route would do, for every case', () {
+      final ProjectCaptureRouter router = routerFor(
+        _FakeCommandClient(),
+        _StubHermes(),
+      );
+      final ProjectCaptureRouter both = routerFor(
+        _FakeCommandClient(),
+        _StubHermes(),
+        commandBound: true,
+      );
+
+      expect(router.resolvedKind(_capture()), RouteKind.hermes);
+      expect(
+        router.resolvedKind(_capture(category: CaptureCategory.note)),
+        RouteKind.file,
+      );
+      expect(router.resolvedKind(_capture(category: null)), RouteKind.file);
+      expect(both.resolvedKind(_capture()), RouteKind.command);
+    });
+
+    test('the two-way construction behaves exactly as before', () async {
+      final _FakeCommandClient client = _FakeCommandClient();
+      final ProjectCaptureRouter legacy = ProjectCaptureRouter(
+        command: CommandRouter(
+          projectById: (String _) => _project(repoPath: repo.path),
+          client: client,
+        ),
+        fallback: ProjectInboxRouter(
+          projectById: (String _) => _project(repoPath: repo.path),
+        ),
+      );
+
+      expect((await legacy.route(_capture())).kind, RouteKind.command);
+      expect(
+        (await legacy.route(_capture(category: CaptureCategory.note))).kind,
+        RouteKind.file,
+      );
     });
   });
 
