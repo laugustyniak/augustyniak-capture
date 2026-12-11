@@ -122,6 +122,21 @@
                 <category android:name="androidx.car.app.category.IOT" />
             </intent-filter>
         </service>
+        <!--
+          Takes recorded on the paired watch (#533). Exported because the Data
+          Layer binds it from Google Play services; the wear:// filter scopes it
+          to this app's audio channel paths, and WearInboxReceiver refuses any id
+          that is not a lowercase uuid. It only writes a file into the private
+          inbox and never starts MainActivity or a Flutter engine.
+        -->
+        <service
+            android:name=".wearsync.WearReceiverService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.CHANNEL_EVENT" />
+                <data android:scheme="wear" android:host="*" android:pathPrefix="/capture/audio/" />
+            </intent-filter>
+        </service>
         <meta-data android:name="androidx.car.app.minCarApiLevel" android:value="5" />
         <meta-data android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc" />

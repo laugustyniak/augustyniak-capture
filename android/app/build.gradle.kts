@@ -164,6 +164,8 @@ dependencies {
     implementation("androidx.car.app:app:1.7.0")
     // CarAudioRecord.create() throws without a projected (or automotive) impl.
     implementation("androidx.car.app:app-projected:1.7.0")
+    // Data Layer channel listener for takes recorded on the watch (#533).
+    implementation("com.google.android.gms:play-services-wearable:19.0.0")
     // Instrumentation only — none of this reaches a release artifact.
     // Pinned to match: the integration_test plugin resolves
     // `androidx.test:runner` to strictly 1.3.0, and a newer rules artifact
