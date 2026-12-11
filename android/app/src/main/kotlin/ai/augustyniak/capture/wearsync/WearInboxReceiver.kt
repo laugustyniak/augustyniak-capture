@@ -3,7 +3,6 @@ package ai.augustyniak.capture.wearsync
 import ai.augustyniak.capture.io.DurableFile
 import ai.augustyniak.capture.io.WireFormat
 import java.io.File
-import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
 
@@ -26,6 +25,9 @@ object WearInboxReceiver {
         data class Failed(val reason: String) : Outcome()
     }
 
+    // A take is minutes of 64 kbps AAC; anything near this is a corrupt header.
+    private const val MAX_TAKE_BYTES = 2L * 1024 * 1024 * 1024
+
     // Ids being received right now. A second stream for the same id would share
     // one tmp file with the first and corrupt it.
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
@@ -47,6 +49,7 @@ object WearInboxReceiver {
             val header = ByteArray(WireFormat.HEADER_BYTES)
             if (readFully(input, header) != header.size) return Outcome.Failed("short header")
             val declared = WireFormat.decodeHeader(header) ?: return Outcome.Failed("bad header")
+            if (declared > MAX_TAKE_BYTES) return Outcome.Failed("declared length $declared is over the limit")
 
             val target = File(inbox, "$id.m4a")
             if (target.exists()) {
@@ -75,7 +78,7 @@ object WearInboxReceiver {
                     }
                 }
             }
-        } catch (e: IOException) {
+        } catch (e: Exception) {
             tmp.delete()
             Outcome.Failed(e.message ?: "could not receive take")
         }
@@ -100,7 +103,7 @@ object WearInboxReceiver {
         val buffer = ByteArray(64 * 1024)
         tmp.outputStream().use { out ->
             while (total <= declared) {
-                val want = minOf(buffer.size.toLong(), declared + 1 - total).toInt()
+                val want = minOf(buffer.size.toLong(), declared - total + 1).toInt()
                 val n = input.read(buffer, 0, want)
                 if (n < 0) break
                 out.write(buffer, 0, n)
