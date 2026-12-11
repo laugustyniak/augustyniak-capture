@@ -73,6 +73,19 @@ class RecordingsTest {
         assertEquals(listOf("saved.m4a"), Recordings.load(dir, activeFile = "live.pending") { null }.map { it.file.name })
     }
 
+    @Test fun loadMarksSentWhenAValidMarkerExists() {
+        val dir = folder.newFolder("recordings")
+        val sentId = "6f1d6c0e-3a52-4c1b-9d0e-1a2b3c4d5e6f"
+        val openId = "0b1e2d3c-4a5b-4c6d-8e7f-a1b2c3d4e5f6"
+        file(dir, "$sentId.m4a", 1_000)
+        file(dir, "$openId.m4a", 2_000)
+        WearOutbox.markSent(dir, sentId, File(dir, "$sentId.m4a").length(), 5_000L)
+
+        val loaded = Recordings.load(dir, activeFile = null) { 1L }.associate { it.file.name to it.sent }
+
+        assertEquals(mapOf("$sentId.m4a" to true, "$openId.m4a" to false), loaded)
+    }
+
     @Test fun savedCountIgnoresUnfinishedFiles() {
         val dir = folder.newFolder("recordings")
         file(dir, "a.m4a", 1)
