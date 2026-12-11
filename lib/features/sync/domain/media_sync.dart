@@ -41,11 +41,32 @@ abstract interface class PlaintextFallbackMediaStore
   Stream<List<int>> downloadUnsealed(String key, {required int maxBytes});
 }
 
+/// Whether an object that does not open as sealed may be read raw for one
+/// job. The raw bytes still land only if they hash to the row's
+/// `contentHash`.
+enum PlaintextRead {
+  /// Never: the failure to open stands.
+  never,
+
+  /// Only when the stored object is exactly the row's `sizeBytes` (#527). A
+  /// sealed object is that size plus [E2eeCipher.envelopeOverheadBytes], so
+  /// this tells a never-sealed object from one sealed under another key. It
+  /// does not authenticate anything: `size_bytes` travels outside the
+  /// envelope like `content_hash`.
+  ifSizeMatches,
+
+  /// Always.
+  always,
+}
+
 /// The [MediaSyncService.mayReadPlaintext] rule over the `recordings`
-/// bookkeeping: true only for a job whose key is `captures/<id>/<file>` and
-/// whose recording this device holds as plaintext (`sealed = 0`). A sealed
-/// row, an unknown id and any other key shape answer false.
-bool Function(MediaSyncJob job) plaintextReadGate(
+/// bookkeeping, for a job whose key is `captures/<id>/<file>`: a recording
+/// this device holds as plaintext (`sealed = 0`) answers
+/// [PlaintextRead.always], a sealed one [PlaintextRead.ifSizeMatches], so an
+/// object uploaded raw before enrollment is not refused for good once its
+/// row is re-pushed sealed. An unknown id and any other key shape answer
+/// [PlaintextRead.never].
+PlaintextRead Function(MediaSyncJob job) plaintextReadGate(
   Map<String, SyncRowState> recordingRows,
 ) {
   return (MediaSyncJob job) {
@@ -53,7 +74,8 @@ bool Function(MediaSyncJob job) plaintextReadGate(
     final SyncRowState? state = parts.length >= 3
         ? recordingRows[parts[1]]
         : null;
-    return state != null && !state.sealed;
+    if (state == null) return PlaintextRead.never;
+    return state.sealed ? PlaintextRead.ifSizeMatches : PlaintextRead.always;
   };
 }
 
@@ -252,9 +274,10 @@ class MediaSyncService {
   /// Whether an object that does not open as sealed may be read raw for
   /// [job]. `content_hash` travels unauthenticated, so a hash match alone
   /// would let a hostile server plant bytes under a row it forged; the caller
-  /// answers true only for a capture whose row this device never saw sealed
-  /// (the media counterpart of the #377 row rule). Null means never.
-  final bool Function(MediaSyncJob job)? mayReadPlaintext;
+  /// answers [PlaintextRead.always] only for a capture whose row this device
+  /// never saw sealed, and [PlaintextRead.ifSizeMatches] for a sealed one.
+  /// Null means never.
+  final PlaintextRead Function(MediaSyncJob job)? mayReadPlaintext;
 
   /// Best-effort: one line per object that failed or needed the plaintext
   /// fallback, so a repeating failure can be traced to a capture.
@@ -386,7 +409,10 @@ class MediaSyncService {
       }
     } on E2eeDecryptionException catch (error) {
       if (yielded || s is! PlaintextFallbackMediaStore) rethrow;
-      if (mayReadPlaintext?.call(job) != true) {
+      final PlaintextRead read =
+          mayReadPlaintext?.call(job) ?? PlaintextRead.never;
+      final bool sizeGated = read == PlaintextRead.ifSizeMatches;
+      if (read == PlaintextRead.never || (sizeGated && job.sizeBytes <= 0)) {
         _note(
           job,
           'Storage: ${job.key} did not open as sealed (${error.message}) and '
@@ -395,12 +421,32 @@ class MediaSyncService {
         );
         rethrow;
       }
+      if (!sizeGated) {
+        _note(
+          job,
+          'Storage: ${job.key} did not open as sealed (${error.message}); '
+          'not sealed, accepted only if it hashes to the contentHash',
+        );
+        yield* s.downloadUnsealed(job.key, maxBytes: ceiling);
+        return;
+      }
       _note(
         job,
-        'Storage: ${job.key} did not open as sealed (${error.message}); '
-        'not sealed, accepted only if it hashes to the contentHash',
+        'Storage: ${job.key} did not open as sealed (${error.message}) '
+        'behind a sealed row; read raw, accepted only at the row size and '
+        'if it hashes to the contentHash',
       );
-      yield* s.downloadUnsealed(job.key, maxBytes: ceiling);
+      // [ceiling] is the row size here, so the read cannot run past it; a
+      // shorter object is refused below.
+      int received = 0;
+      await for (final List<int> chunk in s.downloadUnsealed(
+        job.key,
+        maxBytes: ceiling,
+      )) {
+        received += chunk.length;
+        yield chunk;
+      }
+      if (received != job.sizeBytes) throw const _RawSizeMismatch();
     }
   }
 
@@ -469,6 +515,8 @@ class MediaSyncService {
         }
       } on MediaObjectTooLargeException {
         return _Outcome.rejected;
+      } on _RawSizeMismatch {
+        return _Outcome.rejected;
       } finally {
         // Flushed and closed on the error path too, so the .part can be removed.
         await out.close();
@@ -506,6 +554,11 @@ class _DigestCollector implements Sink<Digest> {
 
   @override
   void close() {}
+}
+
+/// A raw read behind a sealed row ended short of the row's `sizeBytes`.
+class _RawSizeMismatch implements Exception {
+  const _RawSizeMismatch();
 }
 
 enum _Outcome {
