@@ -23,6 +23,7 @@ class ProjectsTab extends StatelessWidget {
     this.recordingsController,
     this.directoryPicker = const FilePickerDirectoryPicker(),
     this.commandClient = const DisabledCommandClient(),
+    this.hermesAvailable = false,
     this.onNavigateToQueue,
     this.agentJobs,
     this.sessionHost = SessionHost.herdr,
@@ -44,6 +45,11 @@ class ProjectsTab extends StatelessWidget {
   /// Defaults to the disabled client, so a host that has configured no control
   /// plane — and every widget test — renders the editor exactly as before.
   final CommandClient commandClient;
+
+  /// Whether `hermes` exists on this machine. The HERMES PROFILE field is only
+  /// offered then, the way the Command binding is only usable with a control
+  /// plane configured: a profile name means nothing without the CLI.
+  final bool hermesAvailable;
 
   final ValueChanged<String>? onNavigateToQueue;
   final NativeAgentJobs? agentJobs;
@@ -172,6 +178,7 @@ class ProjectsTab extends StatelessWidget {
           existing: existing,
           directoryPicker: directoryPicker,
           commandClient: commandClient,
+          hermesAvailable: hermesAvailable,
         ),
       ),
     );
@@ -189,6 +196,7 @@ class ProjectsTab extends StatelessWidget {
           agentSettings: draft.agentSettings,
           commandHost: draft.commandHost,
           commandWorkspace: draft.commandWorkspace,
+          hermesProfile: draft.hermesProfile,
         );
       } else {
         await controller.update(
@@ -201,7 +209,7 @@ class ProjectsTab extends StatelessWidget {
           agentSettings: draft.agentSettings,
           commandHost: draft.commandHost,
           commandWorkspace: draft.commandWorkspace,
-          hermesProfile: existing.hermesProfile,
+          hermesProfile: draft.hermesProfile,
         );
       }
     } catch (exception) {
@@ -507,11 +515,13 @@ class _ProjectEditorSheet extends StatefulWidget {
     required this.existing,
     required this.directoryPicker,
     required this.commandClient,
+    required this.hermesAvailable,
   });
 
   final Project? existing;
   final DirectoryPicker directoryPicker;
   final CommandClient commandClient;
+  final bool hermesAvailable;
 
   @override
   State<_ProjectEditorSheet> createState() => _ProjectEditorSheetState();
@@ -544,6 +554,10 @@ class _ProjectEditorSheetState extends State<_ProjectEditorSheet> {
   /// ids are what `projects.json` stores.
   late String? _commandHost = widget.existing?.commandHost;
   late String? _commandWorkspace = widget.existing?.commandWorkspace;
+
+  late final TextEditingController _hermesProfile = TextEditingController(
+    text: widget.existing?.hermesProfile,
+  );
 
   /// Loaded on demand, never on open. A sheet that fired an HTTP request every
   /// time somebody edited a project name would make an unreachable control
@@ -581,6 +595,7 @@ class _ProjectEditorSheetState extends State<_ProjectEditorSheet> {
     _repoPath.dispose();
     _description.dispose();
     _sessionName.dispose();
+    _hermesProfile.dispose();
     for (final TextEditingController controller in <TextEditingController>[
       ..._arguments.values,
       ..._prompts.values,
@@ -716,6 +731,27 @@ class _ProjectEditorSheetState extends State<_ProjectEditorSheet> {
                   _workspaces = null;
                 }),
               ),
+              if (widget.hermesAvailable) ...<Widget>[
+                const SizedBox(height: 18),
+                TextFormField(
+                  key: const ValueKey<String>('project-hermes-profile-field'),
+                  controller: _hermesProfile,
+                  decoration: const InputDecoration(
+                    labelText: 'HERMES PROFILE',
+                    hintText: 'Kanban assignee, e.g. default',
+                    helperText:
+                        'Agent tasks become Hermes tasks for this profile. '
+                        'A Command binding takes precedence.',
+                    helperMaxLines: 2,
+                  ),
+                  validator: (String? value) =>
+                      value == null ||
+                          value.trim().isEmpty ||
+                          Project.isHermesProfileName(value)
+                      ? null
+                      : 'Use a profile name: letters, digits, . _ -',
+                ),
+              ],
               const SizedBox(height: 18),
               SectionHeader(title: 'AGENT SETTINGS'),
               const SizedBox(height: 9),
@@ -855,6 +891,10 @@ class _ProjectEditorSheetState extends State<_ProjectEditorSheet> {
         defaultAgent: _defaultAgent,
         commandHost: _commandHost,
         commandWorkspace: _commandWorkspace,
+        // An editor that could not show the field keeps what was there.
+        hermesProfile: widget.hermesAvailable
+            ? _hermesProfile.text
+            : widget.existing?.hermesProfile,
         agentSettings: <AgentKind, AgentSettings>{
           for (final AgentKind agent in AgentKind.values)
             if (_settingsFor(agent) case final AgentSettings settings
@@ -940,6 +980,7 @@ class _ProjectDraft {
     required this.agentSettings,
     this.commandHost,
     this.commandWorkspace,
+    this.hermesProfile,
   });
 
   final String name;
@@ -953,6 +994,9 @@ class _ProjectDraft {
   /// fields rather than storing a pair that cannot address anything.
   final String? commandHost;
   final String? commandWorkspace;
+
+  /// Blank or null means unbound.
+  final String? hermesProfile;
 }
 
 String _agentLabel(AgentKind agent) => switch (agent) {

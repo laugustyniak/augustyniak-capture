@@ -171,10 +171,12 @@ class Project {
   ///
   /// The profile reaches argv, so only a plain name counts: anything a parser
   /// could read as an option (a leading dash) is not a binding.
-  bool get isBoundToHermes {
-    final String? profile = hermesProfile?.trim();
-    return profile != null && _profileName.hasMatch(profile);
-  }
+  bool get isBoundToHermes =>
+      hermesProfile != null && isHermesProfileName(hermesProfile!);
+
+  /// Whether [value], trimmed, is a plain profile name.
+  static bool isHermesProfileName(String value) =>
+      _profileName.hasMatch(value.trim());
 
   static final RegExp _profileName = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$');
 
