@@ -13,7 +13,7 @@ void main() {
   late Directory temp;
   late bool createdApk;
   const String wearApk =
-      'android/wear/build/outputs/apk/release/wear-release.apk';
+      'build/wear/outputs/apk/release/wear-release.apk';
   late bool createdWearApk;
 
   setUp(() {
