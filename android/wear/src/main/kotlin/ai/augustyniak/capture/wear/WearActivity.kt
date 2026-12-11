@@ -28,6 +28,9 @@ class WearActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         RecordingService.restore(this)
+        // Catch up on takes that could not go earlier, and keep the periodic sweep scheduled.
+        SendWorker.enqueue(this)
+        SendWorker.schedulePeriodic(this)
         setContent { CaptureApp(onToggleRecording = ::toggleRecording, queueRequests = queueRequests) }
         if (savedInstanceState == null) handle(intent)
     }

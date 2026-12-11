@@ -131,6 +131,9 @@ dependencies {
     implementation("androidx.concurrent:concurrent-futures:1.3.0")
     implementation("androidx.wear.watchface:watchface-complications-data-source-ktx:1.3.0")
     implementation("com.google.android.gms:play-services-wearable:19.0.0")
+    // play-services-wearable drags in fragment 1.1.0, which lint rejects next to the
+    // activity-result API WearActivity uses for the microphone permission.
+    implementation("androidx.fragment:fragment:1.8.9")
     implementation("androidx.work:work-runtime-ktx:2.10.2")
     testImplementation("junit:junit:4.13.2")
 }

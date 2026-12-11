@@ -89,6 +89,16 @@ fun formatClock(savedAtMillis: Long, zone: ZoneId, is24Hour: Boolean): String =
     Instant.ofEpochMilli(savedAtMillis).atZone(zone)
         .format(DateTimeFormatter.ofPattern(if (is24Hour) "HH:mm" else "h:mm a", Locale.ENGLISH))
 
+/** The detail screen's state line for one take. */
+fun deliveryLabel(recording: WatchRecording): String = when {
+    !recording.finished -> "Stopped before saving. File kept."
+    recording.sent -> "Sent to phone"
+    else -> "On this watch, not sent yet"
+}
+
+/** The start screen's and tile's aggregate: what is still waiting for the phone. */
+fun unsentLabel(unsent: Int): String = if (unsent == 0) "all sent" else "$unsent not sent"
+
 fun formatSize(bytes: Long): String =
     if (bytes < 1024 * 1024) "${(bytes + 1023) / 1024} KB"
     else String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0))

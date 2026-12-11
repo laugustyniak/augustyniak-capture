@@ -50,18 +50,21 @@ class RecordComplicationService : SuspendingComplicationDataSourceService() {
 
 /** Small text complication: how many recordings sit on the watch. Tap opens the queue. */
 class QueueComplicationService : SuspendingComplicationDataSourceService() {
-    override fun getPreviewData(type: ComplicationType): ComplicationData? = data(type, 3)
+    override fun getPreviewData(type: ComplicationType): ComplicationData? = data(type, 3, 1)
 
     override suspend fun onComplicationRequest(request: ComplicationRequest): ComplicationData? {
-        val saved = withContext(Dispatchers.IO) { Recordings.savedCount(Recordings.directory(this@QueueComplicationService)) }
-        return data(request.complicationType, saved)
+        val (saved, unsent) = withContext(Dispatchers.IO) {
+            val directory = Recordings.directory(this@QueueComplicationService)
+            Recordings.savedCount(directory) to Recordings.unsentCount(directory)
+        }
+        return data(request.complicationType, saved, unsent)
     }
 
-    private fun data(type: ComplicationType, saved: Int): ComplicationData? {
+    private fun data(type: ComplicationType, saved: Int, unsent: Int): ComplicationData? {
         if (type != ComplicationType.SHORT_TEXT) return null
         return ShortTextComplicationData.Builder(
             PlainComplicationText.Builder(saved.toString()).build(),
-            PlainComplicationText.Builder("$saved recordings on watch").build(),
+            PlainComplicationText.Builder("$saved recordings on watch, ${unsentLabel(unsent)}").build(),
         )
             .setMonochromaticImage(MonochromaticImage.Builder(Icon.createWithResource(this, R.drawable.ic_mic)).build())
             .setTapAction(WearActivity.commandIntent(this, WearActivity.COMMAND_QUEUE))
