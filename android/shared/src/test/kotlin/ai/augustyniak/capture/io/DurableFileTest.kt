@@ -10,8 +10,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
-// Lives under :app for now; the shared source dir (android/shared) is wired into
-// both modules' test source sets when the implementation lands, so :wear runs it too.
+// Lives in the shared source dir (android/shared), wired into both :app's and
+// :wear's test source sets, so each module runs it against its own build.
 class DurableFileTest {
     private lateinit var dir: File
 

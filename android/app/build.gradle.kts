@@ -96,6 +96,13 @@ android {
         }
     }
 
+    // Pure-Kotlin code shared with the other Android module (DurableFile, WireFormat):
+    // one source dir, compiled into both, so the two ends cannot drift apart.
+    sourceSets {
+        getByName("main").java.srcDir("../shared/src/main/kotlin")
+        getByName("test").java.srcDir("../shared/src/test/kotlin")
+    }
+
     signingConfigs {
         if (hasReleaseKeystore) {
             create("release") {

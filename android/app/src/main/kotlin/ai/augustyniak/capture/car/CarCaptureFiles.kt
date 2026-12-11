@@ -1,9 +1,7 @@
 package ai.augustyniak.capture.car
 
+import ai.augustyniak.capture.io.DurableFile
 import java.io.File
-import java.io.FileInputStream
-import java.nio.channels.FileChannel
-import java.nio.file.StandardOpenOption
 import java.util.UUID
 
 /**
@@ -24,15 +22,6 @@ object CarCaptureFiles {
     /** Lowercase v4 uuid, accepted by the Dart inbox drainer. */
     fun newId(): String = UUID.randomUUID().toString()
 
-    /** Best effort: some filesystems refuse to open or sync a directory. */
-    private fun syncDirectory(dir: File?) {
-        if (dir == null) return
-        try {
-            FileChannel.open(dir.toPath(), StandardOpenOption.READ).use { it.force(true) }
-        } catch (_: Exception) {
-        }
-    }
-
     fun tmpFile(inbox: File, id: String): File = File(inbox, "$id.m4a.tmp")
 
     /**
@@ -52,20 +41,13 @@ object CarCaptureFiles {
             return Result.Failed("nothing was recorded")
         }
         val target = File(tmp.parentFile, tmp.name.removeSuffix(".tmp"))
-        return try {
-            FileInputStream(tmp).use { it.fd.sync() }
-            if (!tmp.renameTo(target)) {
-                return Result.Failed("could not finalise recording")
+        return when (val result = DurableFile.finalize(tmp, target)) {
+            is DurableFile.Result.Saved -> Result.Saved(result.file)
+            is DurableFile.Result.Failed -> {
+                // An empty target is a rename that persisted nothing; there is no audio to lose.
+                if (target.isFile && target.length() == 0L) target.delete()
+                Result.Failed(result.reason)
             }
-            syncDirectory(target.parentFile)
-            if (target.length() == 0L) {
-                target.delete()
-                Result.Failed("recording was not persisted")
-            } else {
-                Result.Saved(target)
-            }
-        } catch (e: java.io.IOException) {
-            Result.Failed(e.message ?: "could not finalise recording")
         }
     }
 }

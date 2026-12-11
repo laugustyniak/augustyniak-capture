@@ -8,7 +8,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-// Lives under :app for now; see DurableFileTest.
+// Shared test source dir; see DurableFileTest.
 class WireFormatTest {
     private val id = UUID.randomUUID().toString()
 
