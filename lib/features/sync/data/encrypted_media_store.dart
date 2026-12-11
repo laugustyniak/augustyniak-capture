@@ -18,7 +18,8 @@ import '../domain/media_sync.dart';
 /// data, so a blob the server moves under another recording's key — or
 /// another owner's folder, which the inner store prefixes outside the
 /// cipher — fails to open rather than landing as that recording's audio.
-class EncryptedMediaStore implements PlaintextFallbackMediaStore {
+class EncryptedMediaStore
+    implements PlaintextFallbackMediaStore, KeyedMediaStore {
   EncryptedMediaStore({
     required MediaObjectStore inner,
     required E2eeCipher cipher,
@@ -77,6 +78,9 @@ class EncryptedMediaStore implements PlaintextFallbackMediaStore {
     }
     yield await _cipher.unsealBytes(cipherBytes.takeBytes(), aad: _aad(key));
   }
+
+  @override
+  Future<String> keyFingerprint() => _cipher.localFingerprint();
 
   /// The object exactly as stored, for a caller that verifies the bytes
   /// against a hash it trusts. [download] stays strict and never does this.

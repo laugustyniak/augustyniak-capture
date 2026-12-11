@@ -41,6 +41,39 @@ abstract interface class PlaintextFallbackMediaStore
   Stream<List<int>> downloadUnsealed(String key, {required int maxBytes});
 }
 
+/// A store that can name the key it opens objects with, for the
+/// [MediaQuarantine] (#528): the same key always gives the same fingerprint,
+/// another key a different one, and the fingerprint reveals nothing about
+/// either. Never logged.
+abstract interface class KeyedMediaStore implements MediaObjectStore {
+  Future<String> keyFingerprint();
+}
+
+/// Objects this device could not decrypt, skipped by every later run until
+/// one of the three clearing events (#528): another key (its fingerprint no
+/// longer matches), a new `contentHash` for the row, or [clear] from Config.
+/// Local only, never synced. It only ever skips a download: nothing here
+/// deletes or rewrites an object.
+abstract interface class MediaQuarantine {
+  bool contains(
+    String objectKey, {
+    required String contentHash,
+    required String keyFingerprint,
+  });
+
+  /// Replaces any entry for [objectKey].
+  void add(
+    String objectKey, {
+    required String contentHash,
+    required String keyFingerprint,
+  });
+
+  void remove(String objectKey);
+
+  /// Forgets every entry; answers how many there were.
+  int clear();
+}
+
 /// Whether an object that does not open as sealed may be read raw for one
 /// job. The raw bytes still land only if they hash to the row's
 /// `contentHash`.
@@ -157,6 +190,7 @@ class MediaSyncResult {
     this.rejected = 0,
     this.failed = 0,
     this.rateLimited = 0,
+    this.quarantined = 0,
     this.failureReason,
   });
 
@@ -187,6 +221,11 @@ class MediaSyncResult {
   /// Transfers still answered 429 after every attempt. Counted apart from
   /// [failed]: the object is fine and the next run is likely to move it.
   final int rateLimited;
+
+  /// Downloads skipped because this device already failed to decrypt the
+  /// object under the same key and `contentHash` (#528). Not a failure: the
+  /// run that first met the object counted it as [failed] or [rejected].
+  final int quarantined;
   final String? failureReason;
 
   bool get success =>
@@ -253,6 +292,7 @@ class MediaSyncService {
     this.log = const NoopLogSink(),
     this.mayReadPlaintext,
     this.delay = _realDelay,
+    this.quarantine,
   });
 
   final MediaObjectStore store;
@@ -291,6 +331,13 @@ class MediaSyncService {
   /// orphan the next launch re-adopts.
   final bool Function(MediaSyncJob job)? stillWanted;
 
+  /// Where an object this device could not decrypt is remembered, so later
+  /// runs skip it (#528). Consulted only when [store] is a
+  /// [KeyedMediaStore]; null, or a store without a key, means every run
+  /// tries again, as before. Best-effort: an error reading it answers "not
+  /// quarantined", an error writing it is swallowed.
+  final MediaQuarantine? quarantine;
+
   /// [downloadRoot] is the only directory a download may land in. A row an
   /// older build persisted with a path outside it is uploaded from, never
   /// written to.
@@ -306,6 +353,7 @@ class MediaSyncService {
     int rejected = 0;
     int failed = 0;
     int rateLimited = 0;
+    int quarantined = 0;
     Object? lastError;
 
     MediaSyncResult result([String? failureReason]) => MediaSyncResult(
@@ -317,13 +365,17 @@ class MediaSyncService {
       rejected: rejected,
       failed: failed,
       rateLimited: rateLimited,
+      quarantined: quarantined,
       failureReason: failureReason,
     );
 
+    final String? fingerprint = await _keyFingerprint();
     try {
       for (final MediaSyncJob job in jobs) {
         try {
-          switch (await _transferWithBackoff(job, downloadRoot)) {
+          switch (await _transferWithBackoff(job, downloadRoot, fingerprint)) {
+            case _Outcome.quarantined:
+              quarantined++;
             case _Outcome.uploaded:
               uploaded++;
             case _Outcome.downloaded:
@@ -378,6 +430,48 @@ class MediaSyncService {
     );
   }
 
+  /// The key the store opens objects with, or null when there is no
+  /// quarantine, the store names no key, or naming it failed: every one of
+  /// those means no object is skipped.
+  Future<String?> _keyFingerprint() async {
+    final MediaObjectStore s = store;
+    if (quarantine == null || s is! KeyedMediaStore) return null;
+    try {
+      return await s.keyFingerprint();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  bool _isQuarantined(MediaSyncJob job, String hash, String fingerprint) {
+    try {
+      return quarantine!.contains(
+        job.key,
+        contentHash: hash,
+        keyFingerprint: fingerprint,
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _remember(MediaSyncJob job, String hash, String fingerprint) {
+    try {
+      quarantine!.add(job.key, contentHash: hash, keyFingerprint: fingerprint);
+      _note(
+        job,
+        'Storage: ${job.key} could not be decrypted; quarantined until the '
+        'key or the file changes, or a reset in Config',
+      );
+    } catch (_) {}
+  }
+
+  void _forget(MediaSyncJob job) {
+    try {
+      quarantine!.remove(job.key);
+    } catch (_) {}
+  }
+
   /// Never throws: a log line must not fail a transfer.
   void _note(MediaSyncJob job, String message) {
     try {
@@ -394,7 +488,11 @@ class MediaSyncService {
   /// sealed and can read it raw, the raw bytes instead. A sealed store opens
   /// only after the whole object arrived, so nothing has been yielded when it
   /// refuses, and the caller's hash check judges what the fallback yields.
-  Stream<List<int>> _open(MediaSyncJob job, int ceiling) async* {
+  Stream<List<int>> _open(
+    MediaSyncJob job,
+    int ceiling,
+    _Attempt attempt,
+  ) async* {
     final MediaObjectStore s = store;
     bool yielded = false;
     try {
@@ -408,6 +506,7 @@ class MediaSyncService {
         yield chunk;
       }
     } on E2eeDecryptionException catch (error) {
+      attempt.undecryptable = true;
       if (yielded || s is! PlaintextFallbackMediaStore) rethrow;
       final PlaintextRead read =
           mayReadPlaintext?.call(job) ?? PlaintextRead.never;
@@ -457,10 +556,11 @@ class MediaSyncService {
   Future<_Outcome> _transferWithBackoff(
     MediaSyncJob job,
     String downloadRoot,
+    String? fingerprint,
   ) async {
     for (int attempt = 1; ; attempt++) {
       try {
-        return await _transfer(job, downloadRoot);
+        return await _transfer(job, downloadRoot, fingerprint);
       } on MediaRateLimitedException catch (limited) {
         if (attempt >= maxAttempts) rethrow;
         final Duration wanted =
@@ -476,7 +576,11 @@ class MediaSyncService {
     }
   }
 
-  Future<_Outcome> _transfer(MediaSyncJob job, String downloadRoot) async {
+  Future<_Outcome> _transfer(
+    MediaSyncJob job,
+    String downloadRoot,
+    String? fingerprint,
+  ) async {
     final File local = File(job.localPath);
     final String? expected = job.contentHash;
     if (await local.exists() && await local.length() > 0) {
@@ -494,6 +598,24 @@ class MediaSyncService {
     if (expected == null || !p.isWithin(downloadRoot, local.path)) {
       return _Outcome.unverifiable;
     }
+    if (fingerprint != null && _isQuarantined(job, expected, fingerprint)) {
+      return _Outcome.quarantined;
+    }
+    // Only an object the store could not decrypt is remembered, and only on
+    // a verdict about its bytes: a network error, a 429 or a dropped stream
+    // on the way says nothing about the object, and is tried again next run.
+    final _Attempt attempt = _Attempt();
+    void rememberIfUndecryptable() {
+      if (attempt.undecryptable && fingerprint != null) {
+        _remember(job, expected, fingerprint);
+      }
+    }
+
+    _Outcome rejected() {
+      rememberIfUndecryptable();
+      return _Outcome.rejected;
+    }
+
     if (!await store.exists(job.key)) return _Outcome.waiting;
     final int ceiling = job.sizeBytes > 0
         ? job.sizeBytes
@@ -508,22 +630,25 @@ class MediaSyncService {
       final IOSink out = partial.openWrite();
       int received = 0;
       try {
-        await for (final List<int> chunk in _open(job, ceiling)) {
+        await for (final List<int> chunk in _open(job, ceiling, attempt)) {
           received += chunk.length;
           hashInput.add(chunk);
           out.add(chunk);
         }
       } on MediaObjectTooLargeException {
-        return _Outcome.rejected;
+        return rejected();
       } on _RawSizeMismatch {
-        return _Outcome.rejected;
+        return rejected();
+      } on E2eeDecryptionException {
+        rememberIfUndecryptable();
+        rethrow;
       } finally {
         // Flushed and closed on the error path too, so the .part can be removed.
         await out.close();
       }
       hashInput.close();
       if (received == 0 || collector.value.toString() != expected) {
-        return _Outcome.rejected;
+        return rejected();
       }
       if (stillWanted?.call(job) == false) return _Outcome.unchanged;
       await partial.rename(local.path);
@@ -534,6 +659,7 @@ class MediaSyncService {
         if (await local.exists()) await local.delete();
         return _Outcome.unchanged;
       }
+      if (attempt.undecryptable && fingerprint != null) _forget(job);
       return _Outcome.downloaded;
     } finally {
       if (await partial.exists()) await partial.delete();
@@ -561,6 +687,12 @@ class _RawSizeMismatch implements Exception {
   const _RawSizeMismatch();
 }
 
+/// What one transfer learnt about its object on the way.
+class _Attempt {
+  /// The store could not open the object as sealed.
+  bool undecryptable = false;
+}
+
 enum _Outcome {
   uploaded,
   downloaded,
@@ -568,6 +700,7 @@ enum _Outcome {
   waiting,
   unverifiable,
   rejected,
+  quarantined,
 }
 
 extension on String {

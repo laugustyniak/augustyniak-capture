@@ -16,6 +16,7 @@ class AccountSection extends StatelessWidget {
     this.e2ee,
     this.binding,
     this.configIssue,
+    this.onResetMediaQuarantine,
   });
 
   final AuthController? controller;
@@ -33,6 +34,10 @@ class AccountSection extends StatelessWidget {
   /// `SupabaseConfig.environmentIssue()`, which is a compile-time constant.
   final String? configIssue;
 
+  /// Forgets the media this device could not decrypt (#528), answering how
+  /// many objects the next sync will try again. Null hides the row.
+  final Future<int> Function()? onResetMediaQuarantine;
+
   @override
   Widget build(BuildContext context) {
     return Column(
@@ -43,8 +48,12 @@ class AccountSection extends StatelessWidget {
         if (controller case final AuthController auth)
           AnimatedBuilder(
             animation: auth,
-            builder: (BuildContext context, Widget? _) =>
-                _AccountCard(auth, e2ee: e2ee, binding: binding),
+            builder: (BuildContext context, Widget? _) => _AccountCard(
+              auth,
+              e2ee: e2ee,
+              binding: binding,
+              onResetMediaQuarantine: onResetMediaQuarantine,
+            ),
           )
         else
           _UnavailableCard(
@@ -56,11 +65,17 @@ class AccountSection extends StatelessWidget {
 }
 
 class _AccountCard extends StatelessWidget {
-  const _AccountCard(this.controller, {this.e2ee, this.binding});
+  const _AccountCard(
+    this.controller, {
+    this.e2ee,
+    this.binding,
+    this.onResetMediaQuarantine,
+  });
 
   final AuthController controller;
   final E2eeService? e2ee;
   final SyncBindingController? binding;
+  final Future<int> Function()? onResetMediaQuarantine;
 
   @override
   Widget build(BuildContext context) {
@@ -105,6 +120,8 @@ class _AccountCard extends StatelessWidget {
                 builder: (BuildContext context, Widget? _) =>
                     _EncryptionRows(e2ee: e2ee, ownerId: identity.id),
               ),
+            if (onResetMediaQuarantine case final Future<int> Function() reset)
+              _QuarantineRow(onReset: reset),
           ],
           if (controller.error case final String error) ...<Widget>[
             const SizedBox(height: 10),
@@ -224,6 +241,56 @@ class _EncryptionRows extends StatelessWidget {
       // locked either way; a keyring that refuses the delete is the next
       // launch's problem, and this card has no error slot of its own.
     }
+  }
+}
+
+/// QUARANTINE row (#528): media this device could not decrypt is skipped
+/// by every later sync until the key or the file changes. RESET makes the
+/// next sync try each one again; it never touches the objects themselves.
+class _QuarantineRow extends StatefulWidget {
+  _QuarantineRow({required this.onReset});
+
+  final Future<int> Function() onReset;
+
+  @override
+  State<_QuarantineRow> createState() => _QuarantineRowState();
+}
+
+class _QuarantineRowState extends State<_QuarantineRow> {
+  String _status = 'undecryptable files are skipped';
+  bool _busy = false;
+
+  Future<void> _reset() async {
+    setState(() => _busy = true);
+    String status;
+    try {
+      final int cleared = await widget.onReset();
+      status = cleared == 0
+          ? 'nothing quarantined'
+          : '$cleared file${cleared == 1 ? '' : 's'} retried on the next sync';
+    } catch (_) {
+      status = 'reset failed';
+    }
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _status = status;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        InfoRow(label: 'QUARANTINE', value: _status),
+        TextButton.icon(
+          onPressed: _busy ? null : _reset,
+          icon: const Icon(Icons.restart_alt_rounded, size: 16),
+          label: const Text('RESET QUARANTINE'),
+        ),
+      ],
+    );
   }
 }
 

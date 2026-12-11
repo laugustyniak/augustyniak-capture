@@ -910,6 +910,8 @@ class _ConfigTabState extends State<ConfigTab> {
         controller: widget.authController,
         e2ee: widget.e2ee,
         binding: widget.syncBinding,
+        onResetMediaQuarantine:
+            widget.recordingsController?.resetMediaQuarantine,
       ),
       const SizedBox(height: 22),
       CommandSection(controller: widget.controller),
