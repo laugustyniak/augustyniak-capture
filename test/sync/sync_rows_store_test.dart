@@ -79,22 +79,23 @@ void main() {
     expect(migrated.loadTable('recordings')['old']!.sealed, isTrue);
   });
 
-  test('plaintextReadGate reads the real bookkeeping: only sealed = 0 passes', () {
+  test('plaintextReadGate reads the real bookkeeping: sealed = 0 always, '
+      'sealed = 1 only at the row size', () {
     store.put('recordings', 'plain', 1, 'h');
     store.put('recordings', 'sealed', 1, 'h', sealed: true);
     // Another table's row with the same id must not count.
     store.put('segments', 'other', 1, 'h');
-    final bool Function(MediaSyncJob) gate =
+    final PlaintextRead Function(MediaSyncJob) gate =
         plaintextReadGate(store.loadTable('recordings'));
 
     MediaSyncJob job(String key) =>
         MediaSyncJob(key: key, localPath: '/x', contentHash: 'h');
 
-    expect(gate(job('captures/plain/a.m4a')), isTrue);
-    expect(gate(job('captures/sealed/a.m4a')), isFalse);
-    expect(gate(job('captures/unknown/a.m4a')), isFalse);
-    expect(gate(job('captures/other/a.m4a')), isFalse);
-    expect(gate(job('plain')), isFalse);
-    expect(gate(job('captures/plain')), isFalse);
+    expect(gate(job('captures/plain/a.m4a')), PlaintextRead.always);
+    expect(gate(job('captures/sealed/a.m4a')), PlaintextRead.ifSizeMatches);
+    expect(gate(job('captures/unknown/a.m4a')), PlaintextRead.never);
+    expect(gate(job('captures/other/a.m4a')), PlaintextRead.never);
+    expect(gate(job('plain')), PlaintextRead.never);
+    expect(gate(job('captures/plain')), PlaintextRead.never);
   });
 }

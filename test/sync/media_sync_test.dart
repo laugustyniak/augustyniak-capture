@@ -245,7 +245,7 @@ void main() {
         await MediaSyncService(
           store: sealed,
           log: log,
-          mayReadPlaintext: (_) => true,
+          mayReadPlaintext: (_) => PlaintextRead.always,
         ).sync(<MediaSyncJob>[
           job('r1.m4a', hash: hashOf(audio)),
         ], downloadRoot: dir.path);
@@ -267,7 +267,7 @@ void main() {
       final MediaSyncResult result =
           await MediaSyncService(
             store: sealed,
-            mayReadPlaintext: (_) => true,
+            mayReadPlaintext: (_) => PlaintextRead.always,
           ).sync(<MediaSyncJob>[
             job('r1.m4a', hash: hashOf(audio)),
           ], downloadRoot: dir.path);
@@ -305,7 +305,7 @@ void main() {
       final MediaSyncResult refused =
           await MediaSyncService(
             store: sealed,
-            mayReadPlaintext: (_) => false,
+            mayReadPlaintext: (_) => PlaintextRead.never,
           ).sync(<MediaSyncJob>[
             job('r1.m4a', hash: hashOf(audio)),
           ], downloadRoot: dir.path);
@@ -338,7 +338,7 @@ void main() {
       );
       final MediaSyncService service = MediaSyncService(
         store: EncryptedMediaStore(inner: bucket, cipher: mine, ownerId: 'o'),
-        mayReadPlaintext: (_) => true,
+        mayReadPlaintext: (_) => PlaintextRead.always,
       );
 
       final MediaSyncResult result = await service.sync(<MediaSyncJob>[
@@ -352,6 +352,117 @@ void main() {
       expect(File(p.join(dir.path, 'foreign.m4a')).existsSync(), isFalse);
     },
   );
+
+  group('a plaintext-era object behind a sealed row (#527)', () {
+    MediaSyncService sealedRow(MediaObjectStore s, {LogSink? log}) =>
+        MediaSyncService(
+          store: s,
+          log: log ?? const NoopLogSink(),
+          mayReadPlaintext: (_) => PlaintextRead.ifSizeMatches,
+        );
+
+    test('lands when it is exactly the row size and hashes to it', () async {
+      final _SealedOnlyStore sealed = _SealedOnlyStore();
+      sealed.objects['captures/r1/r1.m4a'] = audio;
+      final _RecordingLog log = _RecordingLog();
+
+      final MediaSyncResult result = await sealedRow(sealed, log: log).sync(
+        <MediaSyncJob>[
+          job('r1.m4a', hash: hashOf(audio), sizeBytes: audio.length),
+        ],
+        downloadRoot: dir.path,
+      );
+
+      expect(result.downloaded, 1);
+      expect(await File(p.join(dir.path, 'r1.m4a')).readAsBytes(), audio);
+      expect(log.lines.single.$1, LogLevel.warn);
+      expect(log.lines.single.$2, contains('captures/r1/r1.m4a'));
+      expect(log.lines.single.$2, contains('row size'));
+      expect(log.lines.single.$3, 'r1');
+    });
+
+    test('is rejected when shorter than the row, even on a hash match', () async {
+      const List<int> short = <int>[1, 2, 3];
+      final _SealedOnlyStore sealed = _SealedOnlyStore();
+      sealed.objects['captures/r1/r1.m4a'] = short;
+
+      final MediaSyncResult result = await sealedRow(sealed).sync(
+        <MediaSyncJob>[job('r1.m4a', hash: hashOf(short), sizeBytes: 4)],
+        downloadRoot: dir.path,
+      );
+
+      expect(result.rejected, 1);
+      expect(result.downloaded, 0);
+      expect(File(p.join(dir.path, 'r1.m4a')).existsSync(), isFalse);
+    });
+
+    test('a row without sizeBytes is still never read raw', () async {
+      final _SealedOnlyStore sealed = _SealedOnlyStore();
+      sealed.objects['captures/r1/r1.m4a'] = audio;
+      final _RecordingLog log = _RecordingLog();
+
+      final MediaSyncResult result = await sealedRow(sealed, log: log).sync(
+        <MediaSyncJob>[job('r1.m4a', hash: hashOf(audio))],
+        downloadRoot: dir.path,
+      );
+
+      expect(result.failed, 1);
+      expect(File(p.join(dir.path, 'r1.m4a')).existsSync(), isFalse);
+      expect(log.lines.first.$2, contains('is not read raw'));
+    });
+
+    test('never deletes, rewrites or uploads the object', () async {
+      final _SealedOnlyStore sealed = _SealedOnlyStore();
+      sealed.objects['captures/r1/ok.m4a'] = List<int>.of(audio);
+      sealed.objects['captures/r1/short.m4a'] = <int>[1, 2, 3];
+
+      await sealedRow(sealed).sync(<MediaSyncJob>[
+        job('ok.m4a', hash: hashOf(audio), sizeBytes: audio.length),
+        job('short.m4a', hash: hashOf(<int>[1, 2, 3]), sizeBytes: 4),
+      ], downloadRoot: dir.path);
+
+      expect(sealed.objects.keys, unorderedEquals(<String>[
+        'captures/r1/ok.m4a',
+        'captures/r1/short.m4a',
+      ]));
+      expect(sealed.objects['captures/r1/ok.m4a'], audio);
+      expect(sealed.objects['captures/r1/short.m4a'], <int>[1, 2, 3]);
+    });
+
+    test(
+      'with the real encrypted store: raw lands, foreign ciphertext does not',
+      () async {
+        final E2eeKeyDerivation kdf = E2eeKeyDerivation(iterations: 1000);
+        final E2eeCipher mine = E2eeCipher(
+          key: await kdf.deriveKey(passphrase: 'mine', salt: kdf.generateSalt()),
+        );
+        final E2eeCipher theirs = E2eeCipher(
+          key: await kdf.deriveKey(
+            passphrase: 'theirs',
+            salt: kdf.generateSalt(),
+          ),
+        );
+        final FakeMediaStore bucket = FakeMediaStore();
+        bucket.objects['captures/r1/raw.m4a'] = audio;
+        bucket.objects['captures/r1/foreign.m4a'] = await theirs.sealBytes(
+          audio,
+          aad: utf8.encode('o\ncaptures/r1/foreign.m4a'),
+        );
+
+        final MediaSyncResult result = await sealedRow(
+          EncryptedMediaStore(inner: bucket, cipher: mine, ownerId: 'o'),
+        ).sync(<MediaSyncJob>[
+          job('raw.m4a', hash: hashOf(audio), sizeBytes: audio.length),
+          job('foreign.m4a', hash: hashOf(audio), sizeBytes: audio.length),
+        ], downloadRoot: dir.path);
+
+        expect(result.downloaded, 1);
+        expect(result.rejected, 1);
+        expect(File(p.join(dir.path, 'raw.m4a')).readAsBytesSync(), audio);
+        expect(File(p.join(dir.path, 'foreign.m4a')).existsSync(), isFalse);
+      },
+    );
+  });
 
   test('a download no longer wanted is not renamed into place', () async {
     store.objects['captures/r1/r1.m4a'] = audio;
