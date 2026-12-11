@@ -212,7 +212,7 @@ void _appendContext(StringBuffer buffer, EnrichmentContext context) {
 String _describeRoute(SuggestedRouteKind kind) => switch (kind) {
   SuggestedRouteKind.file => "append to the project's inbox file",
   SuggestedRouteKind.command =>
-    "file a brief with the project's Command workspace, to be planned and "
+    "send it to the project's agent control plane, to be planned and "
         'executed there',
   SuggestedRouteKind.agent =>
     'hand to a coding agent on this machine, which the user reviews first',
