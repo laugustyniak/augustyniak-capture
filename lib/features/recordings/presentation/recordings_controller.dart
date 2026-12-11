@@ -4346,6 +4346,7 @@ class RecordingsController extends ChangeNotifier {
   static SuggestedRouteKind? _suggestedKindFor(RouteKind kind) => switch (kind) {
     RouteKind.file => SuggestedRouteKind.file,
     RouteKind.command || RouteKind.hermes => SuggestedRouteKind.command,
+    RouteKind.agent => SuggestedRouteKind.agent,
     _ => null,
   };
 
