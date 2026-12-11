@@ -4498,6 +4498,7 @@ class RecordingsController extends ChangeNotifier {
     // fallback cascade — and never writes a uuid as a heading.
     title: displayNameFor(recording),
     rawTitle: recording.title,
+    deliveries: recording.routes.length,
     body: recording.transcript ?? '',
     sourceFiles: <String>[
       for (final CaptureSegment segment in recording.segments) segment.filePath,
@@ -5019,7 +5020,7 @@ class RecordingsController extends ChangeNotifier {
       return true;
     } catch (exception) {
       _logSink.log(
-        'Could not read the Command outcome aloud: $exception',
+        'Could not read the outcome aloud: $exception',
         level: LogLevel.warn,
         recordingId: id,
       );

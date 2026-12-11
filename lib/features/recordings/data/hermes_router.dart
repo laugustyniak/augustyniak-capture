@@ -15,7 +15,9 @@ import '../domain/route_record.dart';
 /// Same rules as every destination behind `CaptureRouter`: delivery first, and
 /// a throw leaves the capture open and retryable. The retry is safe because
 /// the capture id is the task's `--idempotency-key`, so a second create returns
-/// the task the first one made.
+/// the task the first one made. A failed send appends no route, so its retry
+/// keeps that key; a follow-up after REPLY has one more route and gets
+/// `<id>-<deliveries>`, a new task rather than the first one handed back.
 ///
 /// Process arguments are a list, never a shell string, and nothing capture-
 /// derived can be read as an option: the title is a positional that is
@@ -74,6 +76,9 @@ class HermesRouter implements CaptureRouter {
     }
     final String profile = project.hermesProfile!.trim();
     final String repoPath = project.repoPath.trim();
+    final String key = capture.deliveries == 0
+        ? capture.id
+        : '${capture.id}-${capture.deliveries}';
 
     final CommandResult result = await _runner.run(hermes, <String>[
       'kanban',
@@ -82,7 +87,7 @@ class HermesRouter implements CaptureRouter {
       '--body=${capturePrompt(capture)}',
       '--assignee',
       profile,
-      '--idempotency-key=${capture.id}',
+      '--idempotency-key=$key',
       // An autonomous worker never starts in the main checkout.
       if (repoPath.isNotEmpty) ...<String>['--workspace', 'worktree:$repoPath'],
       '--json',
