@@ -163,15 +163,11 @@ class ProjectsController extends ChangeNotifier {
       // Command wins when both are given; without it, Hermes may bind. A null
       // profile clears it, so the caller passes the current one to keep it.
       final String? profile = _optional(hermesProfile);
-      return profile == null
-          ? project.copyWith(
-              clearCommandBinding: true,
-              clearHermesBinding: true,
-            )
-          : project.copyWith(
-              clearCommandBinding: true,
-              hermesProfile: profile,
-            );
+      return project.copyWith(
+        clearCommandBinding: true,
+        hermesProfile: profile,
+        clearHermesBinding: profile == null,
+      );
     }
     final bool unchanged =
         previous?.commandHost == boundHost &&
@@ -223,13 +219,11 @@ class ProjectsController extends ChangeNotifier {
       final Project? mine = byId[p.id];
       // Launch settings never travel (SyncRowCodec.project): an existing
       // project keeps this device's own and a new one starts with none.
-      final Project incoming = p.copyWith(
+      byId[p.id] = p.copyWith(
         agentSettings: mine?.agentSettings ?? const <AgentKind, AgentSettings>{},
-        clearHermesBinding: true,
+        hermesProfile: mine?.hermesProfile,
+        clearHermesBinding: mine?.hermesProfile == null,
       );
-      byId[p.id] = mine?.hermesProfile == null
-          ? incoming
-          : incoming.copyWith(hermesProfile: mine!.hermesProfile);
     }
     await _save(byId.values.toList(), activeProjectId: _activeProjectId);
   }

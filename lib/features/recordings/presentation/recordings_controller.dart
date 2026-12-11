@@ -4343,7 +4343,7 @@ class RecordingsController extends ChangeNotifier {
   /// kind no suggestion names. Hermes is a Command-shaped destination — the
   /// project's agent control plane — so it reuses [SuggestedRouteKind.command]
   /// rather than adding a value an older build could not read.
-  static SuggestedRouteKind? _suggestedKindFor(RouteKind kind) => switch (kind) {
+  static SuggestedRouteKind? _suggestedKindFor(RouteKind? kind) => switch (kind) {
     RouteKind.file => SuggestedRouteKind.file,
     RouteKind.command || RouteKind.hermes => SuggestedRouteKind.command,
     RouteKind.agent => SuggestedRouteKind.agent,
@@ -4359,8 +4359,7 @@ class RecordingsController extends ChangeNotifier {
       _routedCapture(recording),
     );
     return <SuggestedRouteKind>[
-      if (resolved != null && _suggestedKindFor(resolved) != null)
-        _suggestedKindFor(resolved)!,
+      if (_suggestedKindFor(resolved) case final SuggestedRouteKind kind) kind,
       if (canHandoff(recording)) SuggestedRouteKind.agent,
     ];
   }
