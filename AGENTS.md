@@ -10,6 +10,8 @@ The `pubspec.yaml` name, the runtime app title and the platform display names ar
 
 **The identifier was changed once, and that change was a migration rather than a rename** — see `docs/plans/2026-08-04-augustyniak-capture-rebrand.md`. A new identifier publishes a _different_ app: existing installs never upgrade, the signing key stops matching, and on Android and iOS the old container — with the recordings in it — is left behind under the old id. That cost was paid once, deliberately. **Treat the identifier as immutable again from here**: the next change costs every install a second time. `test/rebrand_test.dart` pins the current values so a half-finished rename fails instead of shipping. README is in English; **user-facing strings in code are English** (they were Polish until the design pass — do not reintroduce Polish), and so are identifiers and comments. Strings already stored on disk (a provider profile the user named) keep whatever they were saved as; only code literals were translated.
 
+The Wear OS module (`android/wear/`) carries the same `applicationId` as the phone, because the Data Layer pairs the two by id and signing certificate, while its Gradle `namespace` stays `ai.augustyniak.capture.wear` on purpose (`test/rebrand_test.dart` pins both).
+
 ## Commands
 
 Platform directories (`android/`, `ios/`) are partial. Generate the full native scaffolding with the local Flutter SDK before running — this keeps `lib/` intact:
