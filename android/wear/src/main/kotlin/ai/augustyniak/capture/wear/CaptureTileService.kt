@@ -21,10 +21,12 @@ import com.google.common.util.concurrent.ListenableFuture
 class CaptureTileService : TileService() {
     override fun onTileRequest(requestParams: RequestBuilders.TileRequest): ListenableFuture<TileBuilders.Tile> {
         val recording = RecordingService.isRecording
-        val saved = Recordings.savedCount(Recordings.directory(this))
+        val directory = Recordings.directory(this)
+        val saved = Recordings.savedCount(directory)
+        val unsent = Recordings.unsentCount(directory)
         val tile = TileBuilders.Tile.Builder()
             .setResourcesVersion(RESOURCES_VERSION)
-            .setTileTimeline(TimelineBuilders.Timeline.fromLayoutElement(layout(recording, saved)))
+            .setTileTimeline(TimelineBuilders.Timeline.fromLayoutElement(layout(recording, saved, unsent)))
             .build()
         return immediate(tile)
     }
@@ -39,7 +41,7 @@ class CaptureTileService : TileService() {
             .build(),
     )
 
-    private fun layout(recording: Boolean, saved: Int): LayoutElementBuilders.LayoutElement {
+    private fun layout(recording: Boolean, saved: Int, unsent: Int): LayoutElementBuilders.LayoutElement {
         val toggle = ModifiersBuilders.Clickable.Builder()
             .setId("toggle")
             .setOnClick(
@@ -93,7 +95,7 @@ class CaptureTileService : TileService() {
             .addContent(LayoutElementBuilders.Spacer.Builder().setHeight(dp(8f)).build())
             .addContent(button)
             .addContent(LayoutElementBuilders.Spacer.Builder().setHeight(dp(8f)).build())
-            .addContent(text("$saved on watch · local", MUTED))
+            .addContent(text("$saved on watch · ${unsentLabel(unsent)}", MUTED))
             .build()
     }
 

@@ -1,10 +1,12 @@
 package ai.augustyniak.capture.wear.ui
 
+import ai.augustyniak.capture.wear.OutboxEvents
 import ai.augustyniak.capture.wear.R
 import ai.augustyniak.capture.wear.RecorderState
 import ai.augustyniak.capture.wear.RecordingService
 import ai.augustyniak.capture.wear.Recordings
 import ai.augustyniak.capture.wear.formatDuration
+import ai.augustyniak.capture.wear.unsentLabel
 import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -116,9 +118,14 @@ private fun HomeRoute(state: RecorderState, onToggleRecording: () -> Unit, onOpe
 @Composable
 private fun StartScreen(state: RecorderState, onRecord: () -> Unit, onOpenQueue: () -> Unit) {
     val context = LocalContext.current
-    val saved by produceState(0, state.lastSaved) {
-        value = withContext(Dispatchers.IO) { Recordings.savedCount(Recordings.directory(context)) }
+    val revision by OutboxEvents.revision.collectAsState()
+    val counts by produceState(0 to 0, state.lastSaved, revision) {
+        value = withContext(Dispatchers.IO) {
+            val directory = Recordings.directory(context)
+            Recordings.savedCount(directory) to Recordings.unsentCount(directory)
+        }
     }
+    val (saved, unsent) = counts
     Column(
         modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -140,9 +147,8 @@ private fun StartScreen(state: RecorderState, onRecord: () -> Unit, onOpenQueue:
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text("$saved on watch", color = Wear.mutedForeground, fontSize = 13.sp)
-            // Nothing leaves the watch yet: the honest state is "local", not "sync".
-            Dot(Wear.amber, 6.dp)
-            Text("local", color = Wear.mutedForeground, fontSize = 13.sp)
+            Dot(if (unsent == 0) Wear.green else Wear.amber, 6.dp)
+            Text(unsentLabel(unsent), color = Wear.mutedForeground, fontSize = 13.sp)
         }
         state.error?.let {
             Text(

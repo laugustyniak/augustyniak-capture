@@ -16,6 +16,8 @@ data class WatchRecording(
     val sizeBytes: Long,
     /** `false` for a `.pending` file the recorder never finished renaming. */
     val finished: Boolean,
+    /** The phone acknowledged this take; the watch keeps it for a week more. */
+    val sent: Boolean = false,
 )
 
 object Recordings {
@@ -24,6 +26,9 @@ object Recordings {
     /** Finished recordings only, so the count matches what the queue can play. */
     fun savedCount(directory: File): Int =
         directory.listFiles().orEmpty().count { it.isFile && it.extension == "m4a" }
+
+    /** Finished takes the phone has not acknowledged yet. */
+    fun unsentCount(directory: File): Int = WearOutbox.unsent(directory).size
 
     /**
      * Newest first. [activeFile] is the `.pending` file still being written, which
@@ -41,6 +46,7 @@ object Recordings {
                     durationMs = if (finished) durationOf(it) else null,
                     sizeBytes = it.length(),
                     finished = finished,
+                    sent = finished && WearOutbox.isSent(directory, it.nameWithoutExtension),
                 )
             }
 
@@ -82,6 +88,16 @@ fun formatWhen(savedAtMillis: Long, now: Instant, zone: ZoneId, locale: Locale =
 fun formatClock(savedAtMillis: Long, zone: ZoneId, is24Hour: Boolean): String =
     Instant.ofEpochMilli(savedAtMillis).atZone(zone)
         .format(DateTimeFormatter.ofPattern(if (is24Hour) "HH:mm" else "h:mm a", Locale.ENGLISH))
+
+/** The detail screen's state line for one take. */
+fun deliveryLabel(recording: WatchRecording): String = when {
+    !recording.finished -> "Stopped before saving. File kept."
+    recording.sent -> "Sent to phone"
+    else -> "On this watch, not sent yet"
+}
+
+/** The start screen's and tile's aggregate: what is still waiting for the phone. */
+fun unsentLabel(unsent: Int): String = if (unsent == 0) "all sent" else "$unsent not sent"
 
 fun formatSize(bytes: Long): String =
     if (bytes < 1024 * 1024) "${(bytes + 1023) / 1024} KB"

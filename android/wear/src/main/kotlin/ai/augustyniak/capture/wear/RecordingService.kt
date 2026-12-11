@@ -1,5 +1,6 @@
 package ai.augustyniak.capture.wear
 
+import ai.augustyniak.capture.io.DurableFile
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
@@ -141,9 +142,14 @@ class RecordingService : Service() {
             // before it is renamed into the queue.
             if (file == null || !file.isFile || file.length() == 0L) error("Recording is empty")
             val completed = File(file.parentFile, "${file.nameWithoutExtension}.m4a")
-            if (!file.renameTo(completed)) error("Could not save recording")
+            // Sync, rename, re-check the length. A failure keeps the .pending file.
+            val result = finalizeRecording(file, completed) {}
+            if (result is DurableFile.Result.Failed) error("Could not save recording")
             publish(this, RecorderState(lastSaved = completed.name, lastDurationMs = durationMs))
             vibrate()
+            // After the save is confirmed and published. Best effort: enqueue logs and
+            // swallows its own failure, which can never reach a recording already on disk.
+            SendWorker.enqueue(applicationContext)
         } catch (error: Exception) {
             publish(this, RecorderState(error = "Could not save recording: ${error.message ?: error.javaClass.simpleName}"))
         } finally {

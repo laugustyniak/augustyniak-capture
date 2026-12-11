@@ -62,6 +62,20 @@ void main() {
     expect(read('windows/CMakeLists.txt'), contains(packageName));
   });
 
+  test('the watch app shares the application id but not the namespace', () {
+    final String wear = read('android/wear/build.gradle.kts');
+
+    // Different on purpose: the Data Layer matches channels and messages by
+    // application id plus signing certificate, so the watch must carry the
+    // phone's id. The namespace only names R and the Kotlin package, and stays
+    // `.wear` so the two modules' generated classes do not collide.
+    expect(wear, contains('applicationId = "$applicationId"'));
+    expect(wear, contains('namespace = "$applicationId.wear"'));
+
+    // Same signing key as the phone, or the Data Layer silently stops matching.
+    expect(wear, contains('key.properties'));
+  });
+
   // The desktop installer names the app in six more places — the bundle
   // directory, the symlink, seven icon file names, the `.desktop` file name,
   // its `Icon=` key and its `StartupWMClass`. None of them is compiled, so a

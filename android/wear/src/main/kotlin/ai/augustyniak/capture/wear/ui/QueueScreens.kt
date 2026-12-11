@@ -1,9 +1,11 @@
 package ai.augustyniak.capture.wear.ui
 
+import ai.augustyniak.capture.wear.OutboxEvents
 import ai.augustyniak.capture.wear.R
 import ai.augustyniak.capture.wear.RecorderState
 import ai.augustyniak.capture.wear.Recordings
 import ai.augustyniak.capture.wear.WatchRecording
+import ai.augustyniak.capture.wear.deliveryLabel
 import ai.augustyniak.capture.wear.formatClock
 import ai.augustyniak.capture.wear.formatDuration
 import ai.augustyniak.capture.wear.formatSize
@@ -26,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -60,7 +63,9 @@ import java.util.Locale
 @Composable
 private fun rememberRecordings(state: RecorderState): List<WatchRecording>? {
     val context = LocalContext.current
-    val recordings by produceState<List<WatchRecording>?>(null, state.lastSaved, state.activeFile) {
+    // Keyed on the outbox revision too, so a take flips to "sent" when its ack lands.
+    val revision by OutboxEvents.revision.collectAsState()
+    val recordings by produceState<List<WatchRecording>?>(null, state.lastSaved, state.activeFile, revision) {
         value = withContext(Dispatchers.IO) {
             Recordings.load(Recordings.directory(context), state.activeFile, Recordings::durationOf)
         }
@@ -107,7 +112,7 @@ private fun QueueRow(recording: WatchRecording, zone: ZoneId, now: Instant, onCl
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        Dot(if (recording.finished) Wear.accent else Wear.red, 6.dp)
+        Dot(if (!recording.finished) Wear.red else if (recording.sent) Wear.green else Wear.accent, 6.dp)
         Column(Modifier.weight(1f)) {
             Text(
                 title(recording, zone),
@@ -118,8 +123,11 @@ private fun QueueRow(recording: WatchRecording, zone: ZoneId, now: Instant, onCl
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                listOfNotNull(recording.durationMs?.let(::formatDuration), formatWhen(recording.savedAtMillis, now, zone))
-                    .joinToString(" · "),
+                listOfNotNull(
+                    recording.durationMs?.let(::formatDuration),
+                    formatWhen(recording.savedAtMillis, now, zone),
+                    if (recording.finished) (if (recording.sent) "sent" else "not sent") else null,
+                ).joinToString(" · "),
                 color = Wear.mutedForeground,
                 fontFamily = Wear.mono,
                 fontSize = 11.sp,
@@ -161,7 +169,8 @@ private fun EmptyQueue(onRecord: () -> Unit) {
 @Composable
 fun DetailScreen(name: String) {
     val context = LocalContext.current
-    val recording by produceState<WatchRecording?>(null, name) {
+    val revision by OutboxEvents.revision.collectAsState()
+    val recording by produceState<WatchRecording?>(null, name, revision) {
         value = withContext(Dispatchers.IO) {
             Recordings.load(Recordings.directory(context), activeFile = null, Recordings::durationOf)
                 .firstOrNull { it.file.name == name }
@@ -206,7 +215,7 @@ fun DetailScreen(name: String) {
             }
             item {
                 Text(
-                    if (current.finished) "On this watch, not sent yet" else "Stopped before saving. File kept.",
+                    deliveryLabel(current),
                     color = Wear.mutedForeground,
                     fontSize = 12.sp,
                     textAlign = TextAlign.Center,

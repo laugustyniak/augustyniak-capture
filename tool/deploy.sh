@@ -327,6 +327,8 @@ install_macos() {
 # uninstall the user runs by hand.
 install_android() {
   local apk="build/app/outputs/flutter-apk/app-release.apk"
+  # The watch module builds into build/wear (android/build.gradle.kts).
+  local wear_apk="build/wear/outputs/apk/release/wear-release.apk"
   local adb=""
   local candidate
   for candidate in "$(command -v adb 2>/dev/null || true)" \
@@ -348,30 +350,74 @@ install_android() {
     exit 3
   }
 
+  # Which attached devices are watches. The phone app and the watch app share an
+  # application id and are built from different modules, so each device gets its
+  # own APK: the phone build is never pushed to a watch and the wear build never
+  # to a phone (#533). Probed with `if`, like the model below, so a device that
+  # cannot answer does not end the script; it is classed unknown and skipped by
+  # the install loop, because guessing "phone" could push the phone APK to a watch.
+  local classified="" kind chars serial
+  for serial in $devices; do
+    kind=unknown
+    if chars="$("$adb" -s "$serial" shell getprop ro.build.characteristics 2>/dev/null | tr -d '\r')"; then
+      case ",$chars," in
+        *,watch,*) kind=watch ;;
+        *) kind=phone ;;
+      esac
+    fi
+    classified="$classified $kind|$serial"
+  done
+  local need_phone=0 need_wear=0
+  case "$classified" in *" phone|"*) need_phone=1 ;; esac
+  case "$classified" in *" watch|"*) need_wear=1 ;; esac
+
   if [ "$skip_build" = 0 ]; then
     # No release keystore here means the phone's installs are bound to the
     # debug keystore on purpose (there is no store upload), so the build is told
     # the debug signature is intended; the signer is still reported below.
-    if [ ! -f android/key.properties ]; then
-      ORG_GRADLE_PROJECT_allowDebugSigning=true flutter build apk "${build_args[@]}"
-    else
-      flutter build apk "${build_args[@]}"
+    if [ "$need_phone" = 1 ]; then
+      if [ ! -f android/key.properties ]; then
+        ORG_GRADLE_PROJECT_allowDebugSigning=true flutter build apk "${build_args[@]}"
+      else
+        flutter build apk "${build_args[@]}"
+      fi
+    fi
+    # The watch needs the same key as the phone or the Data Layer never pairs
+    # them (android/wear/README.md); `:wear` reads the same key.properties.
+    if [ "$need_wear" = 1 ]; then
+      if [ ! -f android/key.properties ]; then
+        (cd android && ORG_GRADLE_PROJECT_allowDebugSigning=true ./gradlew :wear:assembleRelease)
+      else
+        (cd android && ./gradlew :wear:assembleRelease)
+      fi
     fi
   fi
-  [ -f "$apk" ] || { echo "deploy: no built APK at $apk — drop --skip-build" >&2; exit 1; }
+  if [ "$need_phone" = 1 ]; then
+    [ -f "$apk" ] || { echo "deploy: no built APK at $apk — drop --skip-build" >&2; exit 1; }
+  fi
+  if [ "$need_wear" = 1 ]; then
+    [ -f "$wear_apk" ] || { echo "deploy: no built wear APK at $wear_apk — drop --skip-build" >&2; exit 1; }
+  fi
 
   # `CN=Android Debug` is the silent fallback when android/key.properties is
   # missing — see docs/platform-setup.md. Reported, because it decides
   # whether the install below can replace what is on the phone.
-  local apksigner
+  local apksigner built
   apksigner="$(ls -1 "$(dirname "$(dirname "$adb")")"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1 || true)"
   if [ -n "$apksigner" ]; then
-    "$apksigner" verify --print-certs "$apk" 2>/dev/null \
-      | sed -n 's/^Signer #1 certificate DN: /deploy: APK signed by /p' || true
+    for built in "$apk" "$wear_apk"; do
+      [ -f "$built" ] || continue
+      "$apksigner" verify --print-certs "$built" 2>/dev/null \
+        | sed -n "s|^Signer #1 certificate DN: |deploy: $(basename "$built") signed by |p" || true
+    done
   fi
 
-  local serial output failed=0 installed=0
-  for serial in $devices; do
+  local entry output failed=0 installed=0 install_apk
+  for entry in $classified; do
+    kind="${entry%%|*}"
+    serial="${entry#*|}"
+    install_apk="$apk"
+    [ "$kind" = watch ] && install_apk="$wear_apk"
     local model
     # Probed with `if`, never as a bare assignment: under `set -e` a failing
     # `getprop` would end the whole script here — silently, after an earlier
@@ -383,8 +429,12 @@ install_android() {
       echo "deploy: $serial not reachable — skipped"
       continue
     fi
-    echo "deploy: installing on ${model:-unknown} ($serial)"
-    if output="$("$adb" -s "$serial" install -r "$apk" 2>&1)"; then
+    if [ "$kind" = unknown ]; then
+      echo "deploy: $serial kind unknown (ro.build.characteristics unreadable) — skipped"
+      continue
+    fi
+    echo "deploy: installing on ${model:-unknown} ($serial, $kind)"
+    if output="$("$adb" -s "$serial" install -r "$install_apk" 2>&1)"; then
       echo "deploy: installed on ${model:-$serial}"
       installed=1
     else
