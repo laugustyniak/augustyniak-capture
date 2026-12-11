@@ -6718,7 +6718,8 @@ class RecordingsController extends ChangeNotifier {
       // it — a separate kind here would split one habit across two bars.
       RouteKind.agent ||
       RouteKind.command ||
-      RouteKind.assistant => ClosureKind.handoff,
+      RouteKind.assistant ||
+      RouteKind.hermes => ClosureKind.handoff,
       RouteKind.external => ClosureKind.agent,
     };
   }
