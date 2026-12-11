@@ -781,12 +781,23 @@ Four rules, each with a test that fails when it is broken
   `PlaintextFallbackMediaStore.downloadUnsealed`, which hands over the stored
   bytes. `MediaSyncService` asks for them only when `download` threw
   `E2eeDecryptionException` before yielding anything **and** its
-  `mayReadPlaintext` callback says yes. `content_hash` travels unauthenticated
-  (the segment envelope holds only `text`/`error`), so a hash match alone
-  would let a hostile server plant raw bytes under a forged row; the
-  controller therefore answers yes only for a recording whose `sync_rows`
-  entry exists with `sealed = 0`, the same rule as the row downgrade below.
-  Otherwise the failure stands and is logged as "not read raw". When it does
+  `mayReadPlaintext` callback allows it. That callback (`plaintextReadGate`)
+  answers one of three `PlaintextRead` values from the recording's
+  `sync_rows` entry: `always` for `sealed = 0`, `ifSizeMatches` for
+  `sealed = 1`, `never` for an unknown id or any other key shape.
+  **Behind a sealed row (#527)** the raw read is allowed only when the row
+  carries a `sizeBytes` and the stored object is exactly that size: the read
+  is capped at it, and a shorter object is `rejected`. A sealed object is the
+  clear size plus `E2eeCipher.envelopeOverheadBytes`, so this tells an object
+  uploaded raw before enrollment (whose row was later re-pushed sealed, and
+  `sealed` never clears) from one sealed under another key. Without this an
+  intact object that may be the only copy was refused for good. **It is not
+  an authentication.** `content_hash` and `size_bytes` both travel outside
+  the envelope (it holds only `text`/`error`), so a hostile server that
+  forges both can still plant raw bytes under a sealed row: the owner
+  accepted that trade-off over refusing forever. A row without `sizeBytes`
+  is still never read raw behind a sealed row. Otherwise the failure stands
+  and is logged as "not read raw". When it does
   read raw it logs one `warn` line
   with the object key and recording id, and runs the bytes through the same
   stream-and-hash check as any download: they land only if they hash to the

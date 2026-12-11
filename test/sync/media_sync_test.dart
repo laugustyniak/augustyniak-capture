@@ -381,20 +381,23 @@ void main() {
       expect(log.lines.single.$3, 'r1');
     });
 
-    test('is rejected when shorter than the row, even on a hash match', () async {
-      const List<int> short = <int>[1, 2, 3];
-      final _SealedOnlyStore sealed = _SealedOnlyStore();
-      sealed.objects['captures/r1/r1.m4a'] = short;
+    test(
+      'is rejected when shorter than the row, even on a hash match',
+      () async {
+        const List<int> short = <int>[1, 2, 3];
+        final _SealedOnlyStore sealed = _SealedOnlyStore();
+        sealed.objects['captures/r1/r1.m4a'] = short;
 
-      final MediaSyncResult result = await sealedRow(sealed).sync(
-        <MediaSyncJob>[job('r1.m4a', hash: hashOf(short), sizeBytes: 4)],
-        downloadRoot: dir.path,
-      );
+        final MediaSyncResult result = await sealedRow(sealed).sync(
+          <MediaSyncJob>[job('r1.m4a', hash: hashOf(short), sizeBytes: 4)],
+          downloadRoot: dir.path,
+        );
 
-      expect(result.rejected, 1);
-      expect(result.downloaded, 0);
-      expect(File(p.join(dir.path, 'r1.m4a')).existsSync(), isFalse);
-    });
+        expect(result.rejected, 1);
+        expect(result.downloaded, 0);
+        expect(File(p.join(dir.path, 'r1.m4a')).existsSync(), isFalse);
+      },
+    );
 
     test('a row without sizeBytes is still never read raw', () async {
       final _SealedOnlyStore sealed = _SealedOnlyStore();
@@ -421,10 +424,13 @@ void main() {
         job('short.m4a', hash: hashOf(<int>[1, 2, 3]), sizeBytes: 4),
       ], downloadRoot: dir.path);
 
-      expect(sealed.objects.keys, unorderedEquals(<String>[
-        'captures/r1/ok.m4a',
-        'captures/r1/short.m4a',
-      ]));
+      expect(
+        sealed.objects.keys,
+        unorderedEquals(<String>[
+          'captures/r1/ok.m4a',
+          'captures/r1/short.m4a',
+        ]),
+      );
       expect(sealed.objects['captures/r1/ok.m4a'], audio);
       expect(sealed.objects['captures/r1/short.m4a'], <int>[1, 2, 3]);
     });
@@ -434,7 +440,10 @@ void main() {
       () async {
         final E2eeKeyDerivation kdf = E2eeKeyDerivation(iterations: 1000);
         final E2eeCipher mine = E2eeCipher(
-          key: await kdf.deriveKey(passphrase: 'mine', salt: kdf.generateSalt()),
+          key: await kdf.deriveKey(
+            passphrase: 'mine',
+            salt: kdf.generateSalt(),
+          ),
         );
         final E2eeCipher theirs = E2eeCipher(
           key: await kdf.deriveKey(
@@ -449,12 +458,13 @@ void main() {
           aad: utf8.encode('o\ncaptures/r1/foreign.m4a'),
         );
 
-        final MediaSyncResult result = await sealedRow(
-          EncryptedMediaStore(inner: bucket, cipher: mine, ownerId: 'o'),
-        ).sync(<MediaSyncJob>[
-          job('raw.m4a', hash: hashOf(audio), sizeBytes: audio.length),
-          job('foreign.m4a', hash: hashOf(audio), sizeBytes: audio.length),
-        ], downloadRoot: dir.path);
+        final MediaSyncResult result =
+            await sealedRow(
+              EncryptedMediaStore(inner: bucket, cipher: mine, ownerId: 'o'),
+            ).sync(<MediaSyncJob>[
+              job('raw.m4a', hash: hashOf(audio), sizeBytes: audio.length),
+              job('foreign.m4a', hash: hashOf(audio), sizeBytes: audio.length),
+            ], downloadRoot: dir.path);
 
         expect(result.downloaded, 1);
         expect(result.rejected, 1);
