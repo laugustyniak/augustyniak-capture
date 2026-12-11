@@ -797,9 +797,10 @@ Four rules, each with a test that fails when it is broken
   forges both can still plant raw bytes under a sealed row: the owner
   accepted that trade-off over refusing forever. A row without `sizeBytes`
   is still never read raw behind a sealed row. Otherwise the failure stands
-  and is logged as "not read raw". When it does
-  read raw it logs one `warn` line
-  with the object key and recording id, and runs the bytes through the same
+  and is logged as "not read raw". A foreign-key ciphertext behind a sealed
+  row is 28 bytes over the cap, so it now ends as `rejected` rather than
+  `failed`, after the raw-read `warn` line. When it does read raw it logs one
+  `warn` line with the object key and recording id, and runs the bytes through the same
   stream-and-hash check as any download: they land only if they hash to the
   synced `contentHash`. A sealed object can never satisfy that (its bytes are
   the ciphertext), so a wrong key or a swapped blob ends as `rejected`, not

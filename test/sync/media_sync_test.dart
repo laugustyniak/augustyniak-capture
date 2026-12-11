@@ -292,7 +292,7 @@ void main() {
   });
 
   test(
-    'a sealed recording is never read raw, even if the bytes would hash',
+    'an unknown recording is never read raw, even at the row size and hash',
     () async {
       final _SealedOnlyStore sealed = _SealedOnlyStore();
       sealed.objects['captures/r1/r1.m4a'] = audio;
@@ -300,14 +300,14 @@ void main() {
 
       final MediaSyncResult unwired =
           await MediaSyncService(store: sealed, log: log).sync(<MediaSyncJob>[
-            job('r1.m4a', hash: hashOf(audio)),
+            job('r1.m4a', hash: hashOf(audio), sizeBytes: audio.length),
           ], downloadRoot: dir.path);
       final MediaSyncResult refused =
           await MediaSyncService(
             store: sealed,
             mayReadPlaintext: (_) => PlaintextRead.never,
           ).sync(<MediaSyncJob>[
-            job('r1.m4a', hash: hashOf(audio)),
+            job('r1.m4a', hash: hashOf(audio), sizeBytes: audio.length),
           ], downloadRoot: dir.path);
 
       expect(unwired.failed, 1);
@@ -396,6 +396,7 @@ void main() {
         expect(result.rejected, 1);
         expect(result.downloaded, 0);
         expect(File(p.join(dir.path, 'r1.m4a')).existsSync(), isFalse);
+        expect(dir.listSync(), isEmpty, reason: 'no .part left behind');
       },
     );
 
