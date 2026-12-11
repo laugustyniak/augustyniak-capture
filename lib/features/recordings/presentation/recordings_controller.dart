@@ -4474,6 +4474,7 @@ class RecordingsController extends ChangeNotifier {
     // Resolved here so a destination never has to reimplement the card's
     // fallback cascade — and never writes a uuid as a heading.
     title: displayNameFor(recording),
+    rawTitle: recording.title,
     body: recording.transcript ?? '',
     sourceFiles: <String>[
       for (final CaptureSegment segment in recording.segments) segment.filePath,
