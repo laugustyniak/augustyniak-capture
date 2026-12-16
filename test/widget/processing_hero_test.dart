@@ -6,7 +6,6 @@ import 'package:augustyniak_capture/features/recordings/domain/recording.dart';
 import 'package:augustyniak_capture/features/recordings/presentation/capture_focus_view.dart';
 import 'package:augustyniak_capture/features/recordings/presentation/card_parts.dart';
 import 'package:augustyniak_capture/features/recordings/presentation/processing_hero.dart';
-import 'package:augustyniak_capture/features/recordings/presentation/queue_list_row.dart';
 import 'package:augustyniak_capture/features/recordings/presentation/queue_tab.dart';
 import 'package:augustyniak_capture/features/recordings/presentation/recordings_controller.dart';
 import 'package:augustyniak_capture/features/settings/domain/animation_speed.dart';
@@ -212,7 +211,7 @@ void main() {
     expect(state.debugSeconds as double, before);
   });
 
-  testWidgets('a saved voice note becomes the focused capture', (
+  testWidgets('a new voice note stays on the desk list, selection kept', (
     WidgetTester tester,
   ) async {
     tester.view.physicalSize = const Size(1400, 900);
@@ -259,18 +258,13 @@ void main() {
     await tester.pump();
 
     final String added = controller.recordings.first.id;
-    // The desk filter remains, but Save moves the detail panel to the capture
-    // the user just created.
+    // The desk filter held and the previous selection stayed.
     expect(find.text('Done capture'), findsNothing);
-    expect(shownId(), added);
-    expect(find.byType(ProcessingHero), findsOneWidget);
+    expect(shownId(), 'old');
+    expect(find.byType(ProcessingHero), findsNothing);
     // The new row is in the list and shows its own processing indicator.
-    final Finder row = find.byWidgetPredicate(
-      (Widget widget) =>
-          widget is QueueListRow && widget.recording.id == added,
-    );
+    final Finder row = find.byKey(ValueKey<String>(added));
     expect(row, findsOneWidget);
-    expect(tester.widget<QueueListRow>(row).selected, isTrue);
     expect(
       find.descendant(of: row, matching: find.byType(ScanLine)),
       findsOneWidget,
@@ -323,7 +317,6 @@ void main() {
       ValueKey<String>(controller.recordings.first.id),
     );
     expect(row, findsOneWidget);
-    expect(tester.widget<QueueListRow>(row).selected, isTrue);
     expect(
       find.descendant(of: row, matching: find.byType(ScanLine)),
       findsOneWidget,

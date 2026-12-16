@@ -622,6 +622,8 @@ class _QueueTabState extends State<QueueTab> {
         .where((Recording item) => item.id == added.id)
         .firstOrNull;
     if (capture == null) return;
+    final double width =
+        context.size?.width ?? MediaQuery.sizeOf(context).width;
     final List<Project> projects =
         widget.projects?.projects ?? const <Project>[];
     final String? effectiveProjectFilterId =
@@ -632,7 +634,14 @@ class _QueueTabState extends State<QueueTab> {
       capture,
     ], effectiveProjectFilterId).isEmpty;
     setState(() {
-      focusedId = capture.id;
+      // With no explicit selection the panel falls back to the first row,
+      // which is about to be the new capture: pin the one it showed instead.
+      if (width >= Console.masterDetailBreakpoint && focusedId == null) {
+        focusedId = _visible
+            .where((Recording item) => item.id != capture.id)
+            .firstOrNull
+            ?.id;
+      }
       if (hidden) {
         reviewFilter = ReviewFilter.all;
         selectedFilter = RecordingFilter.all;
@@ -2492,17 +2501,6 @@ class _QueueShortcuts extends StatelessWidget {
           onOpen,
         ),
         const SingleActivator(LogicalKeyboardKey.escape): onClearFocus,
-        // Multi-select (#546): `x` toggles the focused row, `m` opens the
-        // merge preview, Ctrl/Cmd+A selects every visible row. All three
-        // yield to a text field, where they are ordinary typing and select-all.
-        const SingleActivator(LogicalKeyboardKey.keyX): _unlessTyping(
-          onToggleSelect,
-        ),
-        const SingleActivator(LogicalKeyboardKey.keyM): _unlessTyping(onMerge),
-        const SingleActivator(LogicalKeyboardKey.keyA, control: true):
-            _unlessTyping(onSelectAll),
-        const SingleActivator(LogicalKeyboardKey.keyA, meta: true):
-            _unlessTyping(onSelectAll),
         // Both spellings: control on Linux/Windows, meta on macOS.
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): onSearch,
         const SingleActivator(LogicalKeyboardKey.keyF, meta: true): onSearch,
@@ -2530,11 +2528,37 @@ class _QueueShortcuts extends StatelessWidget {
           shift: true,
         ): onReplyOutcome,
       },
-      child: Focus(
-        focusNode: focusNode,
-        autofocus: true,
-        skipTraversal: true,
-        child: child,
+      // Multi-select (#546): `x` toggles the focused row, `m` opens the merge
+      // preview, Ctrl/Cmd+A selects every visible row. Letters cannot go
+      // through `CallbackShortcuts` like the keys above: it reports every
+      // matching press as handled, and a handled press never reaches the text
+      // input, so typing `x` in the search box would lose the letter. An
+      // action that is disabled while typing makes `Shortcuts` answer
+      // `ignored` instead.
+      child: Shortcuts(
+        shortcuts: <ShortcutActivator, Intent>{
+          const SingleActivator(LogicalKeyboardKey.keyX): VoidCallbackIntent(
+            onToggleSelect,
+          ),
+          const SingleActivator(LogicalKeyboardKey.keyM): VoidCallbackIntent(
+            onMerge,
+          ),
+          const SingleActivator(LogicalKeyboardKey.keyA, control: true):
+              VoidCallbackIntent(onSelectAll),
+          const SingleActivator(LogicalKeyboardKey.keyA, meta: true):
+              VoidCallbackIntent(onSelectAll),
+        },
+        child: Actions(
+          actions: <Type, Action<Intent>>{
+            VoidCallbackIntent: _UnlessTypingAction(),
+          },
+          child: Focus(
+            focusNode: focusNode,
+            autofocus: true,
+            skipTraversal: true,
+            child: child,
+          ),
+        ),
       ),
     );
   }
@@ -2553,10 +2577,27 @@ class _QueueShortcuts extends StatelessWidget {
   /// node, and to every other focus scope on the page. Only the ancestor
   /// separates them.
   VoidCallback _unlessTyping(VoidCallback action) => () {
-    final BuildContext? focused = FocusManager.instance.primaryFocus?.context;
-    if (focused?.findAncestorWidgetOfExactType<EditableText>() != null) return;
+    if (_isTyping()) return;
     action();
   };
+}
+
+bool _isTyping() =>
+    FocusManager.instance.primaryFocus?.context
+        ?.findAncestorWidgetOfExactType<EditableText>() !=
+    null;
+
+/// Runs the intent's callback, and is disabled while the caret is in a text
+/// field, so the press is reported unhandled and stays ordinary typing.
+class _UnlessTypingAction extends Action<VoidCallbackIntent> {
+  @override
+  bool isEnabled(VoidCallbackIntent intent) => !_isTyping();
+
+  @override
+  Object? invoke(VoidCallbackIntent intent) {
+    intent.callback();
+    return null;
+  }
 }
 
 /// [hasAny] separates "this install has captured nothing" from "the filters
