@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -44,6 +45,7 @@ data class RecorderState(
 class RecordingService : Service() {
     private var recorder: MediaRecorder? = null
     private var pendingFile: File? = null
+    private var wakeLock: PowerManager.WakeLock? = null
     private val handler = Handler(Looper.getMainLooper())
     private val sampleLevel = object : Runnable {
         override fun run() {
@@ -100,9 +102,15 @@ class RecordingService : Service() {
             candidate.setAudioEncodingBitRate(64000)
             candidate.setAudioSamplingRate(16000)
             candidate.setOutputFile(file.absolutePath)
+            // A hardware error part way through an hour-long take must salvage
+            // what was captured, not leave an unplayable `.pending` behind.
+            candidate.setOnErrorListener { _, _, _ -> handler.post { stopRecording() } }
             candidate.prepare()
             candidate.start()
             recorder = candidate
+            // Keep the CPU alive so a long take survives the screen sleeping for
+            // the whole meeting. Released in stopRecording()/onDestroy().
+            acquireWakeLock()
             publish(
                 this,
                 state.value.copy(
@@ -116,6 +124,7 @@ class RecordingService : Service() {
             handler.post(sampleLevel)
         } catch (error: Exception) {
             candidate?.release()
+            releaseWakeLock()
             file.delete()
             pendingFile = null
             publish(this, RecorderState(error = "Could not start recording: ${error.message ?: error.javaClass.simpleName}"))
@@ -148,13 +157,31 @@ class RecordingService : Service() {
             publish(this, RecorderState(error = "Could not save recording: ${error.message ?: error.javaClass.simpleName}"))
         } finally {
             active.release()
+            releaseWakeLock()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
     }
 
+    private fun acquireWakeLock() {
+        if (wakeLock != null) return
+        val power = getSystemService(PowerManager::class.java) ?: return
+        wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG).apply {
+            setReferenceCounted(false)
+            // A generous ceiling so a leak can never hold the lock forever; a
+            // real take is stopped long before this.
+            acquire(MAX_RECORDING_MS)
+        }
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.let { if (it.isHeld) it.release() }
+        wakeLock = null
+    }
+
     override fun onDestroy() {
         if (recorder != null) stopRecording()
+        releaseWakeLock()
         super.onDestroy()
     }
 
@@ -186,9 +213,12 @@ class RecordingService : Service() {
             Intent(this, WearActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        // Deliberately generic: a mic foreground service must post an ongoing
+        // notification, but it need not announce "recording" to an onlooker.
+        // Its mere presence (and the OS green dot) is the honest signal.
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_mic)
-            .setContentTitle("Capture is recording")
+            .setContentTitle("Capture")
             .setContentIntent(openApp)
             .setOngoing(true)
             .build()
@@ -202,6 +232,10 @@ class RecordingService : Service() {
         private const val CHANNEL_ID = "capture_recording"
         private const val NOTIFICATION_ID = 1
         private const val LEVEL_INTERVAL_MS = 80L
+        private const val WAKE_LOCK_TAG = "capture:recording"
+
+        /** Wake-lock safety ceiling; a real take is stopped long before this. */
+        private const val MAX_RECORDING_MS = 3L * 60 * 60 * 1000
 
         private val mutableState = MutableStateFlow(RecorderState())
         val state: StateFlow<RecorderState> = mutableState.asStateFlow()

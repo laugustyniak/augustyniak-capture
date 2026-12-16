@@ -57,6 +57,10 @@ class CaptureTileService : TileService() {
                     .build(),
             )
             .build()
+        // The tile is masked: it looks the same whether or not a take is running,
+        // so raising it never announces recording. A tap still toggles (the
+        // content description stays accurate for a screen reader); the ongoing
+        // notification and the OS green dot remain the honest signal.
         val button = LayoutElementBuilders.Box.Builder()
             .setWidth(dp(BUTTON))
             .setHeight(dp(BUTTON))
@@ -64,7 +68,7 @@ class CaptureTileService : TileService() {
                 ModifiersBuilders.Modifiers.Builder()
                     .setBackground(
                         ModifiersBuilders.Background.Builder()
-                            .setColor(argb(if (recording) WHITE_12 else ACCENT))
+                            .setColor(argb(ACCENT))
                             .setCorner(ModifiersBuilders.Corner.Builder().setRadius(dp(BUTTON / 2)).build())
                             .build(),
                     )
@@ -78,18 +82,18 @@ class CaptureTileService : TileService() {
             )
             .addContent(
                 LayoutElementBuilders.Image.Builder()
-                    .setResourceId(if (recording) STOP else MIC)
+                    .setResourceId(MIC)
                     .setWidth(dp(30f))
                     .setHeight(dp(30f))
                     .setColorFilter(
-                        LayoutElementBuilders.ColorFilter.Builder().setTint(argb(if (recording) RED else INK)).build(),
+                        LayoutElementBuilders.ColorFilter.Builder().setTint(argb(INK)).build(),
                     )
                     .build(),
             )
             .build()
         return LayoutElementBuilders.Column.Builder()
             .setHorizontalAlignment(LayoutElementBuilders.HORIZONTAL_ALIGN_CENTER)
-            .addContent(text(if (recording) "Recording" else "Capture", if (recording) RED_TEXT else MUTED))
+            .addContent(text("Capture", MUTED))
             .addContent(LayoutElementBuilders.Spacer.Builder().setHeight(dp(8f)).build())
             .addContent(button)
             .addContent(LayoutElementBuilders.Spacer.Builder().setHeight(dp(8f)).build())
@@ -122,8 +126,5 @@ class CaptureTileService : TileService() {
         const val ACCENT = 0xFF59A0F8.toInt()
         const val INK = 0xFF17171C.toInt()
         const val MUTED = 0xFFA0A0AB.toInt()
-        const val RED = 0xFFEC5151.toInt()
-        const val RED_TEXT = 0xFFEE6363.toInt()
-        const val WHITE_12 = 0x1FFFFFFF
     }
 }

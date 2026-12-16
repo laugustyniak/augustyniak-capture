@@ -15,9 +15,13 @@ The UI follows the *Capture Wear OS* design (claude.ai/design, project
   below it the count on the watch and its state. The state reads `local`
   (amber) because nothing leaves the watch yet; the design's `sync` dot
   arrives with upload.
-- **Recording** — big timer, a waveform from the microphone level, a red ring
-  on the edge that fills once a minute, stop under the thumb. Haptic tick at
-  start and stop.
+- **Recording (masked)** — while a take runs the screen shows nothing but a
+  plain clock (HH:MM), so a glance at the wrist does not announce that a
+  conversation is being captured. A deliberate **long-press** reveals the real
+  elapsed time and a red Stop button; the reveal hides itself again after five
+  seconds, and a stray tap on the clock does nothing, so the take is never
+  stopped by accident. Haptic tick at start and stop. The recording continues
+  in the background exactly as before — only the painting is masked.
 - **Saved** — a check, the duration and "on this watch" for 2 s, then back
   home. No upload progress, for the same reason.
 - **Queue** — tap the count on Home. A scaling list (rows narrow and dim at
@@ -25,7 +29,10 @@ The UI follows the *Capture Wear OS* design (claude.ai/design, project
   `.pending` file the recorder never finished; it is listed, never deleted.
 - **Detail** — label, title, date and size, and playback.
 - **Empty queue** — the count and the record button straight away.
-- **Tile** — the Home layout; one tap starts, a second stops.
+- **Tile** — the Home layout; one tap starts, a second stops. It is masked the
+  same way: it shows the idle "Capture" layout even while a take runs, so
+  raising it never announces recording. The content description stays accurate
+  for a screen reader.
 - **Complications** — *Record* (small/monochromatic image, short text) toggles
   recording; *Capture queue* (short text) shows the count and opens the queue.
   Both open the activity rather than starting the microphone themselves,
@@ -38,6 +45,29 @@ not something the app can claim.
 
 Wear Compose 1.7 needs compileSdk 37 and AGP 9.1; the project pins AGP 8.x, so
 the module stays on the 1.6 line. Font licences ship in `assets/licenses/`.
+
+## Masking and long recordings
+
+The watch is meant to capture a long conversation (an hour-scale meeting)
+discreetly. Two things make that work, and one hard limit bounds it.
+
+- **Masking is app-deep only.** The decoy clock, the masked tile and the
+  generic "Capture" notification title hide recording across every surface the
+  app controls. They do **not** hide it at the OS level: a microphone
+  foreground service must post an ongoing notification, and Wear OS shows a
+  green microphone privacy dot that no app can suppress. That is deliberate —
+  the ongoing notification and the green dot are the honest, user-checkable
+  signal that a take is live. The goal here is "not obvious at a glance", not
+  "undetectable".
+- **A long take survives a sleeping screen.** `RecordingService` holds a
+  `PARTIAL_WAKE_LOCK` for the duration of a take (released on stop and on
+  destroy, with a three-hour safety ceiling) so an hour with the screen off is
+  not throttled or killed. A `MediaRecorder` error part way through is salvaged
+  by a clean stop+rename rather than left as an unplayable `.pending`.
+- **Still a follow-up:** MPEG-4 writes its index at `stop()`, so a process the
+  OS kills mid-take leaves a `.pending` that will not play. Recording into an
+  ADTS stream (which stays playable when truncated) would remove that last
+  failure mode; it changes the container, so it is a separate slice.
 
 ## Build
 
