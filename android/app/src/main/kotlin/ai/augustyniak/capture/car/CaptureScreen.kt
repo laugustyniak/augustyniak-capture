@@ -14,8 +14,9 @@ import androidx.lifecycle.LifecycleOwner
 import java.io.File
 
 /**
- * One screen, one decision: REC while idle, STOP while recording. "Saved" is
- * shown only when [CarCaptureFiles.finalize] reported a verified file.
+ * One screen, one decision: REC while idle, STOP while recording. "Saved to
+ * your phone." is shown only when [CarCaptureFiles.finalize] reported a verified
+ * file — the single piece of information the driver needs and nothing more.
  */
 class CaptureScreen(carContext: CarContext) : Screen(carContext) {
     private enum class State { READY, RECORDING, SAVED, FAILED }
@@ -46,7 +47,7 @@ class CaptureScreen(carContext: CarContext) : Screen(carContext) {
         val builder = when (state) {
             State.READY -> MessageTemplate.Builder("Tap REC and speak your note.")
             State.RECORDING -> MessageTemplate.Builder("Recording…")
-            State.SAVED -> MessageTemplate.Builder("Saved")
+            State.SAVED -> MessageTemplate.Builder("Saved to your phone.")
             State.FAILED -> MessageTemplate.Builder("Could not save. $detail".trim())
         }
         val action = if (state == State.RECORDING) {
