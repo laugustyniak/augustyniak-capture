@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:augustyniak_capture/features/connections/domain/daily_connections.dart';
 import 'package:augustyniak_capture/features/recordings/domain/recording.dart';
 import 'package:augustyniak_capture/features/recordings/presentation/queue_list_row.dart';
 import 'package:augustyniak_capture/features/recordings/presentation/queue_tab.dart';
@@ -10,6 +11,26 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../support/harness.dart';
+
+/// Groups the first two open captures, whatever they are.
+class _PairService implements DailyConnectionsService {
+  @override
+  Future<DailyConnectionsReport> review(
+    ConnectionsScope scope,
+    List<Recording> captures, {
+    Map<String, String> projectNames = const <String, String>{},
+  }) async => DailyConnectionsReport(
+    scope: scope,
+    groups: <ConnectionGroup>[
+      ConnectionGroup(
+        kind: ConnectionKind.sameTopic,
+        title: 'Same errand',
+        explanation: 'Both are the same errand.',
+        captureIds: <String>['a', 'c'],
+      ),
+    ],
+  );
+}
 
 /// Multi-select in the queue (#498, #546): the merge preview, the desktop
 /// modifier/keyboard layer and the phone's long-press selection mode.
@@ -46,6 +67,7 @@ void main() {
     WidgetTester tester, {
     required double width,
     List<Recording>? seed,
+    DailyConnectionsService? connections,
   }) async {
     tester.view.physicalSize = Size(width, 900);
     tester.view.devicePixelRatio = 1;
@@ -65,6 +87,7 @@ void main() {
       hostTab(
         () => QueueTab(
           controller: controller,
+          dailyConnectionsService: connections,
           mergeRecordings: (Iterable<String> ids, {bool closeOriginals = false}) {
             merges.add((ids: ids.toList(), closeOriginals: closeOriginals));
             return Future<String?>.value('a');
@@ -122,6 +145,29 @@ void main() {
     await tester.pumpAndSettle();
     expect(merges.single.ids, <String>['a', 'c']);
     expect(merges.single.closeOriginals, isTrue);
+  });
+
+  testWidgets('SELECT THESE turns a suggested group into the selection', (
+    WidgetTester tester,
+  ) async {
+    await pump(tester, width: 1400, connections: _PairService());
+    await tester.tap(find.text('REVIEW CONNECTIONS'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Not done yet'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('REVIEW OPEN'));
+    await tester.pump();
+    await tester.pump();
+    await tester.ensureVisible(find.text('SELECT THESE'));
+    await tester.tap(find.text('SELECT THESE'));
+    await tester.pumpAndSettle();
+
+    expect(find.widgetWithText(TextButton, 'MERGE 2'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'MERGE 2'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, 'MERGE').last);
+    await tester.pumpAndSettle();
+    expect(merges.single.ids, <String>['a', 'c']);
   });
 
   testWidgets('merge preview can keep originals open and can be cancelled', (

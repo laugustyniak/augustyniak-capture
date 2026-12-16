@@ -539,8 +539,10 @@ class _QueueTabState extends State<QueueTab> {
     try {
       final String? mergedId = await (widget.mergeRecordings ??
           (Iterable<String> ids, {bool closeOriginals = false}) =>
-              // TODO(#546): pass closeOriginals
-              widget.controller.mergeRecordings(ids))(
+              widget.controller.mergeRecordings(
+                ids,
+                closeOriginals: closeOriginals,
+              ))(
         ids,
         closeOriginals: closeOriginals,
       );
@@ -661,8 +663,23 @@ class _QueueTabState extends State<QueueTab> {
         captures: () => widget.controller.recordings,
         projectNames: projectNames,
         onOpenCapture: _revealCapture,
+        onSelectCaptures: _selectForMerge,
       ),
     );
+  }
+
+  /// A suggested group becomes the queue's own selection, so MERGE and DONE
+  /// act on it and the user can still add or drop a capture first.
+  void _selectForMerge(List<String> ids) {
+    final Set<String> live = <String>{
+      for (final Recording item in widget.controller.recordings) item.id,
+    };
+    setState(() {
+      _mergeError = null;
+      selectedForMerge
+        ..clear()
+        ..addAll(ids.where(live.contains));
+    });
   }
 
   Future<void> _openCommitments() async {
@@ -694,6 +711,7 @@ class _QueueTabState extends State<QueueTab> {
         triage: triage,
         captures: () => widget.controller.recordings,
         onOpenCapture: _revealCapture,
+        onSelectCaptures: _selectForMerge,
       ),
     );
   }
