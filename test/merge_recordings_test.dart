@@ -12,6 +12,7 @@ import 'package:augustyniak_capture/features/recordings/data/source_content_hash
 import 'package:augustyniak_capture/features/recordings/domain/capture_segment.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_type.dart';
 import 'package:augustyniak_capture/features/recordings/domain/recording.dart';
+import 'package:augustyniak_capture/features/recordings/domain/segment_ref.dart';
 import 'package:augustyniak_capture/features/recordings/presentation/recordings_controller.dart';
 import 'package:augustyniak_capture/features/transcription/data/transcription_service.dart';
 
@@ -90,6 +91,57 @@ Future<void> _settleUntil(bool Function() condition) async {
 }
 
 String _hash(String character) => List<String>.filled(64, character).join();
+
+/// A capture whose fragments are `<id>-<n>.m4a` files holding the single byte
+/// `firstByte + n`, so a copy can be traced back to the fragment it came from.
+Recording _fragmented(
+  Directory dir,
+  String id,
+  DateTime createdAt,
+  int fragments,
+  int firstByte, {
+  String? transcript,
+  List<String?>? texts,
+}) {
+  final List<CaptureSegment> segments = <CaptureSegment>[
+    for (int n = 0; n < fragments; n++)
+      CaptureSegment(
+        index: n,
+        filePath: (File('${dir.path}/$id-$n.m4a')
+              ..writeAsBytesSync(<int>[firstByte + n]))
+            .path,
+        type: CaptureType.audioRecording,
+        createdAt: createdAt.add(Duration(minutes: n)),
+        durationMs: 1000,
+        sizeBytes: 1,
+        contentHash: _hash('abcdef'[(firstByte + n) % 6]),
+        text: texts == null ? '$id$n.' : texts[n],
+      ),
+  ];
+  return Recording(
+    id: id,
+    filePath: segments.first.filePath,
+    createdAt: createdAt,
+    durationMs: 1000,
+    sizeBytes: 1,
+    contentHash: segments.first.contentHash,
+    status: RecordingStatus.completed,
+    transcript: transcript ?? segments.map((s) => s.text).join('\n\n'),
+    segments: segments,
+  );
+}
+
+class _ProbeTranscription implements TranscriptionService {
+  _ProbeTranscription(this.onCall);
+
+  final void Function() onCall;
+
+  @override
+  Future<String> transcribe(File audioFile) async {
+    onCall();
+    return 'Transcribed.';
+  }
+}
 
 class _SequencedRepository extends FakeRecordingsRepository {
   _SequencedRepository(super.directory, {required super.seed});
@@ -772,5 +824,219 @@ void main() {
     expect(merged.hasPlayableAudio, isTrue);
     await controller.togglePlayback(mergedId);
     expect(player.played, <String>[merged.segments[1].filePath]);
+  });
+
+  group('mergeSegments', () {
+    late FakeRecordingsRepository repository;
+    late RecordingsController controller;
+
+    Future<void> boot(List<Recording> seed) async {
+      repository = FakeRecordingsRepository(appDir, seed: seed);
+      controller = RecordingsController(
+        repository: repository,
+        transcriptionService: const DisabledTranscriptionService(),
+        recorder: FakeRecorder(),
+        player: FakePlayer(),
+      )..autoInstruction = false;
+      addTearDown(controller.dispose);
+      await controller.initialize();
+    }
+
+    Recording byId(String id) =>
+        controller.recordings.firstWhere((Recording r) => r.id == id);
+
+    List<int> bytesOf(Recording r) => <int>[
+      for (final CaptureSegment s in r.segments)
+        File(s.filePath).readAsBytesSync().single,
+    ];
+
+    final DateTime day1 = DateTime.utc(2026, 1, 1);
+    final DateTime day2 = DateTime.utc(2026, 1, 2);
+
+    test('fragment refs copy only the chosen fragments, in capture order', () async {
+      final Recording a = _fragmented(
+        appDir, 'a', day1, 3, 10,
+        transcript: 'Edited whole A.',
+      );
+      final Recording b = _fragmented(appDir, 'b', day2, 2, 20);
+      await boot(<Recording>[b, a]);
+      final Map<String, List<int>> before = <String, List<int>>{
+        for (final Recording r in <Recording>[a, b]) r.id: bytesOf(r),
+      };
+
+      final String? id = await controller.mergeSegments(<SegmentRef>[
+        const SegmentRef('b', 1),
+        const SegmentRef('a', 2),
+        const SegmentRef('a', 0),
+      ]);
+
+      expect(id, isNotNull);
+      final Recording merged = byId(id!);
+      expect(bytesOf(merged), <int>[10, 12, 21]);
+      expect(merged.isMerged, isTrue);
+      expect(merged.transcript, 'a0.\n\na2.\n\nb1.');
+      expect(bytesOf(byId('a')), before['a']);
+      expect(bytesOf(byId('b')), before['b']);
+      expect(byId('a').segments, hasLength(3));
+      expect(byId('a').mergedInto, id);
+      expect(byId('b').mergedInto, id);
+      expect(repository.saved.firstWhere((r) => r.id == 'a').mergedInto, id);
+      final Set<String> names = merged.segments
+          .map((CaptureSegment s) => s.filePath)
+          .toSet();
+      expect(names, hasLength(3));
+    });
+
+    test('two fragments of one capture make a valid merge', () async {
+      await boot(<Recording>[_fragmented(appDir, 'a', day1, 3, 10)]);
+
+      final String? id = await controller.mergeSegments(<SegmentRef>[
+        const SegmentRef('a', 1),
+        const SegmentRef('a', 2),
+      ]);
+
+      expect(id, isNotNull);
+      expect(bytesOf(byId(id!)), <int>[11, 12]);
+      expect(byId('a').isProcessedByUser, isFalse);
+    });
+
+    test('a whole ref wins over a fragment ref of the same capture', () async {
+      await boot(<Recording>[
+        _fragmented(appDir, 'a', day1, 3, 10),
+        _fragmented(appDir, 'b', day2, 1, 20),
+      ]);
+
+      final String? id = await controller.mergeSegments(<SegmentRef>[
+        const SegmentRef('a', 1),
+        const SegmentRef('a'),
+        const SegmentRef('b'),
+      ]);
+
+      expect(bytesOf(byId(id!)), <int>[10, 11, 12, 20]);
+    });
+
+    test('an invalid ref writes nothing', () async {
+      await boot(<Recording>[
+        _fragmented(appDir, 'a', day1, 2, 10),
+        _fragmented(appDir, 'b', day2, 1, 20),
+      ]);
+      final int saves = repository.saveCalls;
+      final Set<String> files = appDir
+          .listSync()
+          .map((FileSystemEntity e) => e.path)
+          .toSet();
+
+      final List<List<SegmentRef>> bad = <List<SegmentRef>>[
+        const <SegmentRef>[SegmentRef('a', 0)],
+        const <SegmentRef>[SegmentRef('a', 0), SegmentRef('a', 0)],
+        const <SegmentRef>[SegmentRef('b'), SegmentRef('b', 0)],
+        const <SegmentRef>[SegmentRef('a', 0), SegmentRef('a', 9)],
+        const <SegmentRef>[SegmentRef('a'), SegmentRef('missing')],
+        const <SegmentRef>[SegmentRef('b', 3), SegmentRef('a', 0)],
+      ];
+      for (final List<SegmentRef> refs in bad) {
+        expect(await controller.mergeSegments(refs), isNull, reason: '$refs');
+        expect(controller.error, isNotNull, reason: '$refs');
+      }
+
+      expect(repository.saveCalls, saves);
+      expect(controller.recordings, hasLength(2));
+      expect(byId('a').mergedInto, isNull);
+      expect(
+        appDir.listSync().map((FileSystemEntity e) => e.path).toSet(),
+        files,
+      );
+    });
+
+    test('closeOriginals closes whole sources only and links all', () async {
+      await boot(<Recording>[
+        _fragmented(appDir, 'a', day1, 2, 10),
+        _fragmented(appDir, 'b', day2, 2, 20),
+        _fragmented(appDir, 'c', DateTime.utc(2026, 1, 3), 1, 30),
+      ]);
+
+      final String? id = await controller.mergeSegments(
+        const <SegmentRef>[
+          SegmentRef('a'),
+          SegmentRef('b', 1),
+          SegmentRef('c'),
+        ],
+        closeOriginals: true,
+      );
+
+      expect(id, isNotNull);
+      expect(byId('a').isProcessedByUser, isTrue);
+      expect(byId('a').processedAt, isNotNull);
+      expect(byId('c').isProcessedByUser, isTrue);
+      expect(byId('b').isProcessedByUser, isFalse);
+      expect(<String?>[
+        byId('a').mergedInto,
+        byId('b').mergedInto,
+        byId('c').mergedInto,
+      ], <String?>[id, id, id]);
+      expect(byId(id!).isProcessedByUser, isFalse);
+      final Recording persistedA =
+          repository.saved.firstWhere((r) => r.id == 'a');
+      expect(persistedA.isProcessedByUser, isTrue);
+    });
+
+    test('closeOriginals leaves an already done original done', () async {
+      final Recording done = _fragmented(appDir, 'a', day1, 1, 10)
+          .copyWith(isProcessedByUser: true, processedAt: day1);
+      await boot(<Recording>[
+        done,
+        _fragmented(appDir, 'b', day2, 1, 20),
+      ]);
+
+      await controller.mergeRecordings(<String>{'a', 'b'}, closeOriginals: true);
+
+      expect(byId('a').isProcessedByUser, isTrue);
+      expect(byId('a').processedAt, day1);
+    });
+
+    test('by default originals stay open but linked', () async {
+      await boot(<Recording>[
+        _fragmented(appDir, 'a', day1, 1, 10),
+        _fragmented(appDir, 'b', day2, 1, 20),
+      ]);
+
+      final String? id = await controller.mergeRecordings(<String>{'a', 'b'});
+
+      expect(byId('a').isProcessedByUser, isFalse);
+      expect(byId('b').isProcessedByUser, isFalse);
+      expect(byId('a').mergedInto, id);
+      expect(byId('b').mergedInto, id);
+    });
+
+    test('the merged row is on disk before processing starts', () async {
+      final Recording a = _fragmented(
+        appDir, 'a', day1, 2, 10,
+        texts: <String?>['Known.', null],
+      );
+      final Recording b = _fragmented(appDir, 'b', day2, 1, 20);
+      bool? persistedFirst;
+      repository = FakeRecordingsRepository(appDir, seed: <Recording>[a, b]);
+      controller = RecordingsController(
+        repository: repository,
+        transcriptionService: _ProbeTranscription(() {
+          persistedFirst ??= repository.saved.any((Recording r) => r.isMerged);
+        }),
+        recorder: FakeRecorder(),
+        player: FakePlayer(),
+      )..autoInstruction = false;
+      addTearDown(controller.dispose);
+      await controller.initialize();
+
+      final String? id = await controller.mergeSegments(<SegmentRef>[
+        const SegmentRef('a', 0),
+        const SegmentRef('a', 1),
+        const SegmentRef('b', 0),
+      ]);
+      await controller.waitForProcessing();
+
+      expect(id, isNotNull);
+      expect(persistedFirst, isTrue);
+      expect(byId(id!).status, RecordingStatus.completed);
+    });
   });
 }

@@ -89,6 +89,7 @@ import '../domain/recording_revision.dart';
 import '../domain/recording_tag.dart';
 import '../domain/hermes_status_client.dart';
 import '../domain/route_record.dart';
+import '../domain/segment_ref.dart';
 import '../domain/agent_decision.dart';
 import '../domain/recording_version.dart';
 import '../domain/suggested_route.dart';
@@ -3735,7 +3736,14 @@ class RecordingsController extends ChangeNotifier {
   /// verified before the new row is persisted, in capture-time order and then
   /// in each capture's own segment order. Rewrite runs only after that persist,
   /// so a model failure can cost the derived instruction but never the merge.
-  Future<String?> mergeRecordings(Iterable<String> ids) async {
+  ///
+  /// With [closeOriginals] every source taken *whole* is marked done afterwards,
+  /// through [toggleProcessed]. Either way each contributing original gets
+  /// `mergedInto`.
+  Future<String?> mergeRecordings(
+    Iterable<String> ids, {
+    bool closeOriginals = false,
+  }) async {
     if (!_initialized || _indexUnreadable || _isRecording || _isBusy) {
       return null;
     }
@@ -3745,6 +3753,37 @@ class RecordingsController extends ChangeNotifier {
       notifyListeners();
       return null;
     }
+    return mergeSegments(
+      wanted.map((String id) => SegmentRef(id)).toList(),
+      closeOriginals: closeOriginals,
+    );
+  }
+
+  /// Merge whole captures and/or single fragments into one new capture.
+  ///
+  /// Order is the source capture's `createdAt`, then fragment order. A whole
+  /// ref beats a fragment ref of the same capture. At least two distinct
+  /// fragments must result (two of one capture are fine). Any unknown capture
+  /// or fragment fails the whole call before anything is copied. Same durability
+  /// order as [mergeRecordings]; the originals' files are only ever read.
+  Future<String?> mergeSegments(
+    List<SegmentRef> refs, {
+    bool closeOriginals = false,
+  }) async {
+    if (!_initialized || _indexUnreadable || _isRecording || _isBusy) {
+      return null;
+    }
+    final Set<String> wholeIds = <String>{
+      for (final SegmentRef ref in refs)
+        if (ref.segmentIndex == null) ref.recordingId,
+    };
+    final Map<String, Set<int>> fragments = <String, Set<int>>{};
+    for (final SegmentRef ref in refs) {
+      final int? index = ref.segmentIndex;
+      if (index == null || wholeIds.contains(ref.recordingId)) continue;
+      (fragments[ref.recordingId] ??= <int>{}).add(index);
+    }
+    final Set<String> wanted = <String>{...wholeIds, ...fragments.keys};
     final List<Recording> selected = _recordings
         .where((Recording item) => wanted.contains(item.id))
         .toList()
@@ -3753,6 +3792,28 @@ class RecordingsController extends ChangeNotifier {
       );
     if (selected.length != wanted.length) {
       _error = 'One or more selected captures no longer exist.';
+      notifyListeners();
+      return null;
+    }
+    int total = 0;
+    for (final Recording item in selected) {
+      final Set<int>? only = fragments[item.id];
+      if (only == null) {
+        total += item.segments.length;
+        continue;
+      }
+      final Set<int> have = item.segments
+          .map((CaptureSegment segment) => segment.index)
+          .toSet();
+      if (!have.containsAll(only)) {
+        _error = 'One or more selected fragments no longer exist.';
+        notifyListeners();
+        return null;
+      }
+      total += only.length;
+    }
+    if (total < 2) {
+      _error = 'Select at least two fragments to merge.';
       notifyListeners();
       return null;
     }
@@ -3765,7 +3826,11 @@ class RecordingsController extends ChangeNotifier {
     try {
       for (int group = 0; group < selected.length; group++) {
         final Recording item = selected[group];
-        for (final CaptureSegment source in _segmentsForMerge(item, group)) {
+        for (final CaptureSegment source in _segmentsForMerge(
+          item,
+          group,
+          only: fragments[item.id],
+        )) {
           final File sourceFile = File(source.filePath);
           if (!await sourceFile.exists() || await sourceFile.length() == 0) {
             throw FileSystemException(
@@ -3874,6 +3939,30 @@ class RecordingsController extends ChangeNotifier {
       recordingId: id,
     );
     unawaited(_gamificationController?.onCaptureCreated(_recordings.length));
+    // The merge is already durable. Linking or closing an original is a
+    // convenience on top of it: a failure is logged and never undoes the merge.
+    for (final Recording source in selected) {
+      try {
+        await _update(
+          source.id,
+          (Recording item) => item.copyWith(mergedInto: id),
+          source: RevisionSource.user,
+        );
+        if (closeOriginals &&
+            wholeIds.contains(source.id) &&
+            !(_recordings
+                .firstWhere((Recording item) => item.id == source.id)
+                .isProcessedByUser)) {
+          await toggleProcessed(source.id);
+        }
+      } catch (exception) {
+        _logSink.log(
+          'Could not link or close a merged original: $exception',
+          level: LogLevel.warn,
+          recordingId: source.id,
+        );
+      }
+    }
     final Recording? saved = _recordings.where((item) => item.id == id).firstOrNull;
     if (saved == null) return null;
     if (saved.segments.any((CaptureSegment segment) => segment.isPending)) {
@@ -3910,14 +3999,22 @@ class RecordingsController extends ChangeNotifier {
 
   static List<CaptureSegment> _segmentsForMerge(
     Recording item,
-    int sourceGroup,
-  ) {
-    final List<CaptureSegment> segments = item.segments;
+    int sourceGroup, {
+    Set<int>? only,
+  }) {
+    final List<CaptureSegment> segments = <CaptureSegment>[
+      for (final CaptureSegment segment in item.segments)
+        if (only == null || only.contains(segment.index)) segment,
+    ];
     final String native = segments
         .map((CaptureSegment segment) => (segment.text ?? '').trim())
         .where((String text) => text.isNotEmpty)
         .join('\n\n');
-    final String? sourceTranscript = item.transcript?.trim();
+    // A hand-edited capture transcript describes the whole capture; a chosen
+    // subset of its fragments has no such text, only its own.
+    final String? sourceTranscript = only == null
+        ? item.transcript?.trim()
+        : null;
     final bool ambiguous =
         sourceTranscript != null && sourceTranscript != native;
     return <CaptureSegment>[
