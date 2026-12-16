@@ -77,6 +77,7 @@ class _RecordingWriter implements InstructionWriter {
     String text, {
     EnrichmentContext context = EnrichmentContext.none,
     String glossary = '',
+    bool merged = false,
   }) async {
     inputs.add(text);
     return 'Do the thing.';
