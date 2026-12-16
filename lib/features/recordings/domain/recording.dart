@@ -61,6 +61,7 @@ class Recording {
     this.resurfaceAt,
     this.repeatEveryDays,
     this.isMerged = false,
+    this.mergedInto,
     List<CaptureSegment>? segments,
   }) : _segments = segments;
 
@@ -230,6 +231,11 @@ class Recording {
   /// after an offline session or restart.
   final bool isMerged;
 
+  /// Id of the merged capture this one was combined into, or null. Set after
+  /// the merge is persisted; the original is otherwise untouched. The key stays
+  /// out of the JSON while null, so a legacy row serialises as it did before.
+  final String? mergedInto;
+
   /// Waiting off the desk at [now]: scheduled for a moment still ahead.
   bool isScheduledAt(DateTime now) {
     final DateTime? at = resurfaceAt;
@@ -353,6 +359,7 @@ class Recording {
     int? repeatEveryDays,
     bool clearRepeatEveryDays = false,
     bool? isMerged,
+    String? mergedInto,
     List<CaptureSegment>? segments,
   }) {
     return Recording(
@@ -396,6 +403,7 @@ class Recording {
           ? null
           : (repeatEveryDays ?? this.repeatEveryDays),
       isMerged: isMerged ?? this.isMerged,
+      mergedInto: mergedInto ?? this.mergedInto,
       segments: segments ?? _segments,
     );
   }
@@ -441,6 +449,7 @@ class Recording {
     if (resurfaceAt != null) 'resurfaceAt': resurfaceAt!.toIso8601String(),
     if (repeatEveryDays != null) 'repeatEveryDays': repeatEveryDays,
     if (isMerged) 'isMerged': true,
+    if (mergedInto != null) 'mergedInto': mergedInto,
     if (_segments != null)
       'segments': _segments.map((CaptureSegment s) => s.toJson()).toList(),
   };
@@ -530,6 +539,9 @@ class Recording {
           ? json['repeatEveryDays'] as int
           : null,
       isMerged: json['isMerged'] == true,
+      mergedInto: json['mergedInto'] is String
+          ? json['mergedInto'] as String
+          : null,
       // An empty parsed list means every segment row was unreadable, which is
       // the same information as no list at all — fall back to synthesis rather
       // than to a capture with no sources.

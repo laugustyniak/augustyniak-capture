@@ -126,6 +126,13 @@ void main() {
     expect(SyncRowCodec.hash(a), isNot(SyncRowCodec.hash(<String, Object?>{'id': 'x', 'title': 'u'})));
   });
 
+  test('a synced original keeps its link to the merged capture', () {
+    final Recording linked = _recording().copyWith(mergedInto: 'new');
+    final row = SyncRowCodec.recording(linked);
+    expect(SyncRowCodec.recordingFromRow(row)!.mergedInto, 'new');
+    expect((SyncRowCodec.recording(_recording())['payload'] as Map).containsKey('mergedInto'), isFalse);
+  });
+
   test('a synced merge keeps the retry and rewrite behavior on a fresh device', () {
     final Recording merged = _recording().copyWith(isMerged: true);
     final row = SyncRowCodec.recording(merged);

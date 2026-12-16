@@ -28,6 +28,29 @@ void main() {
     expect(restored.processedAt, processedAt);
   });
 
+  test('mergedInto round-trips and stays out of legacy JSON', () {
+    final Recording plain = Recording(
+      id: 'abc',
+      filePath: '/tmp/abc.m4a',
+      createdAt: DateTime.utc(2026, 7, 20),
+      durationMs: 1,
+      status: RecordingStatus.completed,
+    );
+    expect(plain.mergedInto, isNull);
+    expect(plain.toJson().containsKey('mergedInto'), isFalse);
+    expect(Recording.fromJson(plain.toJson()).mergedInto, isNull);
+
+    final Recording linked = plain.copyWith(mergedInto: 'new');
+    expect(linked.toJson()['mergedInto'], 'new');
+    expect(Recording.fromJson(linked.toJson()).mergedInto, 'new');
+    expect(linked.copyWith(title: 't').mergedInto, 'new');
+    expect(
+      Recording.fromJson(<String, dynamic>{...plain.toJson(), 'mergedInto': 5})
+          .mergedInto,
+      isNull,
+    );
+  });
+
   test('sizeBytes round-trips, and legacy rows default it to zero', () {
     final Recording original = Recording(
       id: 'sized',

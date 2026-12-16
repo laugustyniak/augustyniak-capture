@@ -96,6 +96,7 @@ class SyncRowCodec {
           ? p.basename(json['thumbPath'] as String)
           : json['thumbPath'],
       if (r.isMerged) 'isMerged': true,
+      if (r.mergedInto != null) 'mergedInto': r.mergedInto,
       'routes': json['routes'],
       'artifacts': json['artifacts'],
       if (json.containsKey('segments'))
@@ -225,6 +226,7 @@ class SyncRowCodec {
       'cleanup': payload['cleanup'],
       'instruction': payload['instruction'],
       'isMerged': payload['isMerged'] ?? local?.isMerged,
+      'mergedInto': payload['mergedInto'] ?? local?.mergedInto,
       'commitments': payload['commitments'],
       'resurfaceAt': payload['resurfaceAt'],
       'repeatEveryDays': payload['repeatEveryDays'],

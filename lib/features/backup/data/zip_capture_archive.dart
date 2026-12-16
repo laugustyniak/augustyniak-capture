@@ -714,6 +714,7 @@ class ZipCaptureArchive implements CaptureArchive {
       projectId: recording.projectId,
       projectAuto: recording.projectAuto,
       isMerged: recording.isMerged,
+      mergedInto: recording.mergedInto,
       suggestedRoute: recording.suggestedRoute,
       commitments: recording.commitments,
       error: recording.error,

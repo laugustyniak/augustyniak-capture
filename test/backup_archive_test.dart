@@ -578,6 +578,18 @@ void main() {
     );
   });
 
+  test('restore keeps the link from an original to its merged capture', () async {
+    final String hash = sha256.convert(utf8.encode('audio-orig')).toString();
+    await seed(source, <Recording>[capture('orig', contentHash: hash).copyWith(mergedInto: 'new')]);
+    await File(p.join(source.path, 'orig.m4a')).writeAsString('audio-orig');
+    await archiveFor(source).exportTo(zipPath());
+
+    await archiveFor(target).importFrom(zipPath());
+
+    final List<Recording> restored = await repositoryFor(target).loadAll();
+    expect(restored.singleWhere((item) => item.id == 'orig').mergedInto, 'new');
+  });
+
   test('restore keeps a merged capture when its first source already exists', () async {
     final String hash = sha256.convert(utf8.encode('audio-merged')).toString();
     await seed(source, <Recording>[twoSegmentCapture('merged', contentHash: hash).copyWith(isMerged: true)]);
