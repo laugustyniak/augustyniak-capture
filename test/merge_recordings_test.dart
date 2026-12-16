@@ -19,6 +19,12 @@ import 'package:augustyniak_capture/features/transcription/data/transcription_se
 
 import 'support/harness.dart';
 
+/// Grants the microphone so `startRecording` reaches the recording state.
+class _GrantedRecorder extends FakeRecorder {
+  @override
+  Future<bool> hasPermission({bool request = true}) async => true;
+}
+
 class _Player implements AudioPlayer {
   final StreamController<void> completed = StreamController<void>.broadcast();
   final List<String> played = <String>[];
@@ -886,6 +892,35 @@ void main() {
           .map((CaptureSegment s) => s.filePath)
           .toSet();
       expect(names, hasLength(3));
+    });
+
+    test('a merge refused while recording says why', () async {
+      repository = FakeRecordingsRepository(
+        appDir,
+        seed: <Recording>[
+          _fragmented(appDir, 'a', day1, 1, 10),
+          _fragmented(appDir, 'b', day2, 1, 20),
+        ],
+      );
+      controller = RecordingsController(
+        repository: repository,
+        transcriptionService: const DisabledTranscriptionService(),
+        recorder: _GrantedRecorder(),
+        player: FakePlayer(),
+      )..autoInstruction = false;
+      addTearDown(controller.dispose);
+      await controller.initialize();
+      await controller.startRecording();
+      expect(controller.isRecording, isTrue);
+
+      final String? id = await controller.mergeSegments(<SegmentRef>[
+        const SegmentRef('a'),
+        const SegmentRef('b'),
+      ]);
+
+      expect(id, isNull);
+      expect(controller.error, contains('current recording'));
+      expect(controller.recordings.where((Recording r) => r.isMerged), isEmpty);
     });
 
     test('an accepted triage merge runs through mergeSegments', () async {

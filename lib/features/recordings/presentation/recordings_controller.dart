@@ -3771,6 +3771,12 @@ class RecordingsController extends ChangeNotifier {
     bool closeOriginals = false,
   }) async {
     if (!_initialized || _indexUnreadable || _isRecording || _isBusy) {
+      // Said rather than left to whatever an earlier action set: a caller
+      // shows `error` when this returns null.
+      _error = _indexUnreadable
+          ? 'The library index could not be read, so nothing can be merged.'
+          : 'Merging waits until the current recording or import finishes.';
+      notifyListeners();
       return null;
     }
     final Set<String> wholeIds = <String>{

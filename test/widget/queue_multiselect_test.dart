@@ -299,6 +299,32 @@ void main() {
     expect(find.textContaining('selected'), findsNothing);
   });
 
+  testWidgets('x, m and ctrl+A are left to a focused text field', (
+    WidgetTester tester,
+  ) async {
+    await pump(tester, width: 1400);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(
+      FocusManager.instance.primaryFocus?.context
+          ?.findAncestorWidgetOfExactType<EditableText>(),
+      isNotNull,
+    );
+
+    // A handled key never reaches the text input, so the letter would be
+    // swallowed: the queue must report these as unhandled while typing.
+    expect(await tester.sendKeyEvent(LogicalKeyboardKey.keyX), isFalse);
+    expect(await tester.sendKeyEvent(LogicalKeyboardKey.keyM), isFalse);
+    // Ctrl+A is the field's own select-all; it must not select rows.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    expect(find.textContaining('selected'), findsNothing);
+  });
+
   testWidgets('ctrl+A selects every visible row', (WidgetTester tester) async {
     await pump(tester, width: 1400);
     await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
