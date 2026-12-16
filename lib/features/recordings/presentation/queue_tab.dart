@@ -161,7 +161,11 @@ class QueueTab extends StatefulWidget {
 
   /// Override for hosts that own the merge transaction. The app delegates to
   /// [RecordingsController.mergeRecordings].
-  final Future<String?> Function(Iterable<String> ids)? mergeRecordings;
+  final Future<String?> Function(
+    Iterable<String> ids, {
+    bool closeOriginals,
+  })?
+  mergeRecordings;
   final DailyConnectionsService? dailyConnectionsService;
 
   /// Hands one commitment to the user's calendar. The plugin-backed share or
@@ -323,10 +327,19 @@ class _QueueTabState extends State<QueueTab> {
   bool _isMerging = false;
   String? _mergeError;
 
+  /// The row a Shift+click range starts from: the last one toggled.
+  String? _mergeAnchorId;
+
+  /// The phone selects through a mode rather than a checkbox: it begins with a
+  /// long-press and ends when the selection empties.
+  bool _compactLayout = false;
+  bool get _selectionMode => _compactLayout && selectedForMerge.isNotEmpty;
+
   void _toggleMergeSelection(String id, bool selected) {
     if (_isMerging) return;
     setState(() {
       _mergeError = null;
+      _mergeAnchorId = id;
       if (selected) {
         selectedForMerge.add(id);
       } else {
@@ -335,16 +348,202 @@ class _QueueTabState extends State<QueueTab> {
     });
   }
 
-  Future<void> _mergeSelected() async {
+  void _clearMergeSelection() {
+    if (_isMerging) return;
+    setState(() {
+      selectedForMerge.clear();
+      _mergeError = null;
+    });
+  }
+
+  /// Adds every visible row between the anchor and [id], inclusive.
+  void _selectMergeRange(String id) {
+    if (_isMerging) return;
+    final int to = _visible.indexWhere((Recording item) => item.id == id);
+    final int from = _visible.indexWhere(
+      (Recording item) => item.id == (_mergeAnchorId ?? focusedId),
+    );
+    if (to < 0 || from < 0) {
+      _toggleMergeSelection(id, !selectedForMerge.contains(id));
+      return;
+    }
+    setState(() {
+      _mergeError = null;
+      for (int i = math.min(from, to); i <= math.max(from, to); i++) {
+        selectedForMerge.add(_visible[i].id);
+      }
+    });
+  }
+
+  void _selectAllVisible() {
+    if (_isMerging) return;
+    setState(() {
+      _mergeError = null;
+      selectedForMerge.addAll(_visible.map((Recording item) => item.id));
+    });
+  }
+
+  /// A row click. In selection mode, or with Ctrl/Cmd (Shift for a range) on a
+  /// wide layout, it selects instead of opening; [open] is the layout's own.
+  void _tapRow(Recording item, VoidCallback open) {
+    if (_selectionMode) {
+      _toggleMergeSelection(item.id, !selectedForMerge.contains(item.id));
+      return;
+    }
+    if (!_compactLayout) {
+      final HardwareKeyboard keyboard = HardwareKeyboard.instance;
+      if (keyboard.isControlPressed || keyboard.isMetaPressed) {
+        _toggleMergeSelection(item.id, !selectedForMerge.contains(item.id));
+        listFocus.requestFocus();
+        return;
+      }
+      if (keyboard.isShiftPressed) {
+        _selectMergeRange(item.id);
+        listFocus.requestFocus();
+        return;
+      }
+    }
+    open();
+  }
+
+  /// Shows the captures in the order they will be merged and asks whether to
+  /// close the originals. Cancelling keeps the selection.
+  Future<void> _openMergePreview() async {
     if (_isMerging || selectedForMerge.length < 2) return;
-    final List<String> ids = selectedForMerge.toList(growable: false);
+    final List<Recording> picked = <Recording>[
+      for (final String id in selectedForMerge)
+        for (final Recording item in widget.controller.recordings)
+          if (item.id == id) item,
+    ];
+    if (picked.length < 2) return;
+    // Dart's sort is not stable; the index keeps equal timestamps in the order
+    // they were selected.
+    final List<int> order = List<int>.generate(picked.length, (int i) => i)
+      ..sort((int a, int b) {
+        final int byTime = picked[a].createdAt.compareTo(picked[b].createdAt);
+        return byTime != 0 ? byTime : a.compareTo(b);
+      });
+    final List<Recording> ordered = <Recording>[
+      for (final int i in order) picked[i],
+    ];
+    final bool? closeOriginals = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        bool close = true;
+        return StatefulBuilder(
+          builder: (BuildContext context, StateSetter setDialogState) =>
+              AlertDialog(
+                backgroundColor: Console.surface,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(18),
+                  side: BorderSide(color: Console.border),
+                ),
+                title: Text(
+                  'Merge ${ordered.length} captures',
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                content: SizedBox(
+                  width: 420,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        'Merged in this order, oldest first:',
+                        style: ConsoleText.body.copyWith(color: Console.muted),
+                      ),
+                      const SizedBox(height: 8),
+                      Flexible(
+                        child: ListView(
+                          shrinkWrap: true,
+                          children: <Widget>[
+                            for (int i = 0; i < ordered.length; i++)
+                              Padding(
+                                key: ValueKey<String>('merge-preview-$i'),
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 3,
+                                ),
+                                child: Row(
+                                  children: <Widget>[
+                                    SizedBox(
+                                      width: 24,
+                                      child: Text(
+                                        '${i + 1}.',
+                                        style: ConsoleText.cardMeta.copyWith(
+                                          color: Console.muted,
+                                        ),
+                                      ),
+                                    ),
+                                    Expanded(
+                                      child: Text(
+                                        displayNameFor(ordered[i]),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: ConsoleText.body,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      CheckboxListTile(
+                        value: close,
+                        onChanged: (bool? value) =>
+                            setDialogState(() => close = value ?? false),
+                        title: Text(
+                          'Mark originals done',
+                          style: ConsoleText.body,
+                        ),
+                        contentPadding: EdgeInsets.zero,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        dense: true,
+                      ),
+                    ],
+                  ),
+                ),
+                actions: <Widget>[
+                  TextButton(
+                    onPressed: () => Navigator.of(dialogContext).pop(),
+                    child: const Text('CANCEL'),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.of(dialogContext).pop(close),
+                    child: const Text('MERGE'),
+                  ),
+                ],
+              ),
+        );
+      },
+    );
+    if (closeOriginals == null || !mounted) return;
+    await _mergeSelected(
+      <String>[for (final Recording item in ordered) item.id],
+      closeOriginals: closeOriginals,
+    );
+  }
+
+  Future<void> _mergeSelected(
+    List<String> ids, {
+    required bool closeOriginals,
+  }) async {
+    if (_isMerging || ids.length < 2) return;
     setState(() {
       _isMerging = true;
       _mergeError = null;
     });
     try {
       final String? mergedId = await (widget.mergeRecordings ??
-          widget.controller.mergeRecordings)(ids);
+          (Iterable<String> ids, {bool closeOriginals = false}) =>
+              // TODO(#546): pass closeOriginals
+              widget.controller.mergeRecordings(ids))(
+        ids,
+        closeOriginals: closeOriginals,
+      );
       if (!mounted) return;
       if (mergedId == null) {
         setState(() {
@@ -359,6 +558,24 @@ class _QueueTabState extends State<QueueTab> {
       if (mounted) setState(() => _mergeError = error.toString());
     } finally {
       if (mounted) setState(() => _isMerging = false);
+    }
+  }
+
+  /// Phone DONE: closes every selected capture that is still open through the
+  /// row check's own path, and ends the selection mode.
+  Future<void> _markSelectedDone() async {
+    if (_isMerging) return;
+    final List<Recording> open = <Recording>[
+      for (final Recording item in widget.controller.recordings)
+        if (selectedForMerge.contains(item.id) && !item.isProcessedByUser) item,
+    ];
+    setState(() {
+      selectedForMerge.clear();
+      _mergeError = null;
+    });
+    for (final Recording item in open) {
+      if (!mounted) return;
+      await _toggleProcessed(item);
     }
   }
 
@@ -761,6 +978,7 @@ class _QueueTabState extends State<QueueTab> {
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         final bool compact = constraints.maxWidth < Console.compactBreakpoint;
+        _compactLayout = compact;
         final bool masterDetail =
             constraints.maxWidth >= Console.masterDetailBreakpoint;
         // Every shortcut goes through [onSelected], so a key press with
@@ -811,7 +1029,13 @@ class _QueueTabState extends State<QueueTab> {
             priorityFilter != PriorityFilter.all ||
             queueSort != QueueSort.priority ||
             effectiveProjectFilterId != null;
-        return _QueueShortcuts(
+        return PopScope(
+          // Back leaves the phone's selection mode instead of the screen.
+          canPop: !_selectionMode,
+          onPopInvokedWithResult: (bool didPop, Object? result) {
+            if (!didPop) _clearMergeSelection();
+          },
+          child: _QueueShortcuts(
           focusNode: listFocus,
           // Rebuilt with the current `visible` list on every frame, so a shortcut
           // can never act on a row that the filters have since removed.
@@ -826,7 +1050,22 @@ class _QueueTabState extends State<QueueTab> {
           onOpen: () => onSelected(_openFocus),
           onListenOutcome: () => onSelected(_listenToOutcome),
           onReplyOutcome: () => onSelected(_replyToOutcome),
-          onClearFocus: () => setState(() => focusedId = null),
+          // Escape ends a selection before it clears the focused row.
+          onClearFocus: () {
+            if (selectedForMerge.isNotEmpty && !_isMerging) {
+              _clearMergeSelection();
+            } else {
+              setState(() => focusedId = null);
+            }
+          },
+          onToggleSelect: () => onSelected(
+            (Recording item) => _toggleMergeSelection(
+              item.id,
+              !selectedForMerge.contains(item.id),
+            ),
+          ),
+          onMerge: _openMergePreview,
+          onSelectAll: _selectAllVisible,
           child: Stack(
             children: <Widget>[
               SafeArea(
@@ -1222,7 +1461,7 @@ class _QueueTabState extends State<QueueTab> {
               ),
             ],
           ),
-        );
+        ));
       },
     );
   }
@@ -1348,6 +1587,13 @@ class _QueueTabState extends State<QueueTab> {
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           child: Row(
             children: <Widget>[
+              // Phone: `✕  N selected` leads, as a selection mode's header does.
+              if (compact)
+                IconButton(
+                  tooltip: 'Leave selection mode',
+                  onPressed: _isMerging ? null : _clearMergeSelection,
+                  icon: const Icon(Icons.close, size: 18),
+                ),
               Expanded(
                 child: Text(
                   _mergeError ?? '$count selected',
@@ -1359,7 +1605,7 @@ class _QueueTabState extends State<QueueTab> {
                 ),
               ),
               TextButton(
-                onPressed: count >= 2 && !_isMerging ? _mergeSelected : null,
+                onPressed: count >= 2 && !_isMerging ? _openMergePreview : null,
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
@@ -1378,16 +1624,19 @@ class _QueueTabState extends State<QueueTab> {
                   ],
                 ),
               ),
-              IconButton(
-                tooltip: 'Clear merge selection',
-                onPressed: _isMerging
-                    ? null
-                    : () => setState(() {
-                        selectedForMerge.clear();
-                        _mergeError = null;
-                      }),
-                icon: const Icon(Icons.close, size: 18),
-              ),
+              if (compact)
+                TextButton(
+                  onPressed: count >= 1 && !_isMerging
+                      ? _markSelectedDone
+                      : null,
+                  child: const Text('DONE'),
+                )
+              else
+                IconButton(
+                  tooltip: 'Clear merge selection',
+                  onPressed: _isMerging ? null : _clearMergeSelection,
+                  icon: const Icon(Icons.close, size: 18),
+                ),
             ],
           ),
         ),
@@ -1537,17 +1786,18 @@ class _QueueTabState extends State<QueueTab> {
                     projectName: _projectName(item.projectId),
                     mergeSelected: selectedForMerge.contains(item.id),
                     mergeSelectionEnabled: !_isMerging,
+                    anyMergeSelected: selectedForMerge.isNotEmpty,
                     onToggleMergeSelection: (bool selected) =>
                         _toggleMergeSelection(item.id, selected),
                     onToggleDone: () => _toggleProcessed(item),
                     isMarkingDone: markingDoneIds.contains(item.id),
-                    onTap: () {
+                    onTap: () => _tapRow(item, () {
                       setState(() => focusedId = item.id);
                       // A click lands focus on the row's ink, which is outside
                       // nothing the shortcut layer owns; hand it back so j/k
                       // keep working after a mouse pick.
                       listFocus.requestFocus();
-                    },
+                    }),
                 ),
                   );
                 },
@@ -1662,11 +1912,14 @@ class _QueueTabState extends State<QueueTab> {
                       narrow: true,
                       mergeSelected: selectedForMerge.contains(item.id),
                       mergeSelectionEnabled: !_isMerging,
+                      mergeSelectionMode: _selectionMode,
                       onToggleMergeSelection: (bool selected) =>
                           _toggleMergeSelection(item.id, selected),
+                      onLongPress: () => _toggleMergeSelection(item.id, true),
                       onToggleDone: () => _toggleProcessed(item),
                       isMarkingDone: markingDoneIds.contains(item.id),
-                      onTap: () => _openDetailPage(item),
+                      onTap: () =>
+                          _tapRow(item, () => _openDetailPage(item)),
                     ),
                     );
                   },
@@ -1791,7 +2044,11 @@ class _QueueTabState extends State<QueueTab> {
   /// active filter removes the row once the write lands, and a failed write
   /// leaves it where it was. Right-to-left does nothing.
   Widget _swipeToDone(Recording item, Widget row) {
-    if (item.isProcessedByUser || markingDoneIds.contains(item.id)) return row;
+    if (item.isProcessedByUser ||
+        markingDoneIds.contains(item.id) ||
+        _selectionMode) {
+      return row;
+    }
     return Dismissible(
       key: ValueKey<String>('swipe-${item.id}'),
       direction: DismissDirection.startToEnd,
@@ -2180,6 +2437,9 @@ class _QueueShortcuts extends StatelessWidget {
     required this.onListenOutcome,
     required this.onReplyOutcome,
     required this.onClearFocus,
+    required this.onToggleSelect,
+    required this.onMerge,
+    required this.onSelectAll,
     required this.child,
   });
 
@@ -2191,6 +2451,9 @@ class _QueueShortcuts extends StatelessWidget {
   final VoidCallback onListenOutcome;
   final VoidCallback onReplyOutcome;
   final VoidCallback onClearFocus;
+  final VoidCallback onToggleSelect;
+  final VoidCallback onMerge;
+  final VoidCallback onSelectAll;
   final Widget child;
 
   @override
@@ -2211,6 +2474,17 @@ class _QueueShortcuts extends StatelessWidget {
           onOpen,
         ),
         const SingleActivator(LogicalKeyboardKey.escape): onClearFocus,
+        // Multi-select (#546): `x` toggles the focused row, `m` opens the
+        // merge preview, Ctrl/Cmd+A selects every visible row. All three
+        // yield to a text field, where they are ordinary typing and select-all.
+        const SingleActivator(LogicalKeyboardKey.keyX): _unlessTyping(
+          onToggleSelect,
+        ),
+        const SingleActivator(LogicalKeyboardKey.keyM): _unlessTyping(onMerge),
+        const SingleActivator(LogicalKeyboardKey.keyA, control: true):
+            _unlessTyping(onSelectAll),
+        const SingleActivator(LogicalKeyboardKey.keyA, meta: true):
+            _unlessTyping(onSelectAll),
         // Both spellings: control on Linux/Windows, meta on macOS.
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): onSearch,
         const SingleActivator(LogicalKeyboardKey.keyF, meta: true): onSearch,

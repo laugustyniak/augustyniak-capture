@@ -241,7 +241,7 @@ void main() {
       hostTab(
         () => QueueTab(
           controller: controller,
-          mergeRecordings: (Iterable<String> ids) {
+          mergeRecordings: (Iterable<String> ids, {bool closeOriginals = false}) {
             mergedIds = ids.toList();
             if (failMerge) return Future<String?>.value();
             return mergeResult.future;
@@ -269,7 +269,11 @@ void main() {
     await tester.tap(find.bySemanticsLabel('Select Second note to merge'));
     await tester.pump();
     await tester.tap(find.widgetWithText(TextButton, 'MERGE 2'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, 'MERGE').last);
+    // Past the dialog's exit; `pumpAndSettle` would wait on the spinner.
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
 
     expect(mergedIds, <String>['first', 'second']);
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
@@ -289,7 +293,11 @@ void main() {
     await tester.tap(find.bySemanticsLabel('Select Second note to merge'));
     await tester.pump();
     await tester.tap(find.widgetWithText(TextButton, 'MERGE 2'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, 'MERGE').last);
+    // Past the dialog's exit; `pumpAndSettle` would wait on the spinner.
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
 
     expect(find.text('2 selected'), findsNothing);
     expect(
@@ -299,7 +307,7 @@ void main() {
     expect(find.widgetWithText(TextButton, 'MERGE 2'), findsOneWidget);
   });
 
-  testWidgets('merge checkboxes stay visible in every queue layout', (
+  testWidgets('merge checkboxes stay reachable in every queue layout', (
     WidgetTester tester,
   ) async {
     tester.view.devicePixelRatio = 1;
@@ -311,7 +319,15 @@ void main() {
       ],
     );
 
-    for (final double width in <double>[400, 800, 1400]) {
+    // A phone has no checkbox at rest: selection starts with a long-press.
+    tester.view.physicalSize = const Size(400, 900);
+    await pumpQueue(tester, controller);
+    expect(find.byType(Checkbox), findsNothing);
+    await tester.longPress(find.text('Visible note'));
+    await tester.pump();
+    expect(find.text('1 selected'), findsOneWidget);
+
+    for (final double width in <double>[800, 1400]) {
       tester.view.physicalSize = Size(width, 900);
       await pumpQueue(tester, controller);
       expect(
