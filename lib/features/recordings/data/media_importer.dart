@@ -37,19 +37,11 @@ class MediaImporter {
 
     final String extension = _extension(type, source.path, mimeType);
     final File destination = await _repository.createSourceFile(id, extension);
-    await source.copy(destination.path);
-
-    // The same `length()` that proves the copy landed is the size the card
-    // reports, so the number on screen is measured, never estimated.
-    final int sizeBytes = await destination.exists()
-        ? await destination.length()
-        : 0;
-    if (sizeBytes == 0) {
-      throw FileSystemException(
-        'Imported file was not persisted correctly.',
-        destination.path,
-      );
-    }
+    final int sizeBytes = await _copyVerified(
+      source,
+      destination,
+      'Imported file was not persisted correctly.',
+    );
 
     return Recording(
       id: id,
@@ -90,17 +82,11 @@ class MediaImporter {
       index,
       extension,
     );
-    await source.copy(destination.path);
-
-    final int sizeBytes = await destination.exists()
-        ? await destination.length()
-        : 0;
-    if (sizeBytes == 0) {
-      throw FileSystemException(
-        'Imported fragment was not persisted correctly.',
-        destination.path,
-      );
-    }
+    final int sizeBytes = await _copyVerified(
+      source,
+      destination,
+      'Imported fragment was not persisted correctly.',
+    );
 
     return CaptureSegment(
       index: index,
@@ -114,9 +100,38 @@ class MediaImporter {
 
   static String _extension(CaptureType type, String path, String? mimeType) {
     if (type == CaptureType.file) {
-      final String extension = p.extension(path).replaceFirst('.', '').toLowerCase();
+      final String extension = p
+          .extension(path)
+          .replaceFirst('.', '')
+          .toLowerCase();
       if (RegExp(r'^[a-z0-9]{1,16}$').hasMatch(extension)) return extension;
     }
     return RecordingsRepository.extensionFor(type, sourceMimeType: mimeType);
+  }
+
+  static Future<int> _copyVerified(
+    File source,
+    File destination,
+    String failureMessage,
+  ) async {
+    try {
+      await source.copy(destination.path);
+      // The same `length()` that proves the copy landed is the size the card
+      // reports, so the number on screen is measured, never estimated.
+      final int sizeBytes = await destination.exists()
+          ? await destination.length()
+          : 0;
+      if (sizeBytes == 0) {
+        throw FileSystemException(failureMessage, destination.path);
+      }
+      return sizeBytes;
+    } catch (_) {
+      // A torn destination has no row yet and would be recovered as a capture
+      // on restart. Remove only our copy; the selected source is immutable.
+      try {
+        if (await destination.exists()) await destination.delete();
+      } catch (_) {}
+      rethrow;
+    }
   }
 }

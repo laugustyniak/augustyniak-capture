@@ -60,6 +60,8 @@ class Recording {
     this.artifacts = const <AgentArtifact>[],
     this.resurfaceAt,
     this.repeatEveryDays,
+    this.isMerged = false,
+    this.mergedInto,
     List<CaptureSegment>? segments,
   }) : _segments = segments;
 
@@ -224,6 +226,16 @@ class Recording {
   /// occurrence. Always positive when present.
   final int? repeatEveryDays;
 
+  /// True for a capture assembled from other captures. Persisted so a later
+  /// retry can rebuild its ordered aggregate and run the required rewrite even
+  /// after an offline session or restart.
+  final bool isMerged;
+
+  /// Id of the merged capture this one was combined into, or null. Set after
+  /// the merge is persisted; the original is otherwise untouched. The key stays
+  /// out of the JSON while null, so a legacy row serialises as it did before.
+  final String? mergedInto;
+
   /// Waiting off the desk at [now]: scheduled for a moment still ahead.
   bool isScheduledAt(DateTime now) {
     final DateTime? at = resurfaceAt;
@@ -265,6 +277,11 @@ class Recording {
       ];
 
   bool get hasStoredSegments => _segments != null;
+
+  /// Whether any component can be played by the audio player. A merged note
+  /// can start with text and still carry voice segments later in the timeline.
+  bool get hasPlayableAudio =>
+      segments.any((CaptureSegment segment) => segment.type.isPlayableAudio);
 
   /// A capture whose source is on disk with nothing read out of it yet.
   ///
@@ -341,6 +358,8 @@ class Recording {
     bool clearResurfaceAt = false,
     int? repeatEveryDays,
     bool clearRepeatEveryDays = false,
+    bool? isMerged,
+    String? mergedInto,
     List<CaptureSegment>? segments,
   }) {
     return Recording(
@@ -366,9 +385,7 @@ class Recording {
           ? null
           : (priorityBasis ?? this.priorityBasis),
       cleanup: clearCleanup ? null : (cleanup ?? this.cleanup),
-      instruction: clearInstruction
-          ? null
-          : (instruction ?? this.instruction),
+      instruction: clearInstruction ? null : (instruction ?? this.instruction),
       tags: RecordingTags.normalize(tags ?? this.tags),
       projectId: clearProjectId ? null : (projectId ?? this.projectId),
       projectAuto: projectAuto ?? this.projectAuto,
@@ -385,6 +402,8 @@ class Recording {
       repeatEveryDays: clearRepeatEveryDays
           ? null
           : (repeatEveryDays ?? this.repeatEveryDays),
+      isMerged: isMerged ?? this.isMerged,
+      mergedInto: mergedInto ?? this.mergedInto,
       segments: segments ?? _segments,
     );
   }
@@ -429,6 +448,8 @@ class Recording {
     // as it did before scheduling existed.
     if (resurfaceAt != null) 'resurfaceAt': resurfaceAt!.toIso8601String(),
     if (repeatEveryDays != null) 'repeatEveryDays': repeatEveryDays,
+    if (isMerged) 'isMerged': true,
+    if (mergedInto != null) 'mergedInto': mergedInto,
     if (_segments != null)
       'segments': _segments.map((CaptureSegment s) => s.toJson()).toList(),
   };
@@ -516,6 +537,10 @@ class Recording {
       repeatEveryDays:
           json['repeatEveryDays'] is int && (json['repeatEveryDays'] as int) > 0
           ? json['repeatEveryDays'] as int
+          : null,
+      isMerged: json['isMerged'] == true,
+      mergedInto: json['mergedInto'] is String
+          ? json['mergedInto'] as String
           : null,
       // An empty parsed list means every segment row was unreadable, which is
       // the same information as no list at all — fall back to synthesis rather

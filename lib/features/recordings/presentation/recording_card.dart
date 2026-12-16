@@ -414,7 +414,7 @@ class RecordingCard extends StatelessWidget {
               ],
               // In-app playback is audio-only; text and image items have no
               // track at all.
-              if (recording.type.isPlayableAudio) ...<Widget>[
+              if (recording.hasPlayableAudio) ...<Widget>[
                 ConsoleIconButton(
                   icon: isPlaying
                       ? Icons.stop_rounded

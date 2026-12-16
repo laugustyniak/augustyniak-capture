@@ -89,6 +89,7 @@ import '../domain/recording_revision.dart';
 import '../domain/recording_tag.dart';
 import '../domain/hermes_status_client.dart';
 import '../domain/route_record.dart';
+import '../domain/segment_ref.dart';
 import '../domain/agent_decision.dart';
 import '../domain/recording_version.dart';
 import '../domain/suggested_route.dart';
@@ -273,24 +274,23 @@ class RecordingsController extends ChangeNotifier {
           ocrService: () => _ocrService,
           videoAudioExtractor: () => _videoAudioExtractor,
         );
-    // Reset the "now playing" marker when a clip finishes on its own.
+    // A multi-fragment capture is one listening session. Advance through its
+    // audio segments before clearing the "now playing" marker.
     _playerCompleteSub = _player.onPlayerComplete.listen((_) {
       if (_disposed) return;
-      _playingId = null;
-      _playbackPosition = Duration.zero;
-      notifyListeners();
+      unawaited(_advancePlayback());
     });
     try {
       _playerPositionSub = _player.onPositionChanged.listen((Duration position) {
         if (_disposed) return;
-        _playbackPosition = position;
+        _playbackPosition = _playbackSegmentOffset + position;
         notifyListeners();
       });
     } catch (_) {}
     try {
       _playerDurationSub = _player.onDurationChanged.listen((Duration duration) {
         if (_disposed) return;
-        _playbackDuration = duration;
+        if (_playbackSegments.length <= 1) _playbackDuration = duration;
         notifyListeners();
       });
     } catch (_) {}
@@ -471,6 +471,9 @@ class RecordingsController extends ChangeNotifier {
   Duration _playbackPosition = Duration.zero;
   Duration _playbackDuration = Duration.zero;
   double _playbackSpeed = 1.0;
+  List<CaptureSegment> _playbackSegments = const <CaptureSegment>[];
+  int _playbackSegmentIndex = 0;
+  Duration _playbackSegmentOffset = Duration.zero;
 
   final Stopwatch _stopwatch = Stopwatch();
   final ValueNotifier<Duration> _elapsedTicker = ValueNotifier<Duration>(
@@ -800,6 +803,12 @@ class RecordingsController extends ChangeNotifier {
         (CaptureSegment segment) => segment.type != CaptureType.text,
       );
 
+  static bool canWriteInstruction(Recording item) => item.isMerged
+      ? item.status == RecordingStatus.completed &&
+          (item.transcript ?? '').trim().isNotEmpty &&
+          item.segments.every((segment) => !segment.isPending && segment.error == null)
+      : canCleanUp(item);
+
   /// Ask for a clean-up proposal for [id], from its transcript as it is now.
   ///
   /// Holds the usage scope like [retryEnrichment], so the cost lands against
@@ -946,7 +955,7 @@ class RecordingsController extends ChangeNotifier {
     final int index = _recordings.indexWhere((Recording i) => i.id == id);
     if (index < 0) return;
     final Recording item = _recordings[index];
-    if (!canCleanUp(item) || !_instructingIds.add(id)) return;
+    if (!canWriteInstruction(item) || !_instructingIds.add(id)) return;
     final String source = item.transcript!;
     _instructionErrors.remove(id);
     if (!_disposed) notifyListeners();
@@ -959,6 +968,7 @@ class RecordingsController extends ChangeNotifier {
           source,
           context: context,
           glossary: asrGlossary,
+          merged: item.isMerged,
         );
       } finally {
         _endUsageJob();
@@ -2984,8 +2994,7 @@ class RecordingsController extends ChangeNotifier {
       } catch (_) {
         // A player that will not stop must not keep a capture undeletable.
       }
-      _playingId = null;
-      _playbackPosition = Duration.zero;
+      _clearPlayback();
     }
 
     try {
@@ -3721,16 +3730,396 @@ class RecordingsController extends ChangeNotifier {
     }
   }
 
+  /// Combine at least two captures into one new, independently durable item.
+  ///
+  /// The originals are never changed. Every source artifact is copied and
+  /// verified before the new row is persisted, in capture-time order and then
+  /// in each capture's own segment order. Rewrite runs only after that persist,
+  /// so a model failure can cost the derived instruction but never the merge.
+  ///
+  /// With [closeOriginals] every source taken *whole* is marked done afterwards,
+  /// through [toggleProcessed]. Either way each contributing original gets
+  /// `mergedInto`.
+  Future<String?> mergeRecordings(
+    Iterable<String> ids, {
+    bool closeOriginals = false,
+  }) async {
+    if (!_initialized || _indexUnreadable || _isRecording || _isBusy) {
+      return null;
+    }
+    final Set<String> wanted = ids.toSet();
+    if (wanted.length < 2) {
+      _error = 'Select at least two captures to merge.';
+      notifyListeners();
+      return null;
+    }
+    return mergeSegments(
+      wanted.map((String id) => SegmentRef(id)).toList(),
+      closeOriginals: closeOriginals,
+    );
+  }
+
+  /// Merge whole captures and/or single fragments into one new capture.
+  ///
+  /// Order is the source capture's `createdAt`, then fragment order. A whole
+  /// ref beats a fragment ref of the same capture. At least two distinct
+  /// fragments must result (two of one capture are fine). Any unknown capture
+  /// or fragment fails the whole call before anything is copied. Same durability
+  /// order as [mergeRecordings]; the originals' files are only ever read.
+  Future<String?> mergeSegments(
+    List<SegmentRef> refs, {
+    bool closeOriginals = false,
+  }) async {
+    if (!_initialized || _indexUnreadable || _isRecording || _isBusy) {
+      // Said rather than left to whatever an earlier action set: a caller
+      // shows `error` when this returns null.
+      _error = _indexUnreadable
+          ? 'The library index could not be read, so nothing can be merged.'
+          : 'Merging waits until the current recording or import finishes.';
+      notifyListeners();
+      return null;
+    }
+    final Set<String> wholeIds = <String>{
+      for (final SegmentRef ref in refs)
+        if (ref.segmentIndex == null) ref.recordingId,
+    };
+    final Map<String, Set<int>> fragments = <String, Set<int>>{};
+    for (final SegmentRef ref in refs) {
+      final int? index = ref.segmentIndex;
+      if (index == null || wholeIds.contains(ref.recordingId)) continue;
+      (fragments[ref.recordingId] ??= <int>{}).add(index);
+    }
+    final Set<String> wanted = <String>{...wholeIds, ...fragments.keys};
+    final List<Recording> selected = _recordings
+        .where((Recording item) => wanted.contains(item.id))
+        .toList()
+      ..sort(
+        (Recording a, Recording b) => a.createdAt.compareTo(b.createdAt),
+      );
+    if (selected.length != wanted.length) {
+      _error = 'One or more selected captures no longer exist.';
+      notifyListeners();
+      return null;
+    }
+    int total = 0;
+    for (final Recording item in selected) {
+      final Set<int>? only = fragments[item.id];
+      if (only == null) {
+        total += item.segments.length;
+        continue;
+      }
+      final Set<int> have = item.segments
+          .map((CaptureSegment segment) => segment.index)
+          .toSet();
+      if (!have.containsAll(only)) {
+        _error = 'One or more selected fragments no longer exist.';
+        notifyListeners();
+        return null;
+      }
+      total += only.length;
+    }
+    if (total < 2) {
+      _error = 'Select at least two fragments to merge.';
+      notifyListeners();
+      return null;
+    }
+    _isBusy = true;
+    _error = null;
+    notifyListeners();
+    final String id = const Uuid().v4();
+    final List<CaptureSegment> copied = <CaptureSegment>[];
+    final List<String> copiedPaths = <String>[];
+    try {
+      for (int group = 0; group < selected.length; group++) {
+        final Recording item = selected[group];
+        for (final CaptureSegment source in _segmentsForMerge(
+          item,
+          group,
+          only: fragments[item.id],
+        )) {
+          final File sourceFile = File(source.filePath);
+          if (!await sourceFile.exists() || await sourceFile.length() == 0) {
+            throw FileSystemException(
+              'A selected source file is missing or empty.',
+              source.filePath,
+            );
+          }
+          final int index = copied.length;
+          if (index == 0) {
+            final Recording imported = await _importer.importFile(
+              id: id,
+              type: source.type,
+              source: sourceFile,
+              mimeType: source.sourceMimeType,
+              createdAt: source.createdAt,
+            );
+            final CaptureSegment copy = imported.segments.single;
+            copiedPaths.add(copy.filePath);
+            copied.add(
+              _copiedSegment(
+                copy,
+                source,
+                index,
+                await _contentHasher.hash(File(copy.filePath)),
+              ),
+            );
+          } else {
+            final CaptureSegment imported = await _importer.importSegment(
+              parentId: id,
+              index: index,
+              type: source.type,
+              source: sourceFile,
+              mimeType: source.sourceMimeType,
+              createdAt: source.createdAt,
+            );
+            copiedPaths.add(imported.filePath);
+            copied.add(
+              _copiedSegment(
+                imported,
+                source,
+                index,
+                await _contentHasher.hash(File(imported.filePath)),
+              ),
+            );
+          }
+        }
+      }
+
+      final CaptureSegment first = copied.first;
+      final String transcript = _mergedTranscript(copied);
+      final bool needsProcessing = copied.any(
+        (CaptureSegment segment) => segment.isPending,
+      );
+      final Set<String?> projects = selected
+          .map((Recording item) => item.projectId)
+          .toSet();
+      final Recording merged = Recording(
+        id: id,
+        filePath: first.filePath,
+        createdAt: selected.first.createdAt,
+        durationMs: first.durationMs,
+        sizeBytes: first.sizeBytes,
+        contentHash: first.contentHash,
+        status: needsProcessing
+            ? RecordingStatus.saved
+            : RecordingStatus.completed,
+        type: first.type,
+        sourceMimeType: first.sourceMimeType,
+        transcript: transcript.isEmpty ? null : transcript,
+        projectId: projects.length == 1 ? projects.single : null,
+        projectAuto: false,
+        isMerged: true,
+        segments: copied,
+      );
+      _recordings = <Recording>[merged, ..._recordings];
+      try {
+        await _persistAll();
+      } catch (_) {
+        // Remove only this failed mutation. Another queue update may have
+        // landed while saveAll was awaiting IO, and restoring a whole stale
+        // snapshot here would erase it from memory before its own save runs.
+        _recordings = _recordings
+            .where((Recording item) => item.id != id)
+            .toList();
+        rethrow;
+      }
+    } catch (exception) {
+      for (final String path in copiedPaths) {
+        final File file = File(path);
+        try {
+          if (await file.exists()) await file.delete();
+        } catch (_) {}
+      }
+      _error = 'Could not merge captures: $exception';
+      _logSink.log(_error!, level: LogLevel.error);
+      return null;
+    } finally {
+      _isBusy = false;
+      if (!_disposed) notifyListeners();
+    }
+
+    _addedCapture.value = (seq: ++_addedCaptureSeq, id: id);
+    _logSink.log(
+      'Captures merged · ${selected.length} notes · '
+      '${copied.length} fragments',
+      recordingId: id,
+    );
+    unawaited(_gamificationController?.onCaptureCreated(_recordings.length));
+    // The merge is already durable. Linking or closing an original is a
+    // convenience on top of it: a failure is logged and never undoes the merge.
+    for (final Recording source in selected) {
+      try {
+        await _update(
+          source.id,
+          (Recording item) => item.copyWith(mergedInto: id),
+          source: RevisionSource.user,
+        );
+        if (closeOriginals &&
+            wholeIds.contains(source.id) &&
+            !(_recordings
+                .firstWhere((Recording item) => item.id == source.id)
+                .isProcessedByUser)) {
+          await toggleProcessed(source.id);
+        }
+      } catch (exception) {
+        _logSink.log(
+          'Could not link or close a merged original: $exception',
+          level: LogLevel.warn,
+          recordingId: source.id,
+        );
+      }
+    }
+    final Recording? saved = _recordings.where((item) => item.id == id).firstOrNull;
+    if (saved == null) return null;
+    if (saved.segments.any((CaptureSegment segment) => segment.isPending)) {
+      await _enqueueProcessing(id);
+    } else {
+      unawaited(writeInstruction(id));
+    }
+    return id;
+  }
+
+  static CaptureSegment _copiedSegment(
+    CaptureSegment imported,
+    CaptureSegment source,
+    int index,
+    String contentHash,
+  ) {
+    return CaptureSegment(
+      index: index,
+      filePath: imported.filePath,
+      type: source.type,
+      sourceMimeType: source.sourceMimeType,
+      createdAt: source.createdAt,
+      durationMs: source.durationMs,
+      sizeBytes: imported.sizeBytes,
+      contentHash: contentHash,
+      text: source.text,
+      error: source.error,
+      mergeSourceGroup: source.mergeSourceGroup,
+      mergeSourceTranscript: source.mergeSourceTranscript,
+      mergeSourceAmbiguous: source.mergeSourceAmbiguous,
+      mergePendingAtCreation: source.mergePendingAtCreation,
+    );
+  }
+
+  static List<CaptureSegment> _segmentsForMerge(
+    Recording item,
+    int sourceGroup, {
+    Set<int>? only,
+  }) {
+    final List<CaptureSegment> segments = <CaptureSegment>[
+      for (final CaptureSegment segment in item.segments)
+        if (only == null || only.contains(segment.index)) segment,
+    ];
+    final String native = segments
+        .map((CaptureSegment segment) => (segment.text ?? '').trim())
+        .where((String text) => text.isNotEmpty)
+        .join('\n\n');
+    // A hand-edited capture transcript describes the whole capture; a chosen
+    // subset of its fragments has no such text, only its own.
+    final String? sourceTranscript = only == null
+        ? item.transcript?.trim()
+        : null;
+    final bool ambiguous =
+        sourceTranscript != null && sourceTranscript != native;
+    return <CaptureSegment>[
+      for (int index = 0; index < segments.length; index++)
+        CaptureSegment(
+          index: segments[index].index,
+          filePath: segments[index].filePath,
+          type: segments[index].type,
+          sourceMimeType: segments[index].sourceMimeType,
+          createdAt: segments[index].createdAt,
+          durationMs: segments[index].durationMs,
+          sizeBytes: segments[index].sizeBytes,
+          contentHash: segments[index].contentHash,
+          text: segments[index].text,
+          error: segments[index].error,
+          mergeSourceGroup: sourceGroup,
+          mergeSourceTranscript: index == 0 && ambiguous
+              ? sourceTranscript
+              : null,
+          mergeSourceAmbiguous: index == 0 && ambiguous,
+          mergePendingAtCreation: segments[index].isPending,
+        ),
+    ];
+  }
+
+  static String _mergedTranscript(List<CaptureSegment> segments) {
+    final Map<int, List<CaptureSegment>> groups = <int, List<CaptureSegment>>{};
+    for (final CaptureSegment segment in segments) {
+      (groups[segment.mergeSourceGroup ?? 0] ??= <CaptureSegment>[]).add(
+        segment,
+      );
+    }
+    final List<String> sourceNotes = <String>[];
+    for (final List<CaptureSegment> group in groups.values) {
+      final CaptureSegment metadata = group.firstWhere(
+        (CaptureSegment segment) => segment.mergeSourceAmbiguous,
+        orElse: () => group.first,
+      );
+      if (metadata.mergeSourceAmbiguous) {
+        final List<String> parts = <String>[];
+        final String edited = metadata.mergeSourceTranscript ?? '';
+        if (edited.isNotEmpty) parts.add(edited);
+        for (final CaptureSegment segment in group) {
+          final String recovered = (segment.text ?? '').trim();
+          if (segment.mergePendingAtCreation && recovered.isNotEmpty) {
+            parts.add('[Recovered fragment]\n$recovered');
+          }
+        }
+        final String note = parts.join('\n\n');
+        if (note.isNotEmpty) sourceNotes.add(note);
+        continue;
+      }
+      final String note = group
+          .map((CaptureSegment segment) => (segment.text ?? '').trim())
+          .where((String text) => text.isNotEmpty)
+          .join('\n\n');
+      if (note.isNotEmpty) sourceNotes.add(note);
+    }
+    return sourceNotes.join('\n\n');
+  }
+
   Duration get playbackPosition => _playbackPosition;
   Duration get playbackDuration => _playbackDuration;
   double get playbackSpeed => _playbackSpeed;
 
   Future<void> seekPlayback(Duration position) async {
-    _playbackPosition = position;
-    notifyListeners();
-    try {
-      await _player.seek(position);
-    } catch (_) {}
+    final Duration bounded = position < Duration.zero
+        ? Duration.zero
+        : (_playbackDuration > Duration.zero && position > _playbackDuration
+              ? _playbackDuration
+              : position);
+    _playbackPosition = bounded;
+    if (_playbackSegments.length <= 1) {
+      notifyListeners();
+      try {
+        await _player.seek(bounded);
+      } catch (_) {}
+      return;
+    }
+    Duration offset = Duration.zero;
+    for (int index = 0; index < _playbackSegments.length; index++) {
+      final CaptureSegment segment = _playbackSegments[index];
+      final Duration end = offset + Duration(milliseconds: segment.durationMs);
+      if (bounded < end || index == _playbackSegments.length - 1) {
+        final Duration local = bounded - offset;
+        if (index != _playbackSegmentIndex) {
+          _playbackSegmentIndex = index;
+          _playbackSegmentOffset = offset;
+          await _playCurrentSegment(position: local);
+        } else {
+          try {
+            await _player.seek(local);
+          } catch (_) {}
+        }
+        notifyListeners();
+        return;
+      }
+      offset = end;
+    }
   }
 
   Future<void> setPlaybackSpeed(double speed) async {
@@ -3748,8 +4137,7 @@ class RecordingsController extends ChangeNotifier {
     try {
       if (_playingId == id) {
         await _player.stop();
-        _playingId = null;
-        _playbackPosition = Duration.zero;
+        _clearPlayback();
         notifyListeners();
         return;
       }
@@ -3757,30 +4145,35 @@ class RecordingsController extends ChangeNotifier {
       final Recording recording = _recordings.firstWhere(
         (Recording item) => item.id == id,
       );
-      final File file = File(recording.filePath);
-      if (!await file.exists()) {
-        throw FileSystemException(
-          'Source file is missing.',
-          recording.filePath,
-        );
+      final List<CaptureSegment> playable = recording.segments
+          .where((CaptureSegment segment) => segment.type.isPlayableAudio)
+          .toList();
+      if (playable.isEmpty) {
+        throw StateError('The capture has no playable audio.');
+      }
+      for (final CaptureSegment segment in playable) {
+        final File file = File(segment.filePath);
+        if (!await file.exists()) {
+          throw FileSystemException('Source file is missing.', segment.filePath);
+        }
       }
 
       await _player.stop();
       _playingId = id;
+      _playbackSegments = playable;
+      _playbackSegmentIndex = 0;
+      _playbackSegmentOffset = Duration.zero;
       _playbackPosition = Duration.zero;
-      if (recording.totalDurationMs > 0) {
-        _playbackDuration = Duration(milliseconds: recording.totalDurationMs);
-      }
+      _playbackDuration = Duration(
+        milliseconds: playable.fold(
+          0,
+          (int total, CaptureSegment segment) => total + segment.durationMs,
+        ),
+      );
       notifyListeners();
-      await _player.play(DeviceFileSource(recording.filePath));
-      if (_playbackSpeed != 1.0) {
-        try {
-          await _player.setPlaybackRate(_playbackSpeed);
-        } catch (_) {}
-      }
+      await _playCurrentSegment();
     } catch (exception) {
-      _playingId = null;
-      _playbackPosition = Duration.zero;
+      _clearPlayback();
       _error = exception.toString();
       _logSink.log(
         'Playback failed: $exception',
@@ -3789,6 +4182,51 @@ class RecordingsController extends ChangeNotifier {
       );
       notifyListeners();
     }
+  }
+
+  Future<void> _advancePlayback() async {
+    if (_playingId == null || _playbackSegments.isEmpty) return;
+    final CaptureSegment finished = _playbackSegments[_playbackSegmentIndex];
+    if (_playbackSegmentIndex + 1 >= _playbackSegments.length) {
+      _clearPlayback();
+      notifyListeners();
+      return;
+    }
+    _playbackSegmentOffset += Duration(milliseconds: finished.durationMs);
+    _playbackSegmentIndex++;
+    _playbackPosition = _playbackSegmentOffset;
+    notifyListeners();
+    try {
+      await _playCurrentSegment();
+    } catch (exception) {
+      final String? id = _playingId;
+      _clearPlayback();
+      _error = exception.toString();
+      _logSink.log(
+        'Playback failed: $exception',
+        level: LogLevel.error,
+        recordingId: id,
+      );
+      notifyListeners();
+    }
+  }
+
+  Future<void> _playCurrentSegment({Duration? position}) async {
+    final CaptureSegment segment = _playbackSegments[_playbackSegmentIndex];
+    await _player.play(DeviceFileSource(segment.filePath), position: position);
+    if (_playbackSpeed != 1.0) {
+      try {
+        await _player.setPlaybackRate(_playbackSpeed);
+      } catch (_) {}
+    }
+  }
+
+  void _clearPlayback() {
+    _playingId = null;
+    _playbackSegments = const <CaptureSegment>[];
+    _playbackSegmentIndex = 0;
+    _playbackSegmentOffset = Duration.zero;
+    _playbackPosition = Duration.zero;
   }
 
   /// Overwrite an item's processor-output text (transcript / OCR / note body)
@@ -5748,18 +6186,24 @@ class RecordingsController extends ChangeNotifier {
           final String captured = text;
           await _update(
             id,
-            (Recording item) => item.copyWith(
-              segments: <CaptureSegment>[
+            (Recording item) {
+              final List<CaptureSegment> updatedSegments = <CaptureSegment>[
                 for (final CaptureSegment current in item.segments)
                   if (current.index == segment.index)
                     current.copyWith(text: captured, clearError: true)
                   else
                     current,
-              ],
-              // Accumulated, never recomputed from the segments: a rebuild
-              // would undo a hand-edited transcript.
-              transcript: appendSegmentText(item.transcript, captured),
-            ),
+              ];
+              return item.copyWith(
+                segments: updatedSegments,
+                // Ordinary captures accumulate because their aggregate may be
+                // hand-edited. Merged captures carry explicit source-note
+                // grouping, so rebuilding from that metadata is lossless.
+                transcript: item.isMerged
+                    ? _mergedTranscript(updatedSegments)
+                    : appendSegmentText(item.transcript, captured),
+              );
+            },
           );
           _logSink.log(
             'Segment ${segment.index} processed · ${captured.length} characters',
@@ -5776,6 +6220,18 @@ class RecordingsController extends ChangeNotifier {
                 item.copyWith(status: RecordingStatus.failed, error: failure),
           );
           return;
+        }
+
+        final int processed = _recordings.indexWhere(
+          (Recording item) => item.id == id,
+        );
+        if (processed >= 0 && _recordings[processed].isMerged) {
+          await _update(
+            id,
+            (Recording item) => item.copyWith(
+              transcript: _mergedTranscript(item.segments),
+            ),
+          );
         }
 
         // Completed, not failed: the prefix transcript is real text and a retry
@@ -5832,7 +6288,7 @@ class RecordingsController extends ChangeNotifier {
         // what the user is waiting to paste, and it replaces the raw text on
         // the clipboard as soon as it lands. Best-effort like everything
         // after the `completed` write.
-        if (autoInstruction) {
+        if (autoInstruction || recording.isMerged) {
           await _writeInstruction(id);
           if (_cancelledProcessingIds.contains(id)) return;
         }
@@ -7168,7 +7624,12 @@ class RecordingsController extends ChangeNotifier {
       return;
     }
     while (_saveInFlight != null) {
-      await _saveInFlight;
+      try {
+        await _saveInFlight;
+      } catch (_) {
+        // The owner of the failed mutation rolls back only its own change.
+        // A later writer must still get a turn to persist newer queue state.
+      }
     }
     if (requireWritable) _requireWritable();
     if (expectShrink) _repository.expectRowCount(_recordings.length);

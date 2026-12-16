@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../recordings/domain/capture_priority.dart';
 import '../../recordings/domain/recording.dart';
+import '../../recordings/domain/segment_ref.dart';
 import '../../recordings/presentation/recordings_controller.dart';
 import '../domain/daily_triage.dart';
 import 'daily_triage_controller.dart';
@@ -24,6 +25,24 @@ class RecordingsTriageActions implements TriageActions {
   @override
   Future<void> setPriority(String id, CapturePriority priority) =>
       _controller.setPriority(id, priority);
+
+  /// The same merge the queue's MERGE runs: copies into a new capture.
+  @override
+  Future<void> merge(List<String> refs, {required bool closeOriginals}) async {
+    final List<SegmentRef> parsed = <SegmentRef>[];
+    for (final String ref in refs) {
+      final SegmentRef? segment = SegmentRef.parse(ref);
+      if (segment == null) throw FormatException('Unreadable ref', ref);
+      parsed.add(segment);
+    }
+    final String? merged = await _controller.mergeSegments(
+      parsed,
+      closeOriginals: closeOriginals,
+    );
+    if (merged == null) {
+      throw StateError(_controller.error ?? 'Nothing was merged.');
+    }
+  }
 }
 
 class DailyTriageDialog extends StatelessWidget {
@@ -32,11 +51,16 @@ class DailyTriageDialog extends StatelessWidget {
     required this.triage,
     required this.captures,
     required this.onOpenCapture,
+    this.onSelectCaptures,
   });
 
   final DailyTriageController triage;
   final List<Recording> Function() captures;
   final ValueChanged<Recording> onOpenCapture;
+
+  /// Puts a merge proposal's captures into the queue's own selection, so the
+  /// user can adjust it before merging by hand. Null hides SELECT.
+  final ValueChanged<List<String>>? onSelectCaptures;
 
   @override
   Widget build(BuildContext context) {
@@ -58,7 +82,7 @@ class DailyTriageDialog extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
                   const Text(
-                    'Proposes duplicates to merge, captures to close, stale items and re-ranks. Titles, summaries and text excerpts of open captures go to your active enrichment model, which may charge for the run. Nothing changes until you accept a proposal.',
+                    'Proposes related captures or fragments to merge, captures to close, stale items and re-ranks. Titles, summaries and text excerpts of open captures go to your active enrichment model, which may charge for the run. Nothing changes until you accept a proposal.',
                   ),
                   if (digest != null) ...<Widget>[
                     const SizedBox(height: 8),
@@ -128,15 +152,13 @@ class DailyTriageDialog extends StatelessWidget {
       spacing: 8,
       runSpacing: 4,
       children: <Widget>[
-        for (final String id in proposal.captureIds)
-          if (byId[id] case final Recording capture)
+        for (final String ref in proposal.captureIds)
+          if (byId[captureIdOf(ref)] case final Recording capture)
             ActionChip(
               label: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 240),
                 child: Text(
-                  capture.title?.trim().isNotEmpty == true
-                      ? capture.title!
-                      : 'Capture ${id.length <= 8 ? id : id.substring(0, 8)}',
+                  refLabel(ref, capture),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
@@ -152,9 +174,21 @@ class DailyTriageDialog extends StatelessWidget {
       spacing: 8,
       children: <Widget>[
         FilledButton.tonal(
-          onPressed: () => triage.accept(proposal),
+          onPressed: proposal.kind == TriageKind.merge
+              ? () => _confirmMerge(context, proposal, byId)
+              : () => triage.accept(proposal),
           child: Text(_acceptLabel(proposal)),
         ),
+        if (onSelectCaptures != null &&
+            proposal.kind == TriageKind.merge &&
+            proposal.captureIds.every((String ref) => !ref.contains('#')))
+          TextButton(
+            onPressed: () {
+              Navigator.of(context).pop();
+              onSelectCaptures!(proposal.captureIds);
+            },
+            child: const Text('SELECT'),
+          ),
         TextButton(
           onPressed: () => triage.reject(proposal),
           child: const Text('REJECT'),
@@ -163,8 +197,82 @@ class DailyTriageDialog extends StatelessWidget {
     ),
   ];
 
+  /// A capture's title, or a short id; a fragment ref adds its part number.
+  static String refLabel(String ref, Recording capture) {
+    final String id = capture.id;
+    final String name = capture.title?.trim().isNotEmpty == true
+        ? capture.title!
+        : 'Capture ${id.length <= 8 ? id : id.substring(0, 8)}';
+    final int? index = fragmentIndexOf(ref);
+    return index == null ? name : '$name · part ${index + 1}';
+  }
+
+  /// The preview a merge proposal needs before it runs: what goes in, in
+  /// which order, and whether the originals leave the desk.
+  Future<void> _confirmMerge(
+    BuildContext context,
+    TriageProposal proposal,
+    Map<String, Recording> byId,
+  ) async {
+    final List<String> refs = <String>[
+      for (final String ref in proposal.captureIds)
+        if (byId.containsKey(captureIdOf(ref))) ref,
+    ]..sort((String a, String b) {
+        final int byTime = byId[captureIdOf(a)]!.createdAt.compareTo(
+          byId[captureIdOf(b)]!.createdAt,
+        );
+        return byTime != 0
+            ? byTime
+            : (fragmentIndexOf(a) ?? -1).compareTo(fragmentIndexOf(b) ?? -1);
+      });
+    bool closeOriginals = true;
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => StatefulBuilder(
+        builder: (BuildContext context, StateSetter setState) => AlertDialog(
+          title: const Text('Merge into a new capture'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              const Text(
+                'A new capture is made from copies, in this order. The '
+                'originals keep their audio and text.',
+              ),
+              const SizedBox(height: 8),
+              for (final (int i, String ref) in refs.indexed)
+                Text('${i + 1}. ${refLabel(ref, byId[captureIdOf(ref)]!)}'),
+              const SizedBox(height: 8),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: closeOriginals,
+                onChanged: (bool? value) =>
+                    setState(() => closeOriginals = value ?? false),
+                title: const Text('Mark originals done'),
+                subtitle: const Text('Fragments are never marked done.'),
+              ),
+            ],
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('CANCEL'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('MERGE'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed == true) {
+      await triage.accept(proposal, closeOriginals: closeOriginals);
+    }
+  }
+
   static String _label(TriageProposal proposal) => switch (proposal.kind) {
-    TriageKind.merge => 'Duplicates',
+    TriageKind.merge => 'Merge',
     TriageKind.close => 'Looks done',
     TriageKind.stale => 'Stale',
     TriageKind.rerank => 'Re-rank to ${proposal.priority!.label}',
@@ -172,7 +280,7 @@ class DailyTriageDialog extends StatelessWidget {
 
   static String _acceptLabel(TriageProposal proposal) =>
       switch (proposal.kind) {
-        TriageKind.merge => 'KEEP OLDEST, CLOSE REST',
+        TriageKind.merge => 'MERGE…',
         TriageKind.close || TriageKind.stale => 'CLOSE',
         TriageKind.rerank => 'SET ${proposal.priority!.label}',
       };

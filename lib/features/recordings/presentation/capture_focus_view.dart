@@ -240,7 +240,7 @@ class _FocusBody extends StatelessWidget {
                     recording: recording,
                     writing: controller.isWritingInstruction(recording.id),
                     error: controller.instructionError(recording.id),
-                    onRewrite: RecordingsController.canCleanUp(recording)
+                    onRewrite: RecordingsController.canWriteInstruction(recording)
                         ? () => controller.writeInstruction(recording.id)
                         : null,
                     instructionBody: (String text) => Container(
@@ -344,7 +344,7 @@ class _FocusBody extends StatelessWidget {
                     ),
                     const SizedBox(height: 14),
                   ],
-                  if (recording.type.isPlayableAudio &&
+                  if (recording.hasPlayableAudio &&
                       recording.filePath.isNotEmpty) ...<Widget>[
                     _SectionLabel(
                       label: 'AUDIO PLAYBACK',
@@ -830,7 +830,7 @@ class _Actions extends StatelessWidget {
                   },
                   semanticLabel: 'Sync to Obsidian vault',
                 ),
-              if (recording.type.isPlayableAudio)
+              if (recording.hasPlayableAudio)
                 ConsoleIconButton(
                   icon: isPlaying
                       ? Icons.stop_rounded
@@ -1355,7 +1355,7 @@ class _CaptureDetailPanelState extends State<CaptureDetailPanel> {
       projects: projects,
     );
     final List<Widget> media = <Widget>[
-      if (recording.type.isPlayableAudio &&
+      if (recording.hasPlayableAudio &&
           recording.filePath.isNotEmpty) ...<Widget>[
         _AudioPlaybackBar(controller: controller, recording: recording),
         const SizedBox(height: 16),
@@ -1458,7 +1458,7 @@ class _CaptureDetailPanelState extends State<CaptureDetailPanel> {
         recording: recording,
         writing: controller.isWritingInstruction(recording.id),
         error: controller.instructionError(recording.id),
-        onRewrite: RecordingsController.canCleanUp(recording)
+        onRewrite: RecordingsController.canWriteInstruction(recording)
             ? () => controller.writeInstruction(recording.id)
             : null,
         instructionBody: (String text) => SimpleMarkdown(
@@ -1906,7 +1906,7 @@ class _PhoneBar extends StatelessWidget {
                   semanticLabel: 'Retry processing',
                   onPressed: () => controller.retryTranscription(recording.id),
                 )
-              else if (recording.type.isPlayableAudio &&
+              else if (recording.hasPlayableAudio &&
                   recording.filePath.isNotEmpty)
                 _BarButton(
                   icon: isPlaying ? Icons.stop_rounded : Icons.play_arrow_rounded,
@@ -2304,7 +2304,7 @@ class _PanelActions extends StatelessWidget {
               ? null
               : () => controller.retryEnrichment(recording.id),
         ),
-      if (recording.type.isPlayableAudio)
+      if (recording.hasPlayableAudio)
         _PanelButton(
           icon: isPlaying ? Icons.stop_rounded : Icons.play_arrow_rounded,
           label: isPlaying ? 'Stop' : 'Play',

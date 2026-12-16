@@ -35,6 +35,12 @@ class QueueListRow extends StatelessWidget {
     this.onToggleDone,
     this.isMarkingDone = false,
     this.agentJobs,
+    this.mergeSelected = false,
+    this.onToggleMergeSelection,
+    this.mergeSelectionEnabled = true,
+    this.anyMergeSelected = false,
+    this.mergeSelectionMode = false,
+    this.onLongPress,
   });
 
   final Recording recording;
@@ -59,6 +65,24 @@ class QueueListRow extends StatelessWidget {
   /// Null hides the AGENT pill.
   final NativeAgentJobs? agentJobs;
 
+  /// Selects this capture for a non-destructive merge. Null keeps the row
+  /// usable in hosts that do not offer multi-selection.
+  final bool mergeSelected;
+  final ValueChanged<bool>? onToggleMergeSelection;
+  final bool mergeSelectionEnabled;
+
+  /// Some row is selected: the desktop checkbox stops being muted on every
+  /// row, so a selection in progress shows where to extend it.
+  final bool anyMergeSelected;
+
+  /// The phone's selection mode (long-press entered): the leading slot shows a
+  /// selection mark and the done check gives way to it. Only read when
+  /// [narrow]; a phone row has no checkbox at rest.
+  final bool mergeSelectionMode;
+
+  /// Long-press, which on a phone starts selecting.
+  final VoidCallback? onLongPress;
+
   /// Rendered instead of the summary while the model reads the capture, so a
   /// row that is about to change says so instead of showing a stale line.
   static const String analyzingLine =
@@ -70,7 +94,11 @@ class QueueListRow extends StatelessWidget {
   static const double _gap = 12;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      _RowHover(builder: (BuildContext context, bool active) =>
+          _content(context, active));
+
+  Widget _content(BuildContext context, bool active) {
     final bool comfortable = density == QueueDensity.comfortable;
     // Silence is a failed capture (retryable) but not an error to look at.
     final bool failed =
@@ -88,6 +116,7 @@ class QueueListRow extends StatelessWidget {
           : Colors.transparent,
       child: InkWell(
         onTap: onTap,
+        onLongPress: onLongPress,
         hoverColor: Console.surfaceRaised,
         child: Container(
           padding: EdgeInsets.symmetric(
@@ -107,6 +136,46 @@ class QueueListRow extends StatelessWidget {
           ),
           child: Row(
             children: <Widget>[
+              if (onToggleMergeSelection != null && !narrow) ...<Widget>[
+                // Muted at rest, never absent: it is the only way to start a
+                // selection with a pointer that has no modifier key.
+                AnimatedOpacity(
+                  duration: const Duration(milliseconds: 120),
+                  opacity:
+                      active || selected || mergeSelected || anyMergeSelected
+                      ? 1
+                      : .35,
+                  child: Semantics(
+                    container: true,
+                    label: 'Select ${displayNameFor(recording)} to merge',
+                    checked: mergeSelected,
+                    excludeSemantics: true,
+                    child: Checkbox(
+                      value: mergeSelected,
+                      onChanged: mergeSelectionEnabled
+                          ? (bool? value) =>
+                              onToggleMergeSelection!(value ?? false)
+                          : null,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ] else if (narrow && mergeSelectionMode) ...<Widget>[
+                Semantics(
+                  container: true,
+                  label: 'Select ${displayNameFor(recording)} to merge',
+                  checked: mergeSelected,
+                  excludeSemantics: true,
+                  child: Icon(
+                    mergeSelected
+                        ? Icons.check_circle_rounded
+                        : Icons.radio_button_unchecked_rounded,
+                    size: 24,
+                    color: mergeSelected ? Console.accent : Console.dimText,
+                  ),
+                ),
+                const SizedBox(width: 10),
+              ],
               Expanded(
                 // The row's own semantics cover its content only, so the
                 // check beside it stays a separate control for a screen
@@ -117,6 +186,7 @@ class QueueListRow extends StatelessWidget {
                   label: displayNameFor(recording),
                   excludeSemantics: true,
                   onTap: onTap,
+                  onLongPress: onLongPress,
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: <Widget>[
@@ -209,7 +279,7 @@ class QueueListRow extends StatelessWidget {
                   ),
                 ),
               ),
-              if (onToggleDone != null) ...<Widget>[
+              if (onToggleDone != null && !mergeSelectionMode) ...<Widget>[
                 SizedBox(width: narrow ? 4 : 8),
                 _DoneCheck(
                   done: recording.isProcessedByUser,
@@ -264,6 +334,36 @@ class QueueListRow extends StatelessWidget {
       return '';
     }
     return formatDuration(Duration(milliseconds: recording.totalDurationMs));
+  }
+}
+
+/// Tracks whether the pointer is over the row or focus sits inside it, for the
+/// merge checkbox that is muted until one of the two.
+class _RowHover extends StatefulWidget {
+  _RowHover({required this.builder});
+
+  final Widget Function(BuildContext context, bool active) builder;
+
+  @override
+  State<_RowHover> createState() => _RowHoverState();
+}
+
+class _RowHoverState extends State<_RowHover> {
+  bool _hovered = false;
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onFocusChange: (bool value) => setState(() => _focused = value),
+        child: widget.builder(context, _hovered || _focused),
+      ),
+    );
   }
 }
 

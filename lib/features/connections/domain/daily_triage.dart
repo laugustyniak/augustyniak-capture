@@ -2,10 +2,12 @@ import '../../recordings/domain/capture_priority.dart';
 import '../../recordings/domain/recording.dart';
 
 /// What a triage proposal asks the user to do. Each one maps onto an existing
-/// controller entry point: [merge], [close] and [stale] close captures,
-/// [rerank] sets a priority. Nothing here edits a capture by itself.
+/// controller entry point: [merge] combines captures into a new one through
+/// the same merge the queue's selection uses, [close] and [stale] close
+/// captures, [rerank] sets a priority. Nothing here edits a capture by itself.
 enum TriageKind {
-  /// Duplicates: keep the oldest capture, close the rest.
+  /// Related captures or fragments that read better as one capture. Cites at
+  /// least two refs; a ref is a capture id, or `id#index` for one fragment.
   merge,
 
   /// The work the capture describes looks finished.
@@ -55,10 +57,13 @@ class TriageProposal {
   /// rerank names exactly one capture, a merge at least two, and nothing
   /// names none. Shared by the model's reply and the log loader, so a row
   /// the service would refuse cannot come back in through `triage.jsonl`.
+  /// Only a merge may cite a single fragment: closing or re-ranking acts on
+  /// a whole capture.
   static bool idsFitKind(TriageKind kind, List<String> ids) => switch (kind) {
     TriageKind.merge => ids.length >= 2,
-    TriageKind.rerank => ids.length == 1,
-    TriageKind.close || TriageKind.stale => ids.isNotEmpty,
+    TriageKind.rerank => ids.length == 1 && !ids.single.contains('#'),
+    TriageKind.close || TriageKind.stale =>
+      ids.isNotEmpty && ids.every((String id) => !id.contains('#')),
   };
 
   /// Null for a row this build cannot read, which is dropped on its own.
@@ -193,6 +198,22 @@ class TriageHistory {
   final Set<String> accepted;
 }
 
+/// The capture a proposal ref points at: the id itself, or the part before
+/// `#` for a fragment ref (`id#index`).
+String captureIdOf(String ref) {
+  final int hash = ref.indexOf('#');
+  return hash < 0 ? ref : ref.substring(0, hash);
+}
+
+/// The fragment index of a `id#index` ref; null for a whole-capture ref or a
+/// suffix that is not a non-negative integer.
+int? fragmentIndexOf(String ref) {
+  final int hash = ref.indexOf('#');
+  if (hash < 0) return null;
+  final int? index = int.tryParse(ref.substring(hash + 1));
+  return index != null && index >= 0 ? index : null;
+}
+
 /// How often the automatic run fires.
 const Duration triageInterval = Duration(hours: 24);
 
@@ -231,4 +252,10 @@ abstract interface class TriageLog {
 abstract interface class TriageActions {
   Future<void> close(String id);
   Future<void> setPriority(String id, CapturePriority priority);
+
+  /// Combines [refs] (capture ids or `id#index` fragment refs) into a new
+  /// capture. The originals' sources are copied, never changed; with
+  /// [closeOriginals] the whole captures among them are marked done. Throws
+  /// when nothing was merged.
+  Future<void> merge(List<String> refs, {required bool closeOriginals});
 }

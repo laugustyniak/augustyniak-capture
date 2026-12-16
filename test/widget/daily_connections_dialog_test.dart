@@ -39,7 +39,72 @@ class _ReviewService implements DailyConnectionsService {
   }
 }
 
+class _PairService implements DailyConnectionsService {
+  @override
+  Future<DailyConnectionsReport> review(
+    ConnectionsScope scope,
+    List<Recording> captures, {
+    Map<String, String> projectNames = const <String, String>{},
+  }) async => DailyConnectionsReport(
+    scope: scope,
+    groups: <ConnectionGroup>[
+      ConnectionGroup(
+        kind: ConnectionKind.sameTopic,
+        title: 'Plumbing',
+        explanation: 'Both are about the leaking sink.',
+        captureIds: <String>['a', 'b'],
+      ),
+    ],
+  );
+}
+
 void main() {
+  testWidgets('SELECT THESE hands a group to the queue selection', (
+    WidgetTester tester,
+  ) async {
+    Recording text(String id) => Recording(
+      id: id,
+      filePath: '/tmp/$id.txt',
+      createdAt: DateTime.now(),
+      durationMs: 0,
+      status: RecordingStatus.completed,
+      type: CaptureType.text,
+      title: 'Note $id',
+      transcript: 'Text of $id',
+    );
+    List<String>? selected;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (BuildContext context) => TextButton(
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (_) => DailyConnectionsDialog(
+                  service: _PairService(),
+                  captures: () => <Recording>[text('a'), text('b')],
+                  onOpenCapture: (_) {},
+                  onSelectCaptures: (List<String> ids) => selected = ids,
+                ),
+              ),
+              child: const Text('Open review'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open review'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('REVIEW DAY'));
+    await tester.pump();
+    await tester.pump();
+    await tester.ensureVisible(find.text('SELECT THESE'));
+    await tester.tap(find.text('SELECT THESE'));
+    await tester.pumpAndSettle();
+    expect(selected, <String>['a', 'b']);
+    expect(find.text('Daily connections'), findsNothing);
+  });
+
   testWidgets('Queue exposes the manual review action', (
     WidgetTester tester,
   ) async {
