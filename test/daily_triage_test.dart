@@ -8,6 +8,7 @@ import 'package:augustyniak_capture/features/connections/domain/daily_triage.dar
 import 'package:augustyniak_capture/features/connections/presentation/daily_triage_controller.dart';
 import 'package:augustyniak_capture/features/costs/domain/usage_parsing.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_priority.dart';
+import 'package:augustyniak_capture/features/recordings/domain/capture_segment.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_type.dart';
 import 'package:augustyniak_capture/features/recordings/domain/recording.dart';
 import 'package:augustyniak_capture/features/settings/domain/provider_profile.dart';
@@ -89,7 +90,38 @@ class RecordingActions implements TriageActions {
   @override
   Future<void> setPriority(String id, CapturePriority priority) async =>
       calls.add('priority:$id:${priority.name}');
+
+  @override
+  Future<void> merge(List<String> refs, {required bool closeOriginals}) async =>
+      calls.add('merge:${refs.join(',')}:${closeOriginals ? 'close' : 'keep'}');
 }
+
+/// A capture holding two fragments, each with its own text.
+Recording fragmented(String id) => Recording(
+  id: id,
+  filePath: '/tmp/$id.m4a',
+  createdAt: DateTime(2026, 10, 1, 9),
+  durationMs: 0,
+  status: RecordingStatus.completed,
+  type: CaptureType.audioRecording,
+  transcript: 'Buy milk.\n\nCall the plumber.',
+  segments: <CaptureSegment>[
+    CaptureSegment(
+      index: 0,
+      filePath: '/tmp/$id.m4a',
+      type: CaptureType.audioRecording,
+      createdAt: DateTime(2026, 10, 1, 9),
+      text: 'Buy milk.',
+    ),
+    CaptureSegment(
+      index: 1,
+      filePath: '/tmp/$id-1.m4a',
+      type: CaptureType.audioRecording,
+      createdAt: DateTime(2026, 10, 1, 9, 5),
+      text: 'Call the plumber.',
+    ),
+  ],
+);
 
 class ScriptedService implements DailyTriageService {
   ScriptedService(this.answer);
@@ -191,6 +223,56 @@ void main() {
   });
 
   group('HttpDailyTriageService', () {
+    test('a fragmented capture is offered fragment by fragment', () async {
+      late List<dynamic> sent;
+      final HttpDailyTriageService service = HttpDailyTriageService(
+        activeProfile: () => profile,
+        client: MockClient((http.Request request) async {
+          final Map<String, dynamic> body =
+              jsonDecode(request.body) as Map<String, dynamic>;
+          final List<dynamic> messages = body['messages'] as List<dynamic>;
+          sent =
+              jsonDecode((messages.last as Map<String, dynamic>)['content']
+                      as String)
+                  as List<dynamic>;
+          return modelReply(<String, dynamic>{
+            'proposals': <dynamic>[
+              <String, dynamic>{
+                'kind': 'merge',
+                'reason': 'Both are errands.',
+                'captureIds': <String>['f#1', 'plain'],
+              },
+              <String, dynamic>{
+                'kind': 'merge',
+                'reason': 'Invented fragment.',
+                'captureIds': <String>['f#7', 'plain'],
+              },
+              <String, dynamic>{
+                'kind': 'close',
+                'reason': 'A fragment cannot be closed.',
+                'captureIds': <String>['f#0'],
+              },
+            ],
+          });
+        }),
+      );
+      final TriageDigest digest = await service.triage(<Recording>[
+        fragmented('f'),
+        capture('plain'),
+      ]);
+      final Map<String, dynamic> f = sent.cast<Map<String, dynamic>>()
+          .firstWhere((Map<String, dynamic> item) => item['id'] == 'f');
+      expect(
+        (f['fragments'] as List<dynamic>)
+            .map((dynamic x) => (x as Map<String, dynamic>)['ref'])
+            .toList(),
+        <String>['f#0', 'f#1'],
+      );
+      expect(digest.proposals, hasLength(1));
+      expect(digest.proposals.single.captureIds, <String>['f#1', 'plain']);
+      service.close();
+    });
+
     final List<Recording> open = <Recording>[
       capture('one', text: 'Buy a domain'),
       capture('two', text: 'Buy the domain name'),
@@ -523,6 +605,38 @@ void main() {
       now = DateTime(2026, 10, 3, 9);
     });
 
+    test('a merge citing a fragment is shown and can keep originals open', () async {
+      recordings.add(fragmented('f'));
+      const TriageProposal fragmentMerge = TriageProposal(
+        kind: TriageKind.merge,
+        reason: 'Same errand.',
+        captureIds: <String>['f#1', 'one'],
+      );
+      const TriageProposal missingFragment = TriageProposal(
+        kind: TriageKind.merge,
+        reason: 'Gone fragment.',
+        captureIds: <String>['f#9', 'one'],
+      );
+      final DailyTriageController controller = build(
+        ScriptedService(
+          (_) async => TriageDigest(
+            at: now,
+            proposals: const <TriageProposal>[fragmentMerge, missingFragment],
+          ),
+        ),
+      );
+      await controller.load();
+      await controller.run();
+      expect(controller.proposals, <TriageProposal>[fragmentMerge]);
+      await controller.accept(fragmentMerge, closeOriginals: false);
+      expect(actions.calls, <String>['merge:f#1,one:keep']);
+    });
+
+    test('captureIdOf strips a fragment suffix', () {
+      expect(captureIdOf('abc#2'), 'abc');
+      expect(captureIdOf('abc'), 'abc');
+    });
+
     test('running triage persists a digest and touches no capture', () async {
       final List<String> before = recordings
           .map((Recording r) => jsonEncode(r.toJson()))
@@ -565,9 +679,9 @@ void main() {
         await controller.accept(merge);
         await controller.accept(close);
         await controller.accept(rerank);
-        // A merge keeps the oldest capture and closes the rest.
+        // A merge goes through the real merge and closes the originals.
         expect(actions.calls, <String>[
-          'close:two',
+          'merge:one,two:close',
           'close:three',
           'priority:two:p0',
         ]);

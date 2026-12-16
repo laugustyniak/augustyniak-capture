@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
+import 'package:augustyniak_capture/features/connections/presentation/daily_triage_dialog.dart';
 import 'package:augustyniak_capture/core/database/app_database.dart';
 import 'package:augustyniak_capture/features/enrichment/domain/enrichment_context.dart';
 import 'package:augustyniak_capture/features/enrichment/domain/instruction_writer.dart';
@@ -885,6 +886,36 @@ void main() {
           .map((CaptureSegment s) => s.filePath)
           .toSet();
       expect(names, hasLength(3));
+    });
+
+    test('an accepted triage merge runs through mergeSegments', () async {
+      await boot(<Recording>[
+        _fragmented(appDir, 'a', day1, 2, 10),
+        _fragmented(appDir, 'b', day2, 1, 20),
+      ]);
+      final RecordingsTriageActions actions = RecordingsTriageActions(
+        controller,
+      );
+
+      await actions.merge(<String>['b', 'a#1'], closeOriginals: true);
+
+      final Recording merged = controller.recordings.firstWhere(
+        (Recording r) => r.isMerged,
+      );
+      expect(bytesOf(merged), <int>[11, 20]);
+      // A whole capture closes; the one a fragment came from stays open.
+      expect(byId('b').isProcessedByUser, isTrue);
+      expect(byId('a').isProcessedByUser, isFalse);
+      expect(byId('a').mergedInto, merged.id);
+
+      await expectLater(
+        actions.merge(<String>['b', 'a#9'], closeOriginals: false),
+        throwsStateError,
+      );
+      await expectLater(
+        actions.merge(<String>['b', 'a#x'], closeOriginals: false),
+        throwsFormatException,
+      );
     });
 
     test('two fragments of one capture make a valid merge', () async {

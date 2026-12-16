@@ -10,7 +10,12 @@ class DailyConnectionsDialog extends StatefulWidget {
     required this.captures,
     required this.onOpenCapture,
     this.projectNames = const <String, String>{},
+    this.onSelectCaptures,
   });
+
+  /// Puts a group's captures into the queue's selection, where MERGE and DONE
+  /// act on them. Null hides SELECT THESE.
+  final ValueChanged<List<String>>? onSelectCaptures;
 
   final DailyConnectionsService service;
   final List<Recording> Function() captures;
@@ -187,6 +192,26 @@ class _DailyConnectionsDialogState extends State<DailyConnectionsDialog> {
                           ),
                     ],
                   ),
+                  if (widget.onSelectCaptures case final ValueChanged<
+                        List<String>
+                      >
+                      select
+                      when group.captureIds
+                              .where(byId.containsKey)
+                              .length >=
+                          2) ...<Widget>[
+                    const SizedBox(height: 8),
+                    TextButton(
+                      onPressed: () {
+                        Navigator.of(context).pop();
+                        select(<String>[
+                          for (final String id in group.captureIds)
+                            if (byId.containsKey(id)) id,
+                        ]);
+                      },
+                      child: const Text('SELECT THESE'),
+                    ),
+                  ],
                 ],
               ],
             ],
