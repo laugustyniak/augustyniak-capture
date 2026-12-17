@@ -15,13 +15,20 @@ class NoteAction {
     required this.icon,
     required this.label,
     required this.onPressed,
+    this.listLabel,
     this.semanticLabel,
     this.primary = false,
     this.copyText,
   });
 
   final IconData icon;
+
+  /// The short form, for the medium-width row of buttons.
   final String label;
+
+  /// The spelled-out form a full-width list row has room for ("Copy note"
+  /// where the button says "Copy"). Falls back to [label].
+  final String? listLabel;
 
   /// Null draws the action disabled (enrichment already running).
   final VoidCallback? onPressed;
@@ -402,7 +409,7 @@ class NoteActionList extends StatelessWidget {
                 )
               : _ActionRow(
                   icon: action.icon,
-                  label: action.label,
+                  label: action.listLabel ?? action.label,
                   semanticLabel: action.semanticLabel,
                   primary: action.primary,
                   rowHeight: rowHeight,
@@ -523,7 +530,9 @@ class _CopyRowState extends State<_CopyRow> {
   Widget build(BuildContext context) {
     return _ActionRow(
       icon: _copied ? Icons.check_rounded : widget.action.icon,
-      label: _copied ? 'Copied' : widget.action.label,
+      label: _copied
+          ? 'Copied'
+          : widget.action.listLabel ?? widget.action.label,
       semanticLabel: widget.action.semanticLabel,
       rowHeight: widget.rowHeight,
       fontSize: widget.fontSize,

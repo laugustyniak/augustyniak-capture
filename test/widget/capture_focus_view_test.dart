@@ -379,7 +379,10 @@ void main() {
     ) async {
       await openFull(tester);
       final Finder bar = find.byKey(CaptureDetailPanel.barKey);
-      expect(find.descendant(of: bar, matching: find.text('Copy')), findsNothing);
+      expect(
+        find.descendant(of: bar, matching: find.text('Copy note')),
+        findsNothing,
+      );
 
       await tester.tap(find.descendant(of: bar, matching: find.text('Actions')));
       await tester.pumpAndSettle();
@@ -387,10 +390,10 @@ void main() {
       final Finder sheet = find.byKey(NoteActionsSheet.sheetKey);
       expect(sheet, findsOneWidget);
       for (final String label in <String>[
-        'Enrich',
-        'Play',
-        'Edit',
-        'Copy',
+        'Enrich again',
+        'Play recording',
+        'Edit note',
+        'Copy note',
         'Schedule',
       ]) {
         expect(
@@ -508,7 +511,7 @@ void main() {
       expect(inCard(find.text('Saved')), findsOneWidget);
       expect(inCard(find.text('Enriched')), findsOneWidget);
       expect(inCard(find.text('Waiting for you')), findsOneWidget);
-      expect(inInspector(find.text('Enrich')), findsOneWidget);
+      expect(inInspector(find.text('Enrich again')), findsOneWidget);
       expect(inInspector(find.text('Schedule')), findsOneWidget);
       // One Mark done on screen: the action row above the text is gone.
       expect(inPanel(find.text('Mark done')), findsOneWidget);

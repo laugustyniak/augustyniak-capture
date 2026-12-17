@@ -1286,7 +1286,7 @@ class _CaptureDetailPanelState extends State<CaptureDetailPanel> {
 
   /// Below this panel width the inspector would squeeze the text under a
   /// readable measure, so the actions go back to a row above it.
-  static const double _inspectorMinPanelWidth = 840;
+  static const double _inspectorMinPanelWidth = 720;
 
   @override
   Widget build(BuildContext context) {
@@ -1689,7 +1689,7 @@ class _CaptureDetailPanelState extends State<CaptureDetailPanel> {
       final Widget reading = SelectionArea(
         child: ListView(
           controller: scrollController,
-          padding: const EdgeInsets.fromLTRB(40, 32, 28, 48),
+          padding: const EdgeInsets.fromLTRB(32, 28, 20, 48),
           children: <Widget>[
             if (showsHero) ...<Widget>[hero, const SizedBox(height: 24)],
             IntrinsicHeight(
@@ -2305,6 +2305,7 @@ List<NoteAction> _panelActionsFor(
       NoteAction(
         icon: Icons.mic_rounded,
         label: 'Record',
+        listLabel: 'Record a new capture',
         semanticLabel: CaptureDetailPanel.recordNewLabel,
         onPressed: onRecordNew,
       ),
@@ -2312,12 +2313,14 @@ List<NoteAction> _panelActionsFor(
       NoteAction(
         icon: Icons.close_rounded,
         label: 'Cancel',
+        listLabel: 'Cancel processing',
         onPressed: () => controller.cancelProcessing(recording.id),
       ),
     if (canRetry)
       NoteAction(
         icon: Icons.refresh_rounded,
         label: 'Retry',
+        listLabel: 'Retry processing',
         primary: true,
         onPressed: () => controller.retryTranscription(recording.id),
       ),
@@ -2325,6 +2328,7 @@ List<NoteAction> _panelActionsFor(
       NoteAction(
         icon: Icons.auto_awesome_outlined,
         label: 'Enrich',
+        listLabel: recording.category == null ? 'Enrich' : 'Enrich again',
         primary: !canRetry,
         semanticLabel: 'Run LLM enrichment',
         onPressed: isEnriching
@@ -2335,6 +2339,7 @@ List<NoteAction> _panelActionsFor(
       NoteAction(
         icon: isPlaying ? Icons.stop_rounded : Icons.play_arrow_rounded,
         label: isPlaying ? 'Stop' : 'Play',
+        listLabel: isPlaying ? 'Stop playback' : 'Play recording',
         semanticLabel: isPlaying ? 'Stop playback' : 'Play recording',
         onPressed: () => controller.togglePlayback(recording.id),
       )
@@ -2343,6 +2348,7 @@ List<NoteAction> _panelActionsFor(
       NoteAction(
         icon: Icons.open_in_new_rounded,
         label: 'Open',
+        listLabel: 'Open source',
         semanticLabel: recording.type == CaptureType.file
             ? RecordingCard.openFileLabel
             : RecordingCard.openVideoLabel,
@@ -2353,6 +2359,7 @@ List<NoteAction> _panelActionsFor(
       NoteAction(
         icon: Icons.smart_toy_outlined,
         label: 'Send',
+        listLabel: 'Send to agent',
         semanticLabel: RecordingCard.handoffLabel,
         onPressed: () => showHandoffSheet(
           context,
@@ -2372,6 +2379,7 @@ List<NoteAction> _panelActionsFor(
       NoteAction(
         icon: Icons.folder_shared_outlined,
         label: 'Vault',
+        listLabel: 'Sync to vault',
         semanticLabel: 'Sync to Obsidian vault',
         onPressed: () => controller.retryVaultMirror(recording.id),
       ),
@@ -2383,6 +2391,7 @@ List<NoteAction> _panelActionsFor(
       NoteAction(
         icon: Icons.add_rounded,
         label: '+ Fragment',
+        listLabel: 'Add a fragment',
         onPressed: () => showAppendFragmentMenu(
           context,
           onAppendRecording: onAppendRecording,
@@ -2393,6 +2402,7 @@ List<NoteAction> _panelActionsFor(
     NoteAction(
       icon: Icons.edit_outlined,
       label: 'Edit',
+      listLabel: 'Edit note',
       semanticLabel: 'Edit title and text',
       onPressed: onEdit,
     ),
@@ -2400,6 +2410,7 @@ List<NoteAction> _panelActionsFor(
       NoteAction(
         icon: Icons.copy_rounded,
         label: 'Copy',
+        listLabel: 'Copy note',
         semanticLabel: 'Copy full text to clipboard',
         copyText: recording.displayText.trim(),
         onPressed: null,
