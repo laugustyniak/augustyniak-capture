@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
@@ -27,6 +28,7 @@ import 'processing_hero.dart';
 import 'handoff_sheet.dart';
 import 'inline_edit.dart';
 import 'inline_video_player.dart';
+import 'note_inspector.dart';
 import 'recording_card.dart';
 import 'recording_editor.dart';
 import 'recordings_controller.dart';
@@ -1187,6 +1189,12 @@ class CaptureDetailPanel extends StatefulWidget {
   /// The phone's bottom bar of quick actions.
   static const Key barKey = Key('detail-phone-bar');
 
+  /// Semantics label of the phone bar's button that opens the actions sheet.
+  static const String actionsLabel = 'Open actions';
+
+  /// The desktop inspector column beside the text (#551).
+  static const Key inspectorKey = Key('detail-inspector');
+
   /// The phone's DETAILS toggle under the text.
   static const Key detailsToggleKey = Key('detail-details-toggle');
 
@@ -1277,8 +1285,33 @@ class _CaptureDetailPanelState extends State<CaptureDetailPanel> {
     }
   }
 
+  /// Below this panel width the inspector would squeeze the text under a
+  /// readable measure, so the actions go back to a row above it.
+  static const double _inspectorMinPanelWidth = 720;
+
+  /// What the text keeps beside the inspector however wide the stored
+  /// inspector width is: the reading measure the threshold above exists for.
+  static const double _readingMinWidth = 420;
+
   @override
   Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) => _build(
+        context,
+        inspector:
+            !widget.compact &&
+            (widget.showMetaColumn ||
+                constraints.maxWidth >= _inspectorMinPanelWidth),
+        panelWidth: constraints.maxWidth,
+      ),
+    );
+  }
+
+  Widget _build(
+    BuildContext context, {
+    required bool inspector,
+    required double panelWidth,
+  }) {
     final Recording recording = widget.recording;
     final RecordingsController controller = widget.controller;
     final List<RecordingRevision> revisions = controller.revisionsFor(
@@ -1287,7 +1320,6 @@ class _CaptureDetailPanelState extends State<CaptureDetailPanel> {
     final String? projectName = widget.projectName;
     final List<Project> projects = widget.projects;
     final List<String> tagSuggestions = widget.tagSuggestions;
-    final bool showMetaColumn = widget.showMetaColumn;
     final VoidCallback onEdit = widget.onEdit;
     final VoidCallback onToggleProcessed = widget.onToggleProcessed;
     final VoidCallback? onAppendRecording = widget.onAppendRecording;
@@ -1374,7 +1406,8 @@ class _CaptureDetailPanelState extends State<CaptureDetailPanel> {
         const SizedBox(height: 16),
       ],
     ];
-    final Widget actions = _PanelActions(
+    final List<NoteAction> noteActions = _panelActionsFor(
+      context,
       controller: controller,
       recording: recording,
       projectName: projectName,
@@ -1382,9 +1415,14 @@ class _CaptureDetailPanelState extends State<CaptureDetailPanel> {
       onAppendRecording: onAppendRecording,
       onAppendNote: onAppendNote,
       onAppendUpload: onAppendUpload,
+      onRecordNew: widget.onRecordNew,
+    );
+    final List<NoteStep> steps = noteStepsFor(recording, enriching: enriching);
+    final Widget actions = _PanelActions(
+      actions: noteActions,
+      reviewed: recording.isProcessedByUser,
       onToggleProcessed: onToggleProcessed,
       isMarkingDone: isMarkingDone,
-      onRecordNew: widget.onRecordNew,
     );
     // Why there is no text yet stays above the text on every form factor: a
     // failed capture with its reason folded away reads as an empty one.
@@ -1580,8 +1618,11 @@ class _CaptureDetailPanelState extends State<CaptureDetailPanel> {
             title,
             const SizedBox(height: 6),
             metaLine,
+            const SizedBox(height: 14),
+            NoteProgressStrip(steps: steps),
             const SizedBox(height: 16),
             ...status,
+            ...media,
             ...textSection,
             const SizedBox(height: 20),
             KeyedSubtree(
@@ -1597,9 +1638,6 @@ class _CaptureDetailPanelState extends State<CaptureDetailPanel> {
               const SizedBox(height: 16),
               ...resultHeader,
               badges,
-              const SizedBox(height: 16),
-              ...media,
-              actions,
               const SizedBox(height: 24),
               ...summarySection,
               const SizedBox(height: 24),
@@ -1616,8 +1654,10 @@ class _CaptureDetailPanelState extends State<CaptureDetailPanel> {
             metaLine,
             const SizedBox(height: 20),
             ...media,
-            actions,
-            const SizedBox(height: 24),
+            if (!inspector) ...<Widget>[
+              actions,
+              const SizedBox(height: 24),
+            ],
             ...status,
             ...textSection,
             const SizedBox(height: 24),
@@ -1642,6 +1682,94 @@ class _CaptureDetailPanelState extends State<CaptureDetailPanel> {
       showKeys: !compact,
     );
 
+    final Widget hero = ProcessingHero(
+      enriching: enriching,
+      type: recording.type,
+      processingTicker:
+          !enriching && controller.processingElapsedFor(recording.id) != null
+          ? controller.processingTicker
+          : null,
+    );
+
+    if (inspector) {
+      // Direction B (#551): the text on the left, and an inspector on the
+      // right that holds where the capture stands, every move on it and the
+      // file facts. Each scrolls on its own, so Mark done never leaves the
+      // screen under a long transcript.
+      final Widget reading = SelectionArea(
+        child: ListView(
+          controller: scrollController,
+          padding: const EdgeInsets.fromLTRB(32, 28, 20, 48),
+          children: <Widget>[
+            if (showsHero) ...<Widget>[hero, const SizedBox(height: 24)],
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Flexible(child: article),
+                  Padding(
+                    padding: const EdgeInsets.only(left: 12),
+                    child: PaneResizeHandle(
+                      semanticLabel: 'Resize detail reading pane',
+                      onDragDelta: _handleReadingWidthDelta,
+                      onReset: _handleReadingWidthReset,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Expanded(child: reading),
+          PaneResizeHandle(
+            semanticLabel: 'Resize metadata column',
+            onDragDelta: _handleMetaWidthDelta,
+            onReset: _handleMetaWidthReset,
+          ),
+          Container(
+            key: CaptureDetailPanel.inspectorKey,
+            width: math.max(
+              AppSettings.minDetailMetaWidth,
+              math.min(effectiveMetaWidth, panelWidth - _readingMinWidth),
+            ),
+            decoration: BoxDecoration(
+              color: Console.surfaceDeep,
+              border: Border(left: BorderSide(color: Console.border)),
+            ),
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 20, 16, 32),
+              children: <Widget>[
+                NoteProgressCard(
+                  steps: steps,
+                  reviewed: recording.isProcessedByUser,
+                  onToggleProcessed: isMarkingDone ? null : onToggleProcessed,
+                ),
+                const SizedBox(height: 20),
+                Padding(
+                  padding: const EdgeInsets.only(left: 10, bottom: 6),
+                  child: _PanelSectionLabel(label: 'Actions'),
+                ),
+                NoteActionList(actions: noteActions),
+                const SizedBox(height: 20),
+                Padding(
+                  padding: const EdgeInsets.only(left: 10, bottom: 6),
+                  child: _PanelSectionLabel(label: 'File'),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  child: meta,
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
+
     final Widget body = SelectionArea(
       child: ListView(
         controller: scrollController,
@@ -1649,84 +1777,30 @@ class _CaptureDetailPanelState extends State<CaptureDetailPanel> {
             ? const EdgeInsets.fromLTRB(16, 16, 16, 32)
             : const EdgeInsets.fromLTRB(48, 36, 48, 48),
         children: <Widget>[
-          if (showsHero) ...<Widget>[
-            ProcessingHero(
-              enriching: enriching,
-              type: recording.type,
-              processingTicker:
-                  !enriching &&
-                      controller.processingElapsedFor(recording.id) != null
-                  ? controller.processingTicker
-                  : null,
-            ),
-            const SizedBox(height: 24),
-          ],
-          if (showMetaColumn)
-            IntrinsicHeight(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  Expanded(
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: <Widget>[
-                        Flexible(child: article),
-                        if (!compact)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 12),
-                            child: PaneResizeHandle(
-                              semanticLabel: 'Resize detail reading pane',
-                              onDragDelta: _handleReadingWidthDelta,
-                              onReset: _handleReadingWidthReset,
-                            ),
-                          ),
-                      ],
+          if (showsHero) ...<Widget>[hero, const SizedBox(height: 24)],
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Flexible(child: article),
+                if (!compact)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 12),
+                    child: PaneResizeHandle(
+                      semanticLabel: 'Resize detail reading pane',
+                      onDragDelta: _handleReadingWidthDelta,
+                      onReset: _handleReadingWidthReset,
                     ),
                   ),
-                  const SizedBox(width: 24),
-                  SizedBox(
-                    width: effectiveMetaWidth,
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: <Widget>[
-                        PaneResizeHandle(
-                          semanticLabel: 'Resize metadata column',
-                          onDragDelta: _handleMetaWidthDelta,
-                          onReset: _handleMetaWidthReset,
-                        ),
-                        const SizedBox(width: 16),
-                        Expanded(child: meta),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            )
-          else ...<Widget>[
-            IntrinsicHeight(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  Flexible(child: article),
-                  if (!compact)
-                    Padding(
-                      padding: const EdgeInsets.only(left: 12),
-                      child: PaneResizeHandle(
-                        semanticLabel: 'Resize detail reading pane',
-                        onDragDelta: _handleReadingWidthDelta,
-                        onReset: _handleReadingWidthReset,
-                      ),
-                    ),
-                ],
-              ),
+              ],
             ),
-            if (!compact || _detailsOpen) ...<Widget>[
-              const SizedBox(height: 32),
-              ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: effectiveReadingWidth),
-                child: meta,
-              ),
-            ],
+          ),
+          if (!compact || _detailsOpen) ...<Widget>[
+            const SizedBox(height: 32),
+            ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: effectiveReadingWidth),
+              child: meta,
+            ),
           ],
         ],
       ),
@@ -1737,17 +1811,36 @@ class _CaptureDetailPanelState extends State<CaptureDetailPanel> {
         Expanded(child: body),
         _PhoneBar(
           key: CaptureDetailPanel.barKey,
-          controller: controller,
           recording: recording,
-          detailsOpen: _detailsOpen,
-          onToggleDetails: _toggleDetails,
+          actions: noteActions,
+          factsLine: _factsLineFor(controller, recording, costUsd),
           onToggleProcessed: onToggleProcessed,
           isMarkingDone: isMarkingDone,
           onRecordNew: widget.onRecordNew,
+          onCancel: () => controller.cancelProcessing(recording.id),
+          onRetry: () => controller.retryTranscription(recording.id),
         ),
       ],
     );
   }
+}
+
+/// The file facts in one sentence, for the phone's actions sheet.
+String _factsLineFor(
+  RecordingsController controller,
+  Recording recording,
+  double? costUsd,
+) {
+  final String? size = formatBytes(recording.totalSizeBytes);
+  final int segments = recording.segments.isEmpty
+      ? 1
+      : recording.segments.length;
+  return <String>[
+    'File verified${size == null ? '' : ', $size'}',
+    'index persisted, $segments ${segments == 1 ? 'segment' : 'segments'}',
+    if (costUsd != null) 'cost ${formatUsd(costUsd)}',
+    'saved ${formatDateTime(recording.createdAt)}',
+  ].join(' · ');
 }
 
 class _PanelSectionLabel extends StatelessWidget {
@@ -1838,58 +1931,55 @@ class _DetailsToggle extends StatelessWidget {
   }
 }
 
-/// The phone's bottom bar: the moves worth one tap while reading — cancel,
-/// retry, play or open, copy, record, done — and the DETAILS fold for everything else. Each fires
-/// the same entry point the full action bar does; no capture logic here.
+/// The phone's bottom bar (#551): Actions, which opens the sheet holding every
+/// move on the capture, and Mark done. Retry or Cancel stays one tap while it
+/// applies, and so does Record, the next thought right after this one (#452).
+/// Each fires the same entry point the desktop inspector does.
 class _PhoneBar extends StatelessWidget {
   _PhoneBar({
     super.key,
-    required this.controller,
     required this.recording,
-    required this.detailsOpen,
-    required this.onToggleDetails,
+    required this.actions,
+    required this.factsLine,
     required this.onToggleProcessed,
     required this.isMarkingDone,
+    required this.onCancel,
+    required this.onRetry,
     this.onRecordNew,
   });
 
-  final RecordingsController controller;
   final Recording recording;
+  final List<NoteAction> actions;
+  final String factsLine;
   final VoidCallback? onRecordNew;
-  final bool detailsOpen;
-  final VoidCallback onToggleDetails;
   final VoidCallback onToggleProcessed;
   final bool isMarkingDone;
+  final VoidCallback onCancel;
+  final VoidCallback onRetry;
 
   @override
   Widget build(BuildContext context) {
     final bool canRetry =
         recording.status == RecordingStatus.failed ||
         recording.awaitsProcessing;
-    final bool reviewed = recording.isProcessedByUser;
-    final String text = recording.displayText.trim();
     final bool canCancel =
         recording.status == RecordingStatus.transcribing ||
         recording.status == RecordingStatus.pendingTranscription;
-    final bool isPlaying = controller.playingId == recording.id;
-    final bool openable =
-        recording.type == CaptureType.video ||
-        recording.type == CaptureType.file;
 
-    // Out of the way while the keyboard is up for an inline edit: four
-    // buttons pinned above it would cost the field it is editing.
+    // Out of the way while the keyboard is up for an inline edit: buttons
+    // pinned above it would cost the field it is editing.
     if (MediaQuery.viewInsetsOf(context).bottom > 0) {
       return const SizedBox.shrink();
     }
     return Container(
       decoration: BoxDecoration(
-        color: Console.background,
+        color: Console.surface,
         border: Border(top: BorderSide(color: Console.border)),
       ),
       child: SafeArea(
         top: false,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
           child: Row(
             children: <Widget>[
               if (canCancel)
@@ -1897,34 +1987,15 @@ class _PhoneBar extends StatelessWidget {
                   icon: Icons.close_rounded,
                   label: 'Cancel',
                   semanticLabel: 'Cancel processing',
-                  onPressed: () => controller.cancelProcessing(recording.id),
+                  onPressed: onCancel,
                 )
               else if (canRetry)
                 _BarButton(
                   icon: Icons.refresh_rounded,
                   label: 'Retry',
                   semanticLabel: 'Retry processing',
-                  onPressed: () => controller.retryTranscription(recording.id),
-                )
-              else if (recording.hasPlayableAudio &&
-                  recording.filePath.isNotEmpty)
-                _BarButton(
-                  icon: isPlaying ? Icons.stop_rounded : Icons.play_arrow_rounded,
-                  label: isPlaying ? 'Stop' : 'Play',
-                  semanticLabel: isPlaying ? 'Stop playback' : 'Play recording',
-                  onPressed: () => controller.togglePlayback(recording.id),
-                )
-              else if (openable && recording.filePath.isNotEmpty)
-                _BarButton(
-                  icon: Icons.open_in_new_rounded,
-                  label: 'Open',
-                  semanticLabel: recording.type == CaptureType.file
-                      ? RecordingCard.openFileLabel
-                      : RecordingCard.openVideoLabel,
-                  onPressed: () => controller.openSource(recording.id),
+                  onPressed: onRetry,
                 ),
-              if (text.isNotEmpty) _BarCopyButton(text: text),
-              // The next thought, right after reading this one (#452).
               if (onRecordNew != null)
                 _BarButton(
                   icon: Icons.mic_rounded,
@@ -1932,21 +2003,45 @@ class _PhoneBar extends StatelessWidget {
                   semanticLabel: CaptureDetailPanel.recordNewLabel,
                   onPressed: onRecordNew,
                 ),
-              _BarButton(
-                icon: reviewed
-                    ? Icons.check_circle_rounded
-                    : Icons.check_circle_outline_rounded,
-                label: reviewed ? 'Reopen' : 'Done',
-                semanticLabel: reviewed ? 'Reopen capture' : 'Mark reviewed',
-                onPressed: isMarkingDone ? null : onToggleProcessed,
+              if (canCancel || canRetry || onRecordNew != null)
+                const SizedBox(width: 8),
+              Expanded(
+                flex: 10,
+                child: Semantics(
+                  button: true,
+                  label: CaptureDetailPanel.actionsLabel,
+                  excludeSemantics: true,
+                  onTap: () => _openSheet(context),
+                  child: OutlinedButton(
+                    onPressed: () => _openSheet(context),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Console.accent,
+                      minimumSize: const Size(0, 48),
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      side: BorderSide(color: Console.accent),
+                      textStyle: ConsoleText.body.copyWith(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    child: const FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text('Actions'),
+                    ),
+                  ),
+                ),
               ),
-              _BarButton(
-                icon: detailsOpen
-                    ? Icons.expand_less_rounded
-                    : Icons.more_horiz_rounded,
-                label: detailsOpen ? 'Less' : 'Details',
-                semanticLabel: detailsOpen ? 'Hide details' : 'Show details',
-                onPressed: onToggleDetails,
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 14,
+                child: NoteDoneButton(
+                  reviewed: recording.isProcessedByUser,
+                  onPressed: isMarkingDone ? null : onToggleProcessed,
+                  horizontalPadding: 8,
+                ),
               ),
             ],
           ),
@@ -1954,10 +2049,15 @@ class _PhoneBar extends StatelessWidget {
       ),
     );
   }
+
+  void _openSheet(BuildContext context) => showNoteActionsSheet(
+    context,
+    actions: actions,
+    factsLine: factsLine,
+  );
 }
 
-/// Icon over a short label, sharing the bar's width equally so all five fit
-/// a 360 px phone.
+/// Icon over a short label, for the one-tap moves beside Actions.
 class _BarButton extends StatelessWidget {
   _BarButton({
     required this.icon,
@@ -1974,7 +2074,8 @@ class _BarButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final Color color = onPressed == null ? Console.muted : Console.text;
-    return Expanded(
+    return SizedBox(
+      width: 56,
       child: Semantics(
         button: true,
         label: semanticLabel,
@@ -1985,7 +2086,7 @@ class _BarButton extends StatelessWidget {
           onTap: onPressed,
           borderRadius: BorderRadius.circular(10),
           child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 6),
+            padding: const EdgeInsets.symmetric(vertical: 4),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
@@ -2006,47 +2107,6 @@ class _BarButton extends StatelessWidget {
           ),
         ),
       ),
-    );
-  }
-}
-
-/// The bar's Copy, answering with `Copied` like [_PanelCopyButton].
-class _BarCopyButton extends StatefulWidget {
-  _BarCopyButton({required this.text});
-
-  final String text;
-
-  @override
-  State<_BarCopyButton> createState() => _BarCopyButtonState();
-}
-
-class _BarCopyButtonState extends State<_BarCopyButton> {
-  bool _copied = false;
-  Timer? _reset;
-
-  @override
-  void dispose() {
-    _reset?.cancel();
-    super.dispose();
-  }
-
-  Future<void> _copy() async {
-    await Clipboard.setData(ClipboardData(text: widget.text));
-    if (!mounted) return;
-    setState(() => _copied = true);
-    _reset?.cancel();
-    _reset = Timer(const Duration(milliseconds: 1400), () {
-      if (mounted) setState(() => _copied = false);
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return _BarButton(
-      icon: _copied ? Icons.check_rounded : Icons.copy_rounded,
-      label: _copied ? 'Copied' : 'Copy',
-      semanticLabel: 'Copy full text to clipboard',
-      onPressed: _copy,
     );
   }
 }
@@ -2230,165 +2290,215 @@ class _BadgeMenu extends StatelessWidget {
   }
 }
 
-/// Every action the card offers, spelled out. Enrich leads because it is the
-/// one that changes what the list shows; Mark done sits apart at the end
-/// because it is the one that takes the capture off the desk.
+/// Every move the open capture offers except Mark done, in the order the
+/// action row, the desktop inspector and the phone's sheet all show them
+/// (#551). Each calls the controller entry point the card calls.
+List<NoteAction> _panelActionsFor(
+  BuildContext context, {
+  required RecordingsController controller,
+  required Recording recording,
+  required String? projectName,
+  required VoidCallback onEdit,
+  VoidCallback? onAppendRecording,
+  VoidCallback? onAppendNote,
+  ValueChanged<CaptureType>? onAppendUpload,
+  VoidCallback? onRecordNew,
+}) {
+  final bool canRetry =
+      recording.status == RecordingStatus.failed || recording.awaitsProcessing;
+  final bool canCancel =
+      recording.status == RecordingStatus.transcribing ||
+      recording.status == RecordingStatus.pendingTranscription;
+  final bool reviewed = recording.isProcessedByUser;
+  final String transcript = (recording.transcript ?? '').trim();
+  final bool hasTranscript = transcript.isNotEmpty;
+  final bool isEnriching = controller.isEnriching(recording.id);
+  final bool isPlaying = controller.playingId == recording.id;
+
+  return <NoteAction>[
+    if (onRecordNew != null)
+      NoteAction(
+        icon: Icons.mic_rounded,
+        label: 'Record',
+        listLabel: 'Record a new capture',
+        semanticLabel: CaptureDetailPanel.recordNewLabel,
+        onPressed: onRecordNew,
+      ),
+    if (canCancel)
+      NoteAction(
+        icon: Icons.close_rounded,
+        label: 'Cancel',
+        listLabel: 'Cancel processing',
+        onPressed: () => controller.cancelProcessing(recording.id),
+      ),
+    if (canRetry)
+      NoteAction(
+        icon: Icons.refresh_rounded,
+        label: 'Retry',
+        listLabel: 'Retry processing',
+        primary: true,
+        onPressed: () => controller.retryTranscription(recording.id),
+      ),
+    if (hasTranscript)
+      NoteAction(
+        icon: Icons.auto_awesome_outlined,
+        label: 'Enrich',
+        listLabel: recording.category == null ? 'Enrich' : 'Enrich again',
+        primary: !canRetry,
+        semanticLabel: 'Run LLM enrichment',
+        onPressed: isEnriching
+            ? null
+            : () => controller.retryEnrichment(recording.id),
+      ),
+    if (recording.hasPlayableAudio)
+      NoteAction(
+        icon: isPlaying ? Icons.stop_rounded : Icons.play_arrow_rounded,
+        label: isPlaying ? 'Stop' : 'Play',
+        listLabel: isPlaying ? 'Stop playback' : 'Play recording',
+        semanticLabel: isPlaying ? 'Stop playback' : 'Play recording',
+        onPressed: () => controller.togglePlayback(recording.id),
+      )
+    else if (recording.type == CaptureType.video ||
+        recording.type == CaptureType.file)
+      NoteAction(
+        icon: Icons.open_in_new_rounded,
+        label: 'Open',
+        listLabel: 'Open source',
+        semanticLabel: recording.type == CaptureType.file
+            ? RecordingCard.openFileLabel
+            : RecordingCard.openVideoLabel,
+        onPressed: () => controller.openSource(recording.id),
+      ),
+    if ((controller.canHandoff(recording) || controller.canSend(recording)) &&
+        !reviewed)
+      NoteAction(
+        icon: Icons.smart_toy_outlined,
+        label: 'Send',
+        listLabel: 'Send to agent',
+        semanticLabel: RecordingCard.handoffLabel,
+        onPressed: () => showHandoffSheet(
+          context,
+          controller: controller,
+          recording: recording,
+          projectName: projectName,
+        ),
+      ),
+    if (controller.canRoute(recording) && !reviewed)
+      NoteAction(
+        icon: Icons.outbound_outlined,
+        label: 'Route',
+        semanticLabel: RecordingCard.routeLabel,
+        onPressed: () => controller.route(recording.id),
+      ),
+    if (controller.mirrorsToVault && hasTranscript)
+      NoteAction(
+        icon: Icons.folder_shared_outlined,
+        label: 'Vault',
+        listLabel: 'Sync to vault',
+        semanticLabel: 'Sync to Obsidian vault',
+        onPressed: () => controller.retryVaultMirror(recording.id),
+      ),
+    // The result header carries this action while the capture is open.
+    if (!CaptureResultHeader.appliesTo(recording) &&
+        (onAppendRecording != null ||
+            onAppendNote != null ||
+            onAppendUpload != null))
+      NoteAction(
+        icon: Icons.add_rounded,
+        label: '+ Fragment',
+        listLabel: 'Add a fragment',
+        onPressed: () => showAppendFragmentMenu(
+          context,
+          onAppendRecording: onAppendRecording,
+          onAppendNote: onAppendNote,
+          onAppendUpload: onAppendUpload,
+        ),
+      ),
+    NoteAction(
+      icon: Icons.edit_outlined,
+      label: 'Edit',
+      listLabel: 'Edit note',
+      semanticLabel: 'Edit title and text',
+      onPressed: onEdit,
+    ),
+    if (hasTranscript)
+      NoteAction(
+        icon: Icons.copy_rounded,
+        label: 'Copy',
+        listLabel: 'Copy note',
+        semanticLabel: 'Copy full text to clipboard',
+        copyText: recording.displayText.trim(),
+        onPressed: null,
+      ),
+    // Last, so it sits beside Mark done: it is the third way off the desk
+    // (#383) — done, delegated, or back on a date.
+    NoteAction(
+      icon: recording.repeatEveryDays != null
+          ? Icons.event_repeat_rounded
+          : Icons.event_outlined,
+      label: 'Schedule',
+      semanticLabel: 'Schedule capture',
+      onPressed: () => _scheduleCapture(context, controller, recording),
+    ),
+  ];
+}
+
+Future<void> _scheduleCapture(
+  BuildContext context,
+  RecordingsController controller,
+  Recording recording,
+) async {
+  final ScheduleChoice? choice = await showScheduleDialog(context, recording);
+  if (choice == null) return;
+  if (choice.clear) {
+    await controller.unschedule(recording.id);
+  } else if (choice.at != null) {
+    await controller.schedule(
+      recording.id,
+      choice.at!,
+      repeatEveryDays: choice.repeatEveryDays,
+    );
+  }
+}
+
+/// The medium-width action row: the shared actions as buttons that wrap, and
+/// Mark done beside them.
 class _PanelActions extends StatelessWidget {
   _PanelActions({
-    required this.controller,
-    required this.recording,
-    required this.projectName,
-    required this.onEdit,
-    this.onAppendRecording,
-    this.onAppendNote,
-    this.onAppendUpload,
-    this.onRecordNew,
+    required this.actions,
+    required this.reviewed,
     required this.onToggleProcessed,
     required this.isMarkingDone,
   });
 
-  final RecordingsController controller;
-  final Recording recording;
-  final String? projectName;
-  final VoidCallback onEdit;
-  final VoidCallback? onAppendRecording;
-  final VoidCallback? onAppendNote;
-  final ValueChanged<CaptureType>? onAppendUpload;
-  final VoidCallback? onRecordNew;
+  final List<NoteAction> actions;
+  final bool reviewed;
   final VoidCallback onToggleProcessed;
   final bool isMarkingDone;
 
   @override
   Widget build(BuildContext context) {
-    final bool canRetry =
-        recording.status == RecordingStatus.failed ||
-        recording.awaitsProcessing;
-    final bool canCancel =
-        recording.status == RecordingStatus.transcribing ||
-        recording.status == RecordingStatus.pendingTranscription;
-    final bool reviewed = recording.isProcessedByUser;
-    final String transcript = (recording.transcript ?? '').trim();
-    final bool hasTranscript = transcript.isNotEmpty;
-    final bool isEnriching = controller.isEnriching(recording.id);
-    final bool isPlaying = controller.playingId == recording.id;
-
-    final VoidCallback? recordNew = onRecordNew;
-    final List<Widget> leading = <Widget>[
-      if (recordNew != null)
-        _PanelButton(
-          icon: Icons.mic_rounded,
-          label: 'Record',
-          semanticLabel: CaptureDetailPanel.recordNewLabel,
-          onPressed: recordNew,
-        ),
-      if (canCancel)
-        _PanelButton(
-          icon: Icons.close_rounded,
-          label: 'Cancel',
-          onPressed: () => controller.cancelProcessing(recording.id),
-        ),
-      if (canRetry)
-        _PanelButton(
-          icon: Icons.refresh_rounded,
-          label: 'Retry',
-          primary: true,
-          onPressed: () => controller.retryTranscription(recording.id),
-        ),
-      if (hasTranscript)
-        _PanelButton(
-          icon: Icons.auto_awesome_outlined,
-          label: 'Enrich',
-          primary: !canRetry,
-          semanticLabel: 'Run LLM enrichment',
-          onPressed: isEnriching
-              ? null
-              : () => controller.retryEnrichment(recording.id),
-        ),
-      if (recording.hasPlayableAudio)
-        _PanelButton(
-          icon: isPlaying ? Icons.stop_rounded : Icons.play_arrow_rounded,
-          label: isPlaying ? 'Stop' : 'Play',
-          semanticLabel: isPlaying ? 'Stop playback' : 'Play recording',
-          onPressed: () => controller.togglePlayback(recording.id),
-        )
-      else if (recording.type == CaptureType.video ||
-          recording.type == CaptureType.file)
-        _PanelButton(
-          icon: Icons.open_in_new_rounded,
-          label: 'Open',
-          semanticLabel: recording.type == CaptureType.file
-              ? RecordingCard.openFileLabel
-              : RecordingCard.openVideoLabel,
-          onPressed: () => controller.openSource(recording.id),
-        ),
-      if ((controller.canHandoff(recording) ||
-              controller.canSend(recording)) &&
-          !reviewed)
-        _PanelButton(
-          icon: Icons.smart_toy_outlined,
-          label: 'Send',
-          semanticLabel: RecordingCard.handoffLabel,
-          onPressed: () => showHandoffSheet(
-            context,
-            controller: controller,
-            recording: recording,
-            projectName: projectName,
-          ),
-        ),
-      if (controller.canRoute(recording) && !reviewed)
-        _PanelButton(
-          icon: Icons.outbound_outlined,
-          label: 'Route',
-          semanticLabel: RecordingCard.routeLabel,
-          onPressed: () => controller.route(recording.id),
-        ),
-      if (controller.mirrorsToVault && hasTranscript)
-        _PanelButton(
-          icon: Icons.folder_shared_outlined,
-          label: 'Vault',
-          semanticLabel: 'Sync to Obsidian vault',
-          onPressed: () => controller.retryVaultMirror(recording.id),
-        ),
-      // The result header carries this action while the capture is open.
-      if (!CaptureResultHeader.appliesTo(recording) &&
-          (onAppendRecording != null ||
-              onAppendNote != null ||
-              onAppendUpload != null))
-        _PanelButton(
-          icon: Icons.add_rounded,
-          label: '+ Fragment',
-          onPressed: () => showAppendFragmentMenu(
-            context,
-            onAppendRecording: onAppendRecording,
-            onAppendNote: onAppendNote,
-            onAppendUpload: onAppendUpload,
-          ),
-        ),
-      _PanelButton(
-        icon: Icons.edit_outlined,
-        label: 'Edit',
-        semanticLabel: 'Edit title and text',
-        onPressed: onEdit,
-      ),
-      if (hasTranscript)
-        _PanelCopyButton(text: recording.displayText.trim()),
-      // Last in the group, so it sits beside Mark done: it is the third way
-      // off the desk (#383) — done, delegated, or back on a date. Inside the
-      // wrapping group rather than beside DONE so a phone row can wrap it.
-      _PanelButton(
-        icon: recording.repeatEveryDays != null
-            ? Icons.event_repeat_rounded
-            : Icons.event_outlined,
-        label: 'Schedule',
-        semanticLabel: 'Schedule capture',
-        onPressed: () => _schedule(context),
-      ),
-    ];
-
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Expanded(child: Wrap(spacing: 6, runSpacing: 6, children: leading)),
+        Expanded(
+          child: Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: <Widget>[
+              for (final NoteAction action in actions)
+                action.copyText != null
+                    ? _PanelCopyButton(text: action.copyText!)
+                    : _PanelButton(
+                        icon: action.icon,
+                        label: action.label,
+                        semanticLabel: action.semanticLabel,
+                        primary: action.primary,
+                        onPressed: action.onPressed,
+                      ),
+            ],
+          ),
+        ),
         const SizedBox(width: 12),
         _PanelButton(
           icon: reviewed
@@ -2401,20 +2511,6 @@ class _PanelActions extends StatelessWidget {
         ),
       ],
     );
-  }
-
-  Future<void> _schedule(BuildContext context) async {
-    final ScheduleChoice? choice = await showScheduleDialog(context, recording);
-    if (choice == null) return;
-    if (choice.clear) {
-      await controller.unschedule(recording.id);
-    } else if (choice.at != null) {
-      await controller.schedule(
-        recording.id,
-        choice.at!,
-        repeatEveryDays: choice.repeatEveryDays,
-      );
-    }
   }
 }
 

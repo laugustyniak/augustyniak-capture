@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:augustyniak_capture/app/ui_kit.dart';
@@ -11,6 +12,7 @@ import 'package:augustyniak_capture/features/recordings/domain/note_vault.dart';
 import 'package:augustyniak_capture/features/recordings/domain/recording.dart';
 import 'package:augustyniak_capture/features/recordings/presentation/audio_waveform_visualizer.dart';
 import 'package:augustyniak_capture/features/recordings/presentation/capture_focus_view.dart';
+import 'package:augustyniak_capture/features/recordings/presentation/note_inspector.dart';
 import 'package:augustyniak_capture/features/recordings/presentation/queue_list_row.dart';
 import 'package:augustyniak_capture/features/recordings/presentation/queue_tab.dart';
 import 'package:augustyniak_capture/features/recordings/presentation/recording_card.dart';
@@ -42,6 +44,7 @@ void main() {
     RecordingsController controller, {
     Size surface = const Size(1200, 900),
     ValueChanged<String>? onAppendRecording,
+    VoidCallback? onRecordNew,
   }) async {
     tester.view.physicalSize = surface;
     tester.view.devicePixelRatio = 1;
@@ -52,6 +55,7 @@ void main() {
         () => QueueTab(
           controller: controller,
           onAppendRecording: onAppendRecording,
+          onRecordNew: onRecordNew,
         ),
         listenable: controller,
       ),
@@ -247,10 +251,8 @@ void main() {
       // The keyboard legend is a desktop thing.
       expect(find.textContaining('j / k'), findsNothing);
 
-      // The action bar is folded under DETAILS on a phone (#451).
-      await tester.tap(find.byKey(CaptureDetailPanel.detailsToggleKey));
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Edit'));
+      // Every move lives in the actions sheet on a phone (#551).
+      await tester.tap(find.bySemanticsLabel(CaptureDetailPanel.actionsLabel));
       await tester.pumpAndSettle();
       await tester.tap(find.bySemanticsLabel('Edit title and text'));
       await tester.pumpAndSettle();
@@ -266,6 +268,7 @@ void main() {
       Size surface = const Size(393, 852),
       RecordingStatus status = RecordingStatus.completed,
       String text = body,
+      VoidCallback? onRecordNew,
     }) async {
       final RecordingsController controller = await buildRecordingsController(
         appDir,
@@ -285,7 +288,12 @@ void main() {
           ),
         ],
       );
-      await pumpQueue(tester, controller, surface: surface);
+      await pumpQueue(
+        tester,
+        controller,
+        surface: surface,
+        onRecordNew: onRecordNew,
+      );
       await tester.tap(find.text('Kitchen rebuild'));
       if (status == RecordingStatus.pendingTranscription) {
         // ProcessingHero repeats forever: pump past the page route instead.
@@ -317,28 +325,22 @@ void main() {
       await openFull(tester);
 
       expect(inPanel(find.text('Chase the worktop.')), findsNothing);
-      expect(inPanel(find.text('Enrich')), findsNothing);
       expect(inPanel(find.textContaining('#kitchen')), findsNothing);
 
       await tester.tap(find.byKey(CaptureDetailPanel.detailsToggleKey));
       await tester.pumpAndSettle();
 
-      expect(inPanel(find.text('Enrich')), findsOneWidget);
       expect(inPanel(find.textContaining('Chase the worktop.')), findsOneWidget);
       expect(inPanel(find.text('#kitchen')), findsOneWidget);
     });
 
-    testWidgets('copy and mark done need no expanding', (
-      WidgetTester tester,
-    ) async {
+    testWidgets('mark done needs no expanding', (WidgetTester tester) async {
       final RecordingsController controller = await openFull(tester);
       final Finder bar = find.byKey(CaptureDetailPanel.barKey);
 
-      expect(
-        find.descendant(of: bar, matching: find.text('Copy')),
-        findsOneWidget,
+      await tester.tap(
+        find.descendant(of: bar, matching: find.text('Mark done')),
       );
-      await tester.tap(find.descendant(of: bar, matching: find.text('Done')));
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 50)),
       );
@@ -359,28 +361,81 @@ void main() {
       );
     });
 
-    testWidgets('Details in the bar opens the fold where it can be seen', (
+    testWidgets('the progress strip and the player sit above the text', (
       WidgetTester tester,
     ) async {
-      // Long enough that the fold starts well below the first screen.
-      await openFull(
-        tester,
-        surface: const Size(393, 520),
-        text: List<String>.filled(40, body).join(' '),
-      );
-      final Finder bar = find.byKey(CaptureDetailPanel.barKey);
+      await openFull(tester);
 
-      await tester.tap(find.descendant(of: bar, matching: find.text('Details')));
-      await tester.pumpAndSettle();
-
-      final Rect toggle = tester.getRect(
-        find.byKey(CaptureDetailPanel.detailsToggleKey),
-      );
-      expect(toggle.bottom, lessThan(tester.getRect(bar).top));
+      final Finder strip = find.byKey(NoteProgressStrip.stripKey);
+      expect(strip, findsOneWidget);
+      // SelectionArea merges the panel's semantics into one node.
       expect(
-        find.descendant(of: bar, matching: find.text('Less')),
+        find.bySemanticsLabel(
+          RegExp('Progress: Saved done, Enriched done, Done todo'),
+        ),
         findsOneWidget,
       );
+      final double textTop = tester.getRect(inPanel(find.text(body))).top;
+      expect(tester.getRect(strip).top, lessThan(textTop));
+      expect(
+        tester.getRect(inPanel(find.byType(AudioWaveformVisualizer))).top,
+        lessThan(textTop),
+      );
+    });
+
+    testWidgets('Actions in the bar opens a sheet with every move', (
+      WidgetTester tester,
+    ) async {
+      await openFull(tester);
+      final Finder bar = find.byKey(CaptureDetailPanel.barKey);
+      expect(
+        find.descendant(of: bar, matching: find.text('Copy note')),
+        findsNothing,
+      );
+
+      await tester.tap(find.descendant(of: bar, matching: find.text('Actions')));
+      await tester.pumpAndSettle();
+
+      final Finder sheet = find.byKey(NoteActionsSheet.sheetKey);
+      expect(sheet, findsOneWidget);
+      for (final String label in <String>[
+        'Enrich again',
+        'Play recording',
+        'Edit note',
+        'Copy note',
+        'Schedule',
+      ]) {
+        expect(
+          find.descendant(of: sheet, matching: find.text(label)),
+          findsOneWidget,
+          reason: label,
+        );
+      }
+      expect(
+        find.descendant(
+          of: sheet,
+          matching: find.textContaining('index persisted, 1 segment'),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.bySemanticsLabel('Close actions'));
+      await tester.pumpAndSettle();
+      expect(sheet, findsNothing);
+    });
+
+    testWidgets('a sheet row closes the sheet and runs its entry point', (
+      WidgetTester tester,
+    ) async {
+      await openFull(tester);
+
+      await tester.tap(find.bySemanticsLabel(CaptureDetailPanel.actionsLabel));
+      await tester.pumpAndSettle();
+      await tester.tap(find.bySemanticsLabel('Edit title and text'));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(NoteActionsSheet.sheetKey), findsNothing);
+      expect(find.byType(RecordingEditor), findsOneWidget);
     });
 
     testWidgets('a queued capture offers Cancel in the bar', (
@@ -434,6 +489,128 @@ void main() {
       await openFull(tester, surface: const Size(360, 800));
       expect(tester.takeException(), isNull);
       expect(find.byKey(CaptureDetailPanel.barKey), findsOneWidget);
+    });
+
+    testWidgets('Retry, Record, Actions and Mark done all fit 360 px', (
+      WidgetTester tester,
+    ) async {
+      await openFull(
+        tester,
+        surface: const Size(360, 800),
+        status: RecordingStatus.failed,
+        onRecordNew: () {},
+      );
+      expect(tester.takeException(), isNull);
+      final Finder bar = find.byKey(CaptureDetailPanel.barKey);
+      for (final String label in <String>[
+        'Retry',
+        'Record',
+        'Actions',
+        'Mark done',
+      ]) {
+        final Finder text = find.descendant(of: bar, matching: find.text(label));
+        expect(text, findsOneWidget, reason: label);
+        // One line each: a label that wraps or clips is taller than its font.
+        expect(tester.getSize(text).height, lessThan(24), reason: label);
+        // And not cut off sideways: a faded label paints an overflow shader.
+        expect(
+          tester.renderObject<RenderParagraph>(text).debugHasOverflowShader,
+          isFalse,
+          reason: label,
+        );
+        expect(
+          tester.getRect(text).right,
+          lessThanOrEqualTo(tester.getRect(bar).right),
+          reason: label,
+        );
+      }
+    });
+
+    testWidgets('a wide stored inspector never squeezes the text', (
+      WidgetTester tester,
+    ) async {
+      final RecordingsController controller = await buildRecordingsController(
+        appDir,
+        seed: <Recording>[makeRecording(id: 'narrow', transcript: body)],
+      );
+      tester.view.physicalSize = const Size(1000, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        hostTab(
+          () => Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              width: 740,
+              height: 800,
+              child: CaptureDetailPanel(
+                controller: controller,
+                recording: controller.recordings.single,
+                projectName: null,
+                showMetaColumn: false,
+                onEdit: () {},
+                onToggleProcessed: () {},
+                // The widest a user can drag it.
+                detailMetaWidth: 480,
+              ),
+            ),
+          ),
+          listenable: controller,
+        ),
+      );
+      await tester.pump();
+
+      final Finder inspector = find.byKey(CaptureDetailPanel.inspectorKey);
+      expect(inspector, findsOneWidget);
+      expect(tester.getSize(inspector).width, lessThanOrEqualTo(740 - 420));
+    });
+
+    testWidgets('a wide desktop puts progress and actions in an inspector', (
+      WidgetTester tester,
+    ) async {
+      final RecordingsController controller = await buildRecordingsController(
+        appDir,
+        seed: <Recording>[
+          makeRecording(
+            id: 'desk',
+            title: 'Kitchen rebuild',
+            category: CaptureCategory.task,
+            summary: 'Chase the worktop.',
+            tags: const <String>['kitchen'],
+            transcript: body,
+          ),
+        ],
+      );
+      await pumpQueue(tester, controller, surface: const Size(1800, 1000));
+      await tester.pumpAndSettle();
+
+      final Finder inspector = find.byKey(CaptureDetailPanel.inspectorKey);
+      expect(inspector, findsOneWidget);
+      Finder inInspector(Finder f) =>
+          find.descendant(of: inspector, matching: f);
+      expect(inInspector(find.text('Progress')), findsOneWidget);
+      final Finder card = find.byKey(NoteProgressCard.cardKey);
+      Finder inCard(Finder f) => find.descendant(of: card, matching: f);
+      expect(inCard(find.text('Saved')), findsOneWidget);
+      expect(inCard(find.text('Enriched')), findsOneWidget);
+      expect(inCard(find.text('Waiting for you')), findsOneWidget);
+      expect(inInspector(find.text('Enrich again')), findsOneWidget);
+      expect(inInspector(find.text('Schedule')), findsOneWidget);
+      // One Mark done on screen: the action row above the text is gone.
+      expect(inPanel(find.text('Mark done')), findsOneWidget);
+      // The inspector sits to the right of the text.
+      expect(
+        tester.getRect(inspector).left,
+        greaterThan(tester.getRect(inPanel(find.text(body))).right),
+      );
+
+      await tester.tap(inInspector(find.text('Mark done')));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pump();
+      expect(controller.recordings.single.isProcessedByUser, isTrue);
     });
   });
 
