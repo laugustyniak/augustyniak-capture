@@ -4,11 +4,13 @@ import ai.augustyniak.capture.wear.R
 import ai.augustyniak.capture.wear.RecorderState
 import ai.augustyniak.capture.wear.RecordingService
 import ai.augustyniak.capture.wear.Recordings
+import ai.augustyniak.capture.wear.formatClock
 import ai.augustyniak.capture.wear.formatDuration
 import android.os.SystemClock
-import androidx.compose.foundation.Canvas
+import android.text.format.DateFormat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,7 +21,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -27,7 +28,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -36,8 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -156,66 +155,79 @@ private fun StartScreen(state: RecorderState, onRecord: () -> Unit, onOpenQueue:
     }
 }
 
+/**
+ * The masked recording view. While a take runs, the watch shows nothing but a
+ * plain clock — no timer, waveform, red ring or "Recording" label — so a glance
+ * at the wrist does not announce that a conversation is being captured. The
+ * recording continues in the background exactly as before. A deliberate
+ * **long-press** reveals the real elapsed time and the Stop button; the reveal
+ * hides itself again after a few seconds so it cannot be left on screen.
+ *
+ * The OS still enforces an ongoing notification and the green microphone dot
+ * while the microphone is live; neither can be suppressed, and together they
+ * are the honest signal of recording. Only the app's own UI is masked here.
+ */
 @Composable
 private fun RecordingScreen(state: RecorderState, onStop: () -> Unit) {
+    val context = LocalContext.current
+    val is24Hour = remember { DateFormat.is24HourFormat(context) }
+    var revealed by remember { mutableStateOf(false) }
+    LaunchedEffect(revealed) {
+        if (revealed) {
+            delay(REVEAL_MS)
+            revealed = false
+        }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Wear.background)
+            .pointerInput(Unit) {
+                detectTapGestures(onLongPress = { revealed = true })
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (revealed) {
+            RevealedControls(state, onStop)
+        } else {
+            DecoyClock(is24Hour)
+        }
+    }
+}
+
+/** A watch-face-like clock: the decoy that hides an active recording. */
+@Composable
+private fun DecoyClock(is24Hour: Boolean) {
+    val clock by produceState("") {
+        while (true) {
+            value = formatClock(System.currentTimeMillis(), java.time.ZoneId.systemDefault(), is24Hour)
+            delay(1_000)
+        }
+    }
+    Text(clock, fontFamily = Wear.mono, fontSize = 36.sp, color = Wear.foreground)
+}
+
+/** Shown only after a long-press: confirms the take is live and offers Stop. */
+@Composable
+private fun RevealedControls(state: RecorderState, onStop: () -> Unit) {
     val now by produceState(SystemClock.elapsedRealtime()) {
         while (true) {
             value = SystemClock.elapsedRealtime()
-            delay(100)
+            delay(200)
         }
     }
     val elapsed = (now - state.startedAt).coerceAtLeast(0)
-    val bars = remember { mutableStateListOf<Float>().apply { repeat(WAVE_BARS) { add(0f) } } }
-    LaunchedEffect(Unit) {
-        while (true) {
-            bars.removeAt(0)
-            bars.add(RecordingService.level.value)
-            delay(100)
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Dot(Wear.red, 6.dp)
+            Text("Recording", color = Wear.redText, fontSize = 13.sp)
         }
-    }
-    Box(Modifier.fillMaxSize()) {
-        // The edge ring fills once a minute.
-        Canvas(Modifier.fillMaxSize().padding(2.dp)) {
-            val stroke = 3.dp.toPx()
-            drawArc(
-                color = Wear.red,
-                startAngle = -90f,
-                sweepAngle = 360f * (elapsed % 60_000) / 60_000f,
-                useCenter = false,
-                topLeft = androidx.compose.ui.geometry.Offset(stroke / 2, stroke / 2),
-                size = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
-                style = Stroke(width = stroke, cap = StrokeCap.Round),
-            )
-        }
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterVertically),
-        ) {
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                Dot(Wear.red, 6.dp)
-                Text("Recording", color = Wear.redText, fontSize = 13.sp)
-            }
-            Text(formatDuration(elapsed), fontFamily = Wear.mono, fontSize = 30.sp, color = Wear.foreground)
-            Row(
-                modifier = Modifier.height(24.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                bars.forEach { level ->
-                    Box(
-                        Modifier
-                            .width(3.dp)
-                            .height((3 + level * 21).dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(Wear.accent),
-                    )
-                }
-            }
-            RoundButton(size = 52.dp, color = Color.White.copy(alpha = .12f), onClick = onStop, label = "Stop and save") {
-                Box(Modifier.size(16.dp).clip(RoundedCornerShape(3.dp)).background(Wear.red))
-            }
+        Text(formatDuration(elapsed), fontFamily = Wear.mono, fontSize = 26.sp, color = Wear.foreground)
+        RoundButton(size = 52.dp, color = Color.White.copy(alpha = .12f), onClick = onStop, label = "Stop and save") {
+            Box(Modifier.size(16.dp).clip(RoundedCornerShape(3.dp)).background(Wear.red))
         }
     }
 }
@@ -264,4 +276,5 @@ internal fun Dot(color: Color, size: androidx.compose.ui.unit.Dp) {
     Box(Modifier.size(size).clip(CircleShape).background(color))
 }
 
-private const val WAVE_BARS = 20
+/** How long the long-press reveal stays up before hiding itself again. */
+private const val REVEAL_MS = 5_000L
