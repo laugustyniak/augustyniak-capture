@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
@@ -1288,6 +1289,10 @@ class _CaptureDetailPanelState extends State<CaptureDetailPanel> {
   /// readable measure, so the actions go back to a row above it.
   static const double _inspectorMinPanelWidth = 720;
 
+  /// What the text keeps beside the inspector however wide the stored
+  /// inspector width is: the reading measure the threshold above exists for.
+  static const double _readingMinWidth = 420;
+
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
@@ -1297,11 +1302,16 @@ class _CaptureDetailPanelState extends State<CaptureDetailPanel> {
             !widget.compact &&
             (widget.showMetaColumn ||
                 constraints.maxWidth >= _inspectorMinPanelWidth),
+        panelWidth: constraints.maxWidth,
       ),
     );
   }
 
-  Widget _build(BuildContext context, {required bool inspector}) {
+  Widget _build(
+    BuildContext context, {
+    required bool inspector,
+    required double panelWidth,
+  }) {
     final Recording recording = widget.recording;
     final RecordingsController controller = widget.controller;
     final List<RecordingRevision> revisions = controller.revisionsFor(
@@ -1722,7 +1732,10 @@ class _CaptureDetailPanelState extends State<CaptureDetailPanel> {
           ),
           Container(
             key: CaptureDetailPanel.inspectorKey,
-            width: effectiveMetaWidth,
+            width: math.max(
+              AppSettings.minDetailMetaWidth,
+              math.min(effectiveMetaWidth, panelWidth - _readingMinWidth),
+            ),
             decoration: BoxDecoration(
               color: Console.surfaceDeep,
               border: Border(left: BorderSide(color: Console.border)),
@@ -2004,6 +2017,7 @@ class _PhoneBar extends StatelessWidget {
                     style: OutlinedButton.styleFrom(
                       foregroundColor: Console.accent,
                       minimumSize: const Size(0, 48),
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
                       side: BorderSide(color: Console.accent),
                       textStyle: ConsoleText.body.copyWith(
                         fontSize: 14,
@@ -2013,7 +2027,10 @@ class _PhoneBar extends StatelessWidget {
                         borderRadius: BorderRadius.circular(10),
                       ),
                     ),
-                    child: const Text('Actions'),
+                    child: const FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text('Actions'),
+                    ),
                   ),
                 ),
               ),
@@ -2023,6 +2040,7 @@ class _PhoneBar extends StatelessWidget {
                 child: NoteDoneButton(
                   reviewed: recording.isProcessedByUser,
                   onPressed: isMarkingDone ? null : onToggleProcessed,
+                  horizontalPadding: 8,
                 ),
               ),
             ],
@@ -2057,7 +2075,7 @@ class _BarButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final Color color = onPressed == null ? Console.muted : Console.text;
     return SizedBox(
-      width: 60,
+      width: 56,
       child: Semantics(
         button: true,
         label: semanticLabel,
@@ -2272,9 +2290,6 @@ class _BadgeMenu extends StatelessWidget {
   }
 }
 
-/// Every action the card offers, spelled out. Enrich leads because it is the
-/// one that changes what the list shows; Mark done sits apart at the end
-/// because it is the one that takes the capture off the desk.
 /// Every move the open capture offers except Mark done, in the order the
 /// action row, the desktop inspector and the phone's sheet all show them
 /// (#551). Each calls the controller entry point the card calls.

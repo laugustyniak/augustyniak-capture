@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:augustyniak_capture/app/ui_kit.dart';
@@ -43,6 +44,7 @@ void main() {
     RecordingsController controller, {
     Size surface = const Size(1200, 900),
     ValueChanged<String>? onAppendRecording,
+    VoidCallback? onRecordNew,
   }) async {
     tester.view.physicalSize = surface;
     tester.view.devicePixelRatio = 1;
@@ -53,6 +55,7 @@ void main() {
         () => QueueTab(
           controller: controller,
           onAppendRecording: onAppendRecording,
+          onRecordNew: onRecordNew,
         ),
         listenable: controller,
       ),
@@ -265,6 +268,7 @@ void main() {
       Size surface = const Size(393, 852),
       RecordingStatus status = RecordingStatus.completed,
       String text = body,
+      VoidCallback? onRecordNew,
     }) async {
       final RecordingsController controller = await buildRecordingsController(
         appDir,
@@ -284,7 +288,12 @@ void main() {
           ),
         ],
       );
-      await pumpQueue(tester, controller, surface: surface);
+      await pumpQueue(
+        tester,
+        controller,
+        surface: surface,
+        onRecordNew: onRecordNew,
+      );
       await tester.tap(find.text('Kitchen rebuild'));
       if (status == RecordingStatus.pendingTranscription) {
         // ProcessingHero repeats forever: pump past the page route instead.
@@ -480,6 +489,81 @@ void main() {
       await openFull(tester, surface: const Size(360, 800));
       expect(tester.takeException(), isNull);
       expect(find.byKey(CaptureDetailPanel.barKey), findsOneWidget);
+    });
+
+    testWidgets('Retry, Record, Actions and Mark done all fit 360 px', (
+      WidgetTester tester,
+    ) async {
+      await openFull(
+        tester,
+        surface: const Size(360, 800),
+        status: RecordingStatus.failed,
+        onRecordNew: () {},
+      );
+      expect(tester.takeException(), isNull);
+      final Finder bar = find.byKey(CaptureDetailPanel.barKey);
+      for (final String label in <String>[
+        'Retry',
+        'Record',
+        'Actions',
+        'Mark done',
+      ]) {
+        final Finder text = find.descendant(of: bar, matching: find.text(label));
+        expect(text, findsOneWidget, reason: label);
+        // One line each: a label that wraps or clips is taller than its font.
+        expect(tester.getSize(text).height, lessThan(24), reason: label);
+        // And not cut off sideways: a faded label paints an overflow shader.
+        expect(
+          tester.renderObject<RenderParagraph>(text).debugHasOverflowShader,
+          isFalse,
+          reason: label,
+        );
+        expect(
+          tester.getRect(text).right,
+          lessThanOrEqualTo(tester.getRect(bar).right),
+          reason: label,
+        );
+      }
+    });
+
+    testWidgets('a wide stored inspector never squeezes the text', (
+      WidgetTester tester,
+    ) async {
+      final RecordingsController controller = await buildRecordingsController(
+        appDir,
+        seed: <Recording>[makeRecording(id: 'narrow', transcript: body)],
+      );
+      tester.view.physicalSize = const Size(1000, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        hostTab(
+          () => Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              width: 740,
+              height: 800,
+              child: CaptureDetailPanel(
+                controller: controller,
+                recording: controller.recordings.single,
+                projectName: null,
+                showMetaColumn: false,
+                onEdit: () {},
+                onToggleProcessed: () {},
+                // The widest a user can drag it.
+                detailMetaWidth: 480,
+              ),
+            ),
+          ),
+          listenable: controller,
+        ),
+      );
+      await tester.pump();
+
+      final Finder inspector = find.byKey(CaptureDetailPanel.inspectorKey);
+      expect(inspector, findsOneWidget);
+      expect(tester.getSize(inspector).width, lessThanOrEqualTo(740 - 420));
     });
 
     testWidgets('a wide desktop puts progress and actions in an inspector', (

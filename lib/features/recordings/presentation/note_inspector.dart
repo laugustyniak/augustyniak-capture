@@ -265,11 +265,15 @@ class NoteDoneButton extends StatelessWidget {
     required this.reviewed,
     required this.onPressed,
     this.height = 48,
+    this.horizontalPadding = 16,
   });
 
   final bool reviewed;
   final VoidCallback? onPressed;
   final double height;
+
+  /// Narrower on the phone bar, where it shares 360 px with three others.
+  final double horizontalPadding;
 
   @override
   Widget build(BuildContext context) {
@@ -279,7 +283,7 @@ class NoteDoneButton extends StatelessWidget {
       disabledForegroundColor: Console.muted,
       disabledBackgroundColor: Console.surfaceRaised,
       minimumSize: Size(0, height),
-      padding: const EdgeInsets.symmetric(horizontal: 16),
+      padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
       textStyle: ConsoleText.body.copyWith(
         fontSize: 14,
         fontWeight: FontWeight.w600,
@@ -302,7 +306,11 @@ class NoteDoneButton extends StatelessWidget {
           reviewed ? Icons.undo_rounded : Icons.check_rounded,
           size: 18,
         ),
-        label: Text(reviewed ? 'Reopen' : 'Mark done'),
+        // Shrinks rather than wraps or clips when the phone bar is crowded.
+        label: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(reviewed ? 'Reopen' : 'Mark done'),
+        ),
       ),
     );
   }
