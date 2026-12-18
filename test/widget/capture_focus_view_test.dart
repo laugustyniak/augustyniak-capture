@@ -8,6 +8,7 @@ import 'package:augustyniak_capture/app/ui_kit.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_category.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_type.dart';
 import 'package:augustyniak_capture/features/recordings/domain/agent_artifact.dart';
+import 'package:augustyniak_capture/features/settings/domain/app_settings.dart';
 import 'package:augustyniak_capture/features/recordings/domain/note_vault.dart';
 import 'package:augustyniak_capture/features/recordings/domain/recording.dart';
 import 'package:augustyniak_capture/features/recordings/presentation/audio_waveform_visualizer.dart';
@@ -45,6 +46,7 @@ void main() {
     Size surface = const Size(1200, 900),
     ValueChanged<String>? onAppendRecording,
     VoidCallback? onRecordNew,
+    double splitRatio = AppSettings.defaultQueueSplitRatio,
   }) async {
     tester.view.physicalSize = surface;
     tester.view.devicePixelRatio = 1;
@@ -56,6 +58,7 @@ void main() {
           controller: controller,
           onAppendRecording: onAppendRecording,
           onRecordNew: onRecordNew,
+          splitRatio: splitRatio,
         ),
         listenable: controller,
       ),
@@ -611,6 +614,58 @@ void main() {
       );
       await tester.pump();
       expect(controller.recordings.single.isProcessedByUser, isTrue);
+    });
+  });
+
+  group('note inspector at a 1440 px window (#554)', () {
+    // The queue tab alone, as it sits in a 1440 px window beside the nav
+    // rail in its collapsed desktop default.
+    const Size queueAt1440 = Size(1440 - 64, 900);
+
+    Finder listHandle() => find.byWidgetPredicate(
+          (Widget w) =>
+              w is PaneResizeHandle && w.semanticLabel == 'Resize capture list',
+        );
+
+    testWidgets('the list gives way so the inspector shows', (
+      WidgetTester tester,
+    ) async {
+      final RecordingsController controller = await buildRecordingsController(
+        appDir,
+        seed: <Recording>[makeRecording(id: 'desk', title: 'Kitchen rebuild')],
+      );
+      await pumpQueue(
+        tester,
+        controller,
+        surface: queueAt1440,
+        splitRatio: 0.49,
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(CaptureDetailPanel.inspectorKey), findsOneWidget);
+      expect(tester.getRect(listHandle()).left, greaterThanOrEqualTo(360));
+    });
+
+    testWidgets('a list already narrower than the cap keeps its split', (
+      WidgetTester tester,
+    ) async {
+      final RecordingsController controller = await buildRecordingsController(
+        appDir,
+        seed: <Recording>[makeRecording(id: 'desk', title: 'Kitchen rebuild')],
+      );
+      await pumpQueue(
+        tester,
+        controller,
+        surface: queueAt1440,
+        splitRatio: 0.30,
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(CaptureDetailPanel.inspectorKey), findsOneWidget);
+      expect(
+        tester.getRect(listHandle()).left,
+        moreOrLessEquals(queueAt1440.width * 0.30, epsilon: 1),
+      );
     });
   });
 
