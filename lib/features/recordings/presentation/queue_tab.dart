@@ -257,12 +257,27 @@ class _QueueTabState extends State<QueueTab> {
 
   double get effectiveSplitRatio => _localSplitRatio ?? widget.splitRatio;
 
+  /// The master list's width for a Queue [width] wide, from the stored split.
+  ///
+  /// The note gets priority (#554): the list never takes so much that the
+  /// detail panel drops below [_noteWithInspectorWidth], the width at which
+  /// it shows the inspector beside 480 px of text. Without that cap a 0.49
+  /// split at a 1440 px window left the note ~690 px and no inspector. A list
+  /// already narrower than the cap keeps the ratio the divider set.
+  double _masterListWidth(double width) {
+    final double reserved = _noteWithInspectorWidth + _listHandleWidth;
+    return (width * effectiveSplitRatio).clamp(
+      360.0,
+      math.max(360.0, math.min(width - 380.0, width - reserved)),
+    );
+  }
+
+  static const double _noteWithInspectorWidth = 780;
+  static const double _listHandleWidth = 9;
+
   void _handleSplitRatioDelta(double delta, double width) {
     if (width <= 0) return;
-    final double currentWidth = (width * effectiveSplitRatio).clamp(
-      360.0,
-      math.max(360.0, width - 380.0),
-    );
+    final double currentWidth = _masterListWidth(width);
     final double targetRatio = AppSettings.clampQueueSplitRatio(
       (currentWidth + delta) / width,
     );
@@ -1774,11 +1789,7 @@ class _QueueTabState extends State<QueueTab> {
     double width,
   ) {
     final RecordingsController controller = widget.controller;
-    final double effectiveRatio = effectiveSplitRatio;
-    final double listWidth = (width * effectiveRatio).clamp(
-      360.0,
-      math.max(360.0, width - 380.0),
-    );
+    final double listWidth = _masterListWidth(width);
     final Recording selected = visible.firstWhere(
       (Recording item) => item.id == selectedId,
     );
