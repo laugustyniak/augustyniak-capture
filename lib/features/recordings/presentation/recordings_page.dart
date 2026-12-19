@@ -79,6 +79,7 @@ import '../../sync/presentation/sync_binding_controller.dart';
 import '../../shortcuts/data/linux_hotkey_registrar.dart';
 import '../../shortcuts/data/system_hotkey_registrar.dart';
 import '../../shortcuts/data/system_window_presenter.dart';
+import '../../shortcuts/data/wayland_hotkey_registrar.dart';
 import '../../shortcuts/domain/hotkey_registrar.dart';
 import '../../shortcuts/domain/shortcut_action.dart';
 import '../../shortcuts/domain/shortcut_link_source.dart';
@@ -858,7 +859,7 @@ class _RecordingsPageState extends State<RecordingsPage>
         if (!mounted || navigationIndex == timerIndex) return;
         setState(() => navigationIndex = timerIndex);
       },
-      registrar: _buildHotkeyRegistrar(),
+      registrar: _hotkeyRegistrar,
       windowPresenter: windowPresenter,
       logSink: logs,
     );
@@ -951,6 +952,10 @@ class _RecordingsPageState extends State<RecordingsPage>
   /// Linux gets its own registrar rather than `hotkey_manager`'s Dart layer,
   /// which resolves some keys to the wrong physical key on the way to GTK — see
   /// [LinuxHotkeyRegistrar].
+  /// Kept so bootstrap can tell the portal registrar, which may wait on a
+  /// permission dialog, from the ones that answer at once.
+  late final HotkeyRegistrar _hotkeyRegistrar = _buildHotkeyRegistrar();
+
   static HotkeyRegistrar _buildHotkeyRegistrar() {
     if (Platform.isLinux) return buildLinuxHotkeyRegistrar();
     return _isDesktop
@@ -1131,10 +1136,17 @@ class _RecordingsPageState extends State<RecordingsPage>
     // Not awaited: a model call must never hold up start-up. Loads the log
     // first, so the launch run sees yesterday's rejections.
     unawaited(_startTriage());
-    // Explicit rather than relying on the notification `initialize` emits.
-    // The Wayland portal may wait for a compositor permission dialog. A cold
-    // shortcut URL must still start recording as soon as the queue is loaded.
-    unawaited(_applyShortcuts());
+    // Explicit rather than relying on the notification `initialize` emits, so
+    // the hotkeys are guaranteed live once bootstrap returns. The one
+    // exception is the Wayland portal, which may wait for a compositor
+    // permission dialog: a cold shortcut URL must still start recording as
+    // soon as the queue is loaded.
+    final Future<void> applied = _applyShortcuts();
+    if (_hotkeyRegistrar is WaylandHotkeyRegistrar) {
+      unawaited(applied);
+    } else {
+      await applied;
+    }
     // Last of the loading steps the shortcut actions depend on: a shortcut URL
     // from a cold start, or one sent while this ran, acts on a loaded queue.
     // Not awaited: a held note action resolves only when its sheet closes.

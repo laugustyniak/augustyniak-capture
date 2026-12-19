@@ -3,6 +3,7 @@
 #include <flutter_linux/flutter_linux.h>
 #include <glib/gstdio.h>
 #include <cerrno>
+#include <csignal>
 #include <unistd.h>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
@@ -17,6 +18,7 @@ struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
   gchar* pending_startup_id;
+  gint64 pending_startup_id_at;
   gboolean legacy_recording_shortcut_disabled;
   gint legacy_shortcut_watchdog_fd;
 };
@@ -190,6 +192,14 @@ static gboolean set_legacy_recording_shortcut_enabled(MyApplication* self,
 }
 
 int run_legacy_recording_shortcut_watchdog() {
+  // Survive whatever ends the app short of SIGKILL: a terminal hangup, a
+  // signal to the process group, or `pkill augustyniak_capture`, which matches
+  // this copy of the binary too. Dying alongside the app would leave the
+  // user's GNOME binding removed with nothing to put it back.
+  setsid();
+  signal(SIGTERM, SIG_IGN);
+  signal(SIGHUP, SIG_IGN);
+  signal(SIGINT, SIG_IGN);
   gchar buffer[16];
   gboolean cancelled = FALSE;
   while (TRUE) {
@@ -241,8 +251,20 @@ static void ensure_window_on_connected_monitor(GtkWindow* window) {
                   bounds.y + MAX(0, (bounds.height - frame.height) / 2));
 }
 
+// Long enough for Dart to open the microphone and switch tabs after a press,
+// short enough that a token unused by that press does not linger.
+static const gint64 kStartupIdLifetimeUs = 10 * G_USEC_PER_SEC;
+
 static void present_window_with_activation(MyApplication* self,
                                            GtkWindow* window) {
+  // A token is meant for the press that brought it. One left over from a stop
+  // or a note action, which never present, must not authorise a later and
+  // unrelated raise.
+  if (self->pending_startup_id != nullptr &&
+      g_get_monotonic_time() - self->pending_startup_id_at >
+          kStartupIdLifetimeUs) {
+    g_clear_pointer(&self->pending_startup_id, g_free);
+  }
   if (self->pending_startup_id != nullptr) {
     // GNOME passes its XDG activation token through GApplication platform
     // data under this legacy-compatible name. It must reach the window before
@@ -297,6 +319,7 @@ static void window_method_cb(FlMethodChannel* channel, FlMethodCall* call,
     if (token != nullptr && token[0] != '\0') {
       g_free(self->pending_startup_id);
       self->pending_startup_id = g_strdup(token);
+      self->pending_startup_id_at = g_get_monotonic_time();
     }
   }
 
@@ -560,6 +583,7 @@ static void my_application_before_emit(GApplication* application,
   if (g_variant_lookup(platform_data, "desktop-startup-id", "s", &startup_id) ||
       g_variant_lookup(platform_data, "activation-token", "s", &startup_id)) {
     self->pending_startup_id = g_steal_pointer(&startup_id);
+    self->pending_startup_id_at = g_get_monotonic_time();
   }
 }
 

@@ -301,6 +301,25 @@ void main() {
     },
   );
 
+  test('a failing restore degrades apply instead of throwing', () async {
+    final _FakePortal portal = _FakePortal()
+      ..accepted = <String>{ShortcutAction.toggleRecording.name};
+    final _ThrowingRestoreLegacyShortcut legacy =
+        _ThrowingRestoreLegacyShortcut();
+    final WaylandHotkeyRegistrar registrar = _registrar(portal, legacy);
+
+    final Set<ShortcutAction> rejected = await registrar
+        .apply(<ShortcutAction, HotkeyBinding>{
+          ShortcutAction.toggleRecording: _binding(
+            PhysicalKeyboardKey.keyR,
+            LogicalKeyboardKey.keyR,
+          ),
+        }, (_) async {});
+
+    expect(legacy.restores, greaterThan(0));
+    expect(rejected, isEmpty);
+  });
+
   test('activation token exists only while the action is dispatched', () async {
     final _FakePortal portal = _FakePortal()
       ..accepted = <String>{ShortcutAction.toggleRecording.name};
@@ -371,6 +390,14 @@ class _OrderedPortal extends _FakePortal {
   Future<void> close() async {
     order.add('close');
     await super.close();
+  }
+}
+
+class _ThrowingRestoreLegacyShortcut extends _FakeLegacyShortcut {
+  @override
+  Future<void> restore() async {
+    restores++;
+    throw MissingPluginException('no window channel');
   }
 }
 

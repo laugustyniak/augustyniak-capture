@@ -338,6 +338,21 @@ void main() {
       },
     );
 
+    test('toggleRecording still raises the window when the reveal throws', () async {
+      await recordings.initialize();
+      final ShortcutsCoordinator coordinator = ShortcutsCoordinator(
+        recordings: recordings,
+        composeTextNote: () async => noteCalls++,
+        revealQueue: () async => throw StateError('overlay insert failed'),
+        registrar: registrar,
+        windowPresenter: presenter,
+      );
+
+      await coordinator.handle(ShortcutAction.toggleRecording);
+
+      expect(presenter.presents, 1);
+    });
+
     test('stopping a recording leaves the window where it was', () async {
       // Not symmetry for its own sake: the capture is already persisted by then,
       // and raising the window would yank the user out of whatever they went

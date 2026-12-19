@@ -226,11 +226,12 @@ class WaylandHotkeyRegistrar implements HotkeyRegistrar {
     _onTriggered = null;
     // Restore the URL binding first so a normal quit never creates a moment
     // where neither the live portal session nor the cold-start path owns R.
+    // Best effort: an older runner without the window channel must degrade to
+    // a rejected set in `apply()`, not throw out of it and wedge the feature.
     try {
       await _legacyShortcut.restore();
-    } finally {
-      await _portal.close();
-    }
+    } catch (_) {}
+    await _portal.close();
   }
 
   static String? preferredTrigger(HotkeyBinding binding) {
