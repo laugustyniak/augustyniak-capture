@@ -1606,11 +1606,7 @@ class RecordingsController extends ChangeNotifier {
           if (_dispatcherTranscriptionTried.contains(row.id)) continue;
           // `_enqueueProcessing` refuses a row whose media has not landed;
           // such a row must stay eligible for a later tick.
-          final bool local = row.segments.every(
-            (CaptureSegment s) =>
-                p.isAbsolute(s.filePath) && File(s.filePath).existsSync(),
-          );
-          if (!local) continue;
+          if (!_allSourcesLocal(row)) continue;
           _dispatcherTranscriptionTried.add(row.id);
           await retryTranscription(row.id);
         } else if (row.status == RecordingStatus.completed &&
@@ -6018,6 +6014,13 @@ class RecordingsController extends ChangeNotifier {
 
   /// Enqueues a capture that is already persisted. Never throws: a failed
   /// enqueue leaves the item `saved` on disk, so the caller must still report
+  /// Whether every segment's source file is on this device. A pulled row
+  /// can arrive before its media; processing must wait for it.
+  bool _allSourcesLocal(Recording item) => item.segments.every(
+    (CaptureSegment s) =>
+        p.isAbsolute(s.filePath) && File(s.filePath).existsSync(),
+  );
+
   /// the capture as persisted (a retry on `false` would save it twice).
   Future<void> _enqueueAfterPersist(String id) async {
     // Before the try: the push must not depend on the enqueue succeeding.
@@ -6067,11 +6070,7 @@ class RecordingsController extends ChangeNotifier {
         .firstOrNull;
     // Every segment, not only segment 0: a pulled multi-fragment row can
     // have fragment 0 downloaded while a later one is still waiting.
-    if (item != null &&
-        !item.segments.every(
-          (CaptureSegment s) =>
-              p.isAbsolute(s.filePath) && File(s.filePath).existsSync(),
-        )) {
+    if (item != null && !_allSourcesLocal(item)) {
       _logSink.log(
         'source not on this device yet — waiting for media sync',
         recordingId: id,
