@@ -861,6 +861,14 @@ class SettingsController extends ChangeNotifier {
     );
   }
 
+  /// Whether this device polls the cloud and resumes unfinished captures.
+  bool get dispatcherDevice => _settings.dispatcherDevice;
+
+  Future<void> setDispatcherDevice(bool value) async {
+    if (value == _settings.dispatcherDevice) return;
+    await _persist(_settings.copyWith(dispatcherDevice: value));
+  }
+
   /// Where captures are mirrored as markdown, or null when nothing is.
   String? get vaultPath => _settings.vaultPath;
   String get vaultFolder => _settings.vaultFolder;

@@ -26,6 +26,7 @@ class AppSettings {
     this.soulPath,
     this.prioritiesPath,
     this.primaryAgent,
+    this.dispatcherDevice = false,
     this.autoCleanup = false,
     this.autoInstruction = true,
     this.asrGlossary = '',
@@ -171,6 +172,11 @@ class AppSettings {
   /// [prioritiesPath] and never synced; the key stays out of the JSON while
   /// null, so a file that never set it is unchanged.
   final AgentKind? primaryAgent;
+
+  /// Whether this device is the one that pulls the cloud on a timer and
+  /// finishes captures other devices left unfinished (#553). Device-local and
+  /// never synced; the key stays out of the JSON while false.
+  final bool dispatcherDevice;
 
   /// Whether every finished speech or OCR capture gets a clean-up proposal
   /// (#258). Off by default — it is one more model call per capture — and
@@ -353,6 +359,7 @@ class AppSettings {
     bool clearPrioritiesPath = false,
     AgentKind? primaryAgent,
     bool clearPrimaryAgent = false,
+    bool? dispatcherDevice,
     bool? autoCleanup,
     bool? autoInstruction,
     String? asrGlossary,
@@ -429,6 +436,7 @@ class AppSettings {
       primaryAgent: clearPrimaryAgent
           ? null
           : (primaryAgent ?? this.primaryAgent),
+      dispatcherDevice: dispatcherDevice ?? this.dispatcherDevice,
       autoCleanup: autoCleanup ?? this.autoCleanup,
       autoInstruction: autoInstruction ?? this.autoInstruction,
       asrGlossary: asrGlossary ?? this.asrGlossary,
@@ -549,6 +557,7 @@ class AppSettings {
       if (soulPath != null) 'soulPath': soulPath,
       if (prioritiesPath != null) 'prioritiesPath': prioritiesPath,
       if (primaryAgent != null) 'primaryAgent': primaryAgent!.name,
+      if (dispatcherDevice) 'dispatcherDevice': true,
       if (autoCleanup) 'autoCleanup': true,
       if (!autoInstruction) 'autoInstruction': false,
       if (asrGlossary.trim().isNotEmpty) 'asrGlossary': asrGlossary,
@@ -696,6 +705,7 @@ class AppSettings {
       primaryAgent: json['primaryAgent'] is String
           ? AgentKind.fromName(json['primaryAgent'] as String)
           : null,
+      dispatcherDevice: json['dispatcherDevice'] == true,
       vaultPath: json['vaultPath'] is String
           ? json['vaultPath'] as String
           : null,
