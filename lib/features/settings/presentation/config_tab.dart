@@ -26,6 +26,7 @@ import 'backup_section.dart';
 import 'byoc_storage_section.dart';
 import 'command_section.dart';
 import 'enrichment_context_section.dart';
+import 'dispatcher_device_section.dart';
 import 'primary_agent_section.dart';
 import 'session_host_section.dart';
 import 'settings_controller.dart';
@@ -917,6 +918,8 @@ class _ConfigTabState extends State<ConfigTab> {
       CommandSection(controller: widget.controller),
       const SizedBox(height: 22),
       PrimaryAgentSection(controller: widget.controller),
+      const SizedBox(height: 22),
+      DispatcherDeviceSection(controller: widget.controller),
       const SizedBox(height: 22),
       SessionHostSection(controller: widget.controller),
       const SizedBox(height: 22),

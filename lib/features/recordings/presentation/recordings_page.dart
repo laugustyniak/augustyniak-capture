@@ -169,12 +169,18 @@ class RecordingsPage extends StatefulWidget {
     this.shortcutLinkSource = const NoopShortcutLinkSource(),
     this.syncBinding,
     this.decisionPollInterval = const Duration(seconds: 30),
+    this.dispatcherSyncInterval = const Duration(minutes: 2),
   });
 
   /// How often a desktop build drains `decisions/`; null turns the timer off.
   /// Injectable so a widget test on a Linux host does not leave a periodic
   /// timer pending.
   final Duration? decisionPollInterval;
+
+  /// How often the dispatcher device pulls the cloud and resumes unfinished
+  /// captures; null turns the timer off. Only runs where `dispatcherDevice` is
+  /// on and the platform is a desktop.
+  final Duration? dispatcherSyncInterval;
 
   /// Where the shell publishes the persisted theme so `AugustyniakCaptureApp`,
   /// which sits *above* this page, can read it. Write-only from here.
@@ -1084,6 +1090,16 @@ class _RecordingsPageState extends State<RecordingsPage>
         ),
       );
     }
+    // Last, so the first tick cannot overlap the loading steps above. The
+    // flag is read at every tick: a Config toggle needs no restart.
+    final Duration? dispatcherInterval = widget.dispatcherSyncInterval;
+    if (mounted && dispatcherInterval != null) {
+      controller.startDispatcherPoll(
+        interval: dispatcherInterval,
+        isDispatcher: () => settings.settings.dispatcherDevice,
+        isDesktop: Platform.isLinux || Platform.isMacOS || Platform.isWindows,
+      );
+    }
   }
 
   /// The distinct model/provider keys the Config tab's PRICING section
@@ -1453,6 +1469,12 @@ class _RecordingsPageState extends State<RecordingsPage>
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
       unawaited(captureDraft.flush());
+    }
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      // Push a capture still waiting out its debounce before the OS may
+      // suspend the app. The next launch pushes whatever this could not.
+      unawaited(controller.flushPendingSync());
     }
     if (state == AppLifecycleState.resumed) {
       _linuxCamera?.refreshDevices();

@@ -170,6 +170,30 @@ void main() {
     expect(tester.widget<Switch>(toggle).value, isTrue);
   });
 
+  testWidgets('the dispatcher switch is off by default and persists a change', (
+    WidgetTester tester,
+  ) async {
+    final SettingsController controller = buildSettingsController();
+    await controller.initialize();
+    await pumpConfig(
+      tester,
+      controller,
+      initialCategory: ConfigCategory.sync,
+    );
+
+    final Finder toggle = find.byKey(const ValueKey<String>('dispatcher-device'));
+    expect(toggle, findsOneWidget);
+    expect(tester.widget<Switch>(toggle).value, isFalse);
+    expect(controller.dispatcherDevice, isFalse);
+
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+
+    expect(controller.dispatcherDevice, isTrue);
+    expect(controller.settings.dispatcherDevice, isTrue);
+    expect(tester.widget<Switch>(toggle).value, isTrue);
+  });
+
   testWidgets('the clipboard retention field persists the days on submit', (
     WidgetTester tester,
   ) async {

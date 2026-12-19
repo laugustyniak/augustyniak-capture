@@ -1526,7 +1526,105 @@ class RecordingsController extends ChangeNotifier {
       await _cloudSyncInFlight;
     }
     if (_disposed) return;
-    await syncCloud();
+    try {
+      await syncCloud();
+    } catch (exception) {
+      _logSink.log('Edit sync failed: $exception', level: LogLevel.error);
+    }
+  }
+
+  Timer? _dispatcherPollTimer;
+  bool _dispatcherTickRunning = false;
+
+  /// Failed and unenriched rows the dispatcher already retried this session.
+  /// In memory only, like `_enrichmentRetries`: a restart earns another pass.
+  final Set<String> _dispatcherTranscriptionTried = <String>{};
+  final Set<String> _dispatcherEnrichmentTried = <String>{};
+
+  /// Pulls the cloud on a timer and finishes what other devices left
+  /// unfinished. Desktop only; [isDispatcher] is read at every tick so a
+  /// Config toggle takes effect without a restart.
+  void startDispatcherPoll({
+    required Duration interval,
+    required bool Function() isDispatcher,
+    required bool isDesktop,
+  }) {
+    stopDispatcherPoll();
+    if (!isDesktop || _disposed) return;
+    _dispatcherPollTimer = Timer.periodic(
+      interval,
+      (_) => unawaited(_dispatcherTick(isDispatcher)),
+    );
+  }
+
+  void stopDispatcherPoll() {
+    _dispatcherPollTimer?.cancel();
+    _dispatcherPollTimer = null;
+  }
+
+  Future<void> _dispatcherTick(bool Function() isDispatcher) async {
+    if (_disposed || !_initialized || _indexUnreadable) return;
+    if (_authGateway?.currentIdentity == null) return;
+    if (_dispatcherTickRunning) return;
+    _dispatcherTickRunning = true;
+    try {
+      if (!isDispatcher()) return;
+      await syncCloud();
+      if (_disposed) return;
+      await resumeUnfinishedOnDispatcher();
+    } catch (exception) {
+      _logSink.log('Dispatcher poll failed: $exception', level: LogLevel.error);
+    } finally {
+      _dispatcherTickRunning = false;
+    }
+  }
+
+  /// Runs a pending debounced push now (the app is leaving the foreground).
+  /// Nothing pending means nothing to do.
+  Future<void> flushPendingSync() async {
+    final Timer? pending = _editSyncTimer;
+    if (pending == null || !pending.isActive) return;
+    pending.cancel();
+    await _runEditSync();
+  }
+
+  /// Finishes work a phone could not: failed rows retried through the normal
+  /// enqueue funnel, and completed rows enrichment never reached. Last 24 h
+  /// only, once per row per session. Never touches a source file; status
+  /// changes only through [retryTranscription] / [retryEnrichment].
+  Future<void> resumeUnfinishedOnDispatcher() async {
+    if (_disposed || !_initialized || _indexUnreadable) return;
+    final DateTime cutoff = DateTime.now().subtract(const Duration(hours: 24));
+    final List<Recording> snapshot = List<Recording>.of(_recordings);
+    for (final Recording row in snapshot) {
+      if (_disposed) return;
+      if (row.createdAt.isBefore(cutoff)) continue;
+      try {
+        if (row.status == RecordingStatus.failed) {
+          if ((row.transcript ?? '').trim().isNotEmpty) continue;
+          if (row.error == 'Cancelled by user') continue;
+          if (_dispatcherTranscriptionTried.contains(row.id)) continue;
+          // `_enqueueProcessing` refuses a row whose media has not landed;
+          // such a row must stay eligible for a later tick.
+          if (!_allSourcesLocal(row)) continue;
+          _dispatcherTranscriptionTried.add(row.id);
+          await retryTranscription(row.id);
+        } else if (row.status == RecordingStatus.completed &&
+            row.category == null &&
+            (row.transcript ?? '').trim().isNotEmpty) {
+          if (_enrichmentService is DisabledEnrichmentService) continue;
+          if (_enrichingIds.contains(row.id)) continue;
+          if (!_dispatcherEnrichmentTried.add(row.id)) continue;
+          await retryEnrichment(row.id);
+        }
+      } catch (exception) {
+        _logSink.log(
+          'Dispatcher resume failed: $exception',
+          level: LogLevel.error,
+          recordingId: row.id,
+        );
+      }
+    }
   }
 
   Future<CloudSyncReport> _performCloudSync({
@@ -1924,7 +2022,12 @@ class RecordingsController extends ChangeNotifier {
     // One mutation, not two. `_update` rewrites the whole index, and a second
     // pass would also widen the window in which a delete can land between the
     // two writes.
+    bool wroteHash = false;
     await _update(id, (Recording current) {
+      wroteHash = current.segments.any(
+        (CaptureSegment each) =>
+            each.index == segmentIndex && each.contentHash == null,
+      );
       // A row that has never gained a fragment is left without a `segments`
       // key: its synthesised segment reads the row-level hash, so writing the
       // list here would cost the byte-for-byte serialisation for nothing.
@@ -1950,6 +2053,10 @@ class RecordingsController extends ChangeNotifier {
       );
     });
     _logSink.log('Source fingerprint stored.', recordingId: id);
+    // The first push can have left before the hash landed; the fingerprint is
+    // what lets the other device fetch the media. A hash that was already
+    // there (a pulled row) is not a local change.
+    if (wroteHash) _scheduleEditSync();
   }
 
   /// The fingerprint alone — no write, so a caller sweeping many rows can
@@ -2026,7 +2133,13 @@ class RecordingsController extends ChangeNotifier {
     // One mutation, mirroring `_computeContentHash`: a row that never gained a
     // fragment stays without a `segments` key, and the row-level fields are
     // written from segment 0 only.
+    bool wroteHash = false;
     await _update(id, (Recording current) {
+      wroteHash = current.segments.any(
+        (CaptureSegment each) =>
+            each.index == segment.index &&
+            (each.contentHash != hash || each.sizeBytes != sizeBytes),
+      );
       final bool isRow = segment.index == 0;
       if (!current.hasStoredSegments) {
         return isRow
@@ -2050,6 +2163,7 @@ class RecordingsController extends ChangeNotifier {
       '$sizeBytes B · fingerprint refreshed.',
       recordingId: id,
     );
+    if (wroteHash) _scheduleEditSync();
   }
 
   Future<void> startRecording({String? appendTo}) async {
@@ -3479,6 +3593,7 @@ class RecordingsController extends ChangeNotifier {
       // Critical invariant: index only after the source is verified.
       _recordings = <Recording>[saved, ..._recordings];
       await _persistAll();
+      _scheduleEditSync();
       captured = id;
       unawaited(_computeContentHash(id));
       unawaited(_gamificationController?.onCaptureCreated(_recordings.length));
@@ -3608,6 +3723,7 @@ class RecordingsController extends ChangeNotifier {
       // Critical invariant: index only after the source is verified.
       _recordings = <Recording>[saved, ..._recordings];
       await _persistAll();
+      _scheduleEditSync();
       captured = id;
       unawaited(_computeContentHash(id));
       unawaited(_gamificationController?.onCaptureCreated(_recordings.length));
@@ -3969,6 +4085,9 @@ class RecordingsController extends ChangeNotifier {
         );
       }
     }
+    // After the link loop, not right after the persist: each link is itself a
+    // user edit that schedules a push, and the merge row rides the same one.
+    _scheduleEditSync();
     final Recording? saved = _recordings.where((item) => item.id == id).firstOrNull;
     if (saved == null) return null;
     if (saved.segments.any((CaptureSegment segment) => segment.isPending)) {
@@ -5895,8 +6014,17 @@ class RecordingsController extends ChangeNotifier {
 
   /// Enqueues a capture that is already persisted. Never throws: a failed
   /// enqueue leaves the item `saved` on disk, so the caller must still report
+  /// Whether every segment's source file is on this device. A pulled row
+  /// can arrive before its media; processing must wait for it.
+  bool _allSourcesLocal(Recording item) => item.segments.every(
+    (CaptureSegment s) =>
+        p.isAbsolute(s.filePath) && File(s.filePath).existsSync(),
+  );
+
   /// the capture as persisted (a retry on `false` would save it twice).
   Future<void> _enqueueAfterPersist(String id) async {
+    // Before the try: the push must not depend on the enqueue succeeding.
+    _scheduleEditSync();
     try {
       await _enqueueProcessing(id);
     } catch (exception) {
@@ -5942,11 +6070,7 @@ class RecordingsController extends ChangeNotifier {
         .firstOrNull;
     // Every segment, not only segment 0: a pulled multi-fragment row can
     // have fragment 0 downloaded while a later one is still waiting.
-    if (item != null &&
-        !item.segments.every(
-          (CaptureSegment s) =>
-              p.isAbsolute(s.filePath) && File(s.filePath).existsSync(),
-        )) {
+    if (item != null && !_allSourcesLocal(item)) {
       _logSink.log(
         'source not on this device yet — waiting for media sync',
         recordingId: id,
@@ -7647,6 +7771,7 @@ class RecordingsController extends ChangeNotifier {
     _disposed = true; // lets an in-flight drain loop exit at the next boundary
     _timer?.cancel();
     _editSyncTimer?.cancel();
+    _dispatcherPollTimer?.cancel();
     _processingTickerTimer?.cancel();
     _processingTickerTimer = null;
     unawaited(_amplitudeSub?.cancel());
