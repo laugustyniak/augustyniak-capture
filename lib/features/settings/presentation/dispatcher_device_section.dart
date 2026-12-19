@@ -33,7 +33,10 @@ class DispatcherDeviceSection extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        Text('Dispatcher device', style: ConsoleText.fieldLabel),
+                        Text(
+                          'Dispatcher device',
+                          style: ConsoleText.fieldLabel,
+                        ),
                         const SizedBox(height: 6),
                         Text(
                           'Only this device pulls the cloud every 2 minutes '

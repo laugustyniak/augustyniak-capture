@@ -77,24 +77,27 @@ void main() {
   };
 
   group('failed rows', () {
-    test('local media is retried once; a second pass does not repeat it', () async {
-      final StubTranscription transcription = StubTranscription(fail: true);
-      final RecordingsController c = await boot(<Recording>[
-        failedAudio('f1'),
-      ], transcription: transcription);
-      final Map<String, List<int>> before = sourceBytes();
+    test(
+      'local media is retried once; a second pass does not repeat it',
+      () async {
+        final StubTranscription transcription = StubTranscription(fail: true);
+        final RecordingsController c = await boot(<Recording>[
+          failedAudio('f1'),
+        ], transcription: transcription);
+        final Map<String, List<int>> before = sourceBytes();
 
-      await resumeAndDrain(c);
-      expect(await settledCount(() => transcription.calls), 1);
+        await resumeAndDrain(c);
+        expect(await settledCount(() => transcription.calls), 1);
 
-      await resumeAndDrain(c);
-      expect(
-        await settledCount(() => transcription.calls),
-        1,
-        reason: 'attempted this session, so not again',
-      );
-      expect(sourceBytes(), before, reason: 'a source is never touched');
-    });
+        await resumeAndDrain(c);
+        expect(
+          await settledCount(() => transcription.calls),
+          1,
+          reason: 'attempted this session, so not again',
+        );
+        expect(sourceBytes(), before, reason: 'a source is never touched');
+      },
+    );
 
     test('a successful retry completes the row', () async {
       final StubTranscription transcription = StubTranscription();
@@ -134,26 +137,32 @@ void main() {
       expect(await settledCount(() => transcription.calls), 0);
     });
 
-    test('missing media is not attempted, and not marked: it is retried after the media lands', () async {
-      final StubTranscription transcription = StubTranscription();
-      final Recording row = failedAudio('f1', writeFile: false);
-      final RecordingsController c = await boot(<Recording>[
-        row,
-      ], transcription: transcription);
+    test(
+      'missing media is not attempted, and not marked: it is retried after the media lands',
+      () async {
+        final StubTranscription transcription = StubTranscription();
+        final Recording row = failedAudio('f1', writeFile: false);
+        final RecordingsController c = await boot(<Recording>[
+          row,
+        ], transcription: transcription);
 
-      await resumeAndDrain(c);
-      expect(await settledCount(() => transcription.calls), 0);
+        await resumeAndDrain(c);
+        expect(await settledCount(() => transcription.calls), 0);
 
-      File(row.filePath).writeAsStringSync('seeded words');
-      await resumeAndDrain(c);
+        File(row.filePath).writeAsStringSync('seeded words');
+        await resumeAndDrain(c);
 
-      expect(await settledCount(() => transcription.calls), 1);
-    });
+        expect(await settledCount(() => transcription.calls), 1);
+      },
+    );
   });
 
   group('rows enrichment never reached', () {
-    Recording unenriched(String id, {CaptureCategory? category, DateTime? at}) =>
-        seedRecording(dir, id, category: category, createdAt: at);
+    Recording unenriched(
+      String id, {
+      CaptureCategory? category,
+      DateTime? at,
+    }) => seedRecording(dir, id, category: category, createdAt: at);
 
     test('completed with no category is enriched once', () async {
       final CountingEnrichment enrichment = CountingEnrichment(fail: true);

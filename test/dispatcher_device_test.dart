@@ -20,7 +20,10 @@ void main() {
   group('AppSettings.dispatcherDevice', () {
     test('AC4: off by default and out of the JSON while false', () {
       expect(AppSettings.empty.dispatcherDevice, isFalse);
-      expect(AppSettings.empty.toJson().containsKey('dispatcherDevice'), isFalse);
+      expect(
+        AppSettings.empty.toJson().containsKey('dispatcherDevice'),
+        isFalse,
+      );
     });
 
     test('AC4: true round-trips', () {

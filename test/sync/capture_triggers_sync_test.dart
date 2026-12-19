@@ -109,9 +109,7 @@ void main() {
         dir: dir,
         transport: transport,
         transcription: StubTranscription(),
-        picker: FakePicker(
-          PickedMedia(file: source, mimeType: 'text/plain'),
-        ),
+        picker: FakePicker(PickedMedia(file: source, mimeType: 'text/plain')),
       );
       addTearDown(c.dispose);
       await c.initialize();
@@ -154,9 +152,7 @@ void main() {
       addTearDown(c.dispose);
       await c.initialize();
       await settleProcessing(c);
-      final int baseline = await settledCount(
-        () => recordingPushes(transport),
-      );
+      final int baseline = await settledCount(() => recordingPushes(transport));
       expect(baseline, 0, reason: 'loading the library pushes nothing');
 
       final String? merged = await c.mergeSegments(<SegmentRef>[
@@ -314,48 +310,52 @@ void main() {
   });
 
   group('R2: a fingerprint that lands later earns a second run', () {
-    test('first run finishes before the hash; the hash triggers another', () async {
-      final ProbeTransport transport = ProbeTransport();
-      final Completer<void> gate = Completer<void>();
-      final ProbeHasher hasher = ProbeHasher(gate: gate);
-      final RecordingsController c = buildSyncController(
-        dir: dir,
-        transport: transport,
-        transcription: StubTranscription(),
-        hasher: hasher,
-      );
-      addTearDown(c.dispose);
-      await c.initialize();
+    test(
+      'first run finishes before the hash; the hash triggers another',
+      () async {
+        final ProbeTransport transport = ProbeTransport();
+        final Completer<void> gate = Completer<void>();
+        final ProbeHasher hasher = ProbeHasher(gate: gate);
+        final RecordingsController c = buildSyncController(
+          dir: dir,
+          transport: transport,
+          transcription: StubTranscription(),
+          hasher: hasher,
+        );
+        addTearDown(c.dispose);
+        await c.initialize();
 
-      await c.addTextNote('hashed late');
+        await c.addTextNote('hashed late');
 
-      await waitUntil(
-        () => recordingPushes(transport) == 1 && c.lastCloudSyncReport != null,
-        reason: 'the first run never finished',
-      );
-      expect(hasher.calls, greaterThan(0));
-      expect(
-        await settledCount(() => recordingPushes(transport)),
-        1,
-        reason: 'no second run while the hash is still pending',
-      );
+        await waitUntil(
+          () =>
+              recordingPushes(transport) == 1 && c.lastCloudSyncReport != null,
+          reason: 'the first run never finished',
+        );
+        expect(hasher.calls, greaterThan(0));
+        expect(
+          await settledCount(() => recordingPushes(transport)),
+          1,
+          reason: 'no second run while the hash is still pending',
+        );
 
-      gate.complete();
+        gate.complete();
 
-      await waitUntil(
-        () => recordingPushes(transport) == 2,
-        reason: 'the landed hash never earned a second push',
-      );
-      final String lastRows = transport.pushes
-          .where(((SyncTable, List<Map<String, Object?>>) push) {
-            return push.$1 == SyncTable.recordings;
-          })
-          .last
-          .$2
-          .toString();
-      expect(lastRows, contains(ProbeHasher.value));
-      await settleProcessing(c);
-    });
+        await waitUntil(
+          () => recordingPushes(transport) == 2,
+          reason: 'the landed hash never earned a second push',
+        );
+        final String lastRows = transport.pushes
+            .where(((SyncTable, List<Map<String, Object?>>) push) {
+              return push.$1 == SyncTable.recordings;
+            })
+            .last
+            .$2
+            .toString();
+        expect(lastRows, contains(ProbeHasher.value));
+        await settleProcessing(c);
+      },
+    );
 
     test('a row pulled with its hash schedules nothing', () async {
       final ProbeTransport transport = ProbeTransport();
@@ -368,9 +368,7 @@ void main() {
       addTearDown(c.dispose);
       await c.initialize();
 
-      await c.applySyncedRecordings(<Recording>[
-        seedRecording(dir, 'pulled'),
-      ]);
+      await c.applySyncedRecordings(<Recording>[seedRecording(dir, 'pulled')]);
       await settleProcessing(c);
 
       expect(await settledCount(() => recordingPushes(transport)), 0);
@@ -497,4 +495,3 @@ void main() {
     });
   });
 }
-
