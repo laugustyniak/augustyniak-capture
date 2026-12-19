@@ -1009,6 +1009,39 @@ be noise the server never reads back.
   the timer fires, it waits that run out and starts a fresh one: the
   in-flight run took its snapshot before the edit. Best-effort like the
   launch run — a failure leaves the row for the next run.
+- A new capture schedules the same debounced run once it is persisted, so
+  another device sees it without waiting for SYNC NOW. The hook is
+  `_scheduleEditSync()` at the top of `_enqueueAfterPersist` (before its `try`,
+  so a failed enqueue still pushes) and right after `_persistAll` in
+  `captureScreenshot` and `_captureFromCamera`; `mergeSegments` schedules after
+  its original-linking loop, whose edits would otherwise cause a second run. It
+  is deliberately **not** in `_enqueueProcessing`: that funnel also serves
+  `resumeInterruptedProcessing` after a pull, RETRY and `recoverOrphans`, and a
+  push there would echo every pulled row back. `applySyncedRecordings` and the
+  startup hash backfill never schedule either.
+- Leaving the foreground (`paused`/`hidden`) calls
+  `controller.flushPendingSync()`: a pending debounce is cancelled and the run
+  starts now. iOS may still suspend before the upload ends; the next launch
+  pushes what was left.
+- A fingerprint written after the first push (`_computeContentHash`,
+  `_refreshSegmentIdentity`) schedules one more run, because the hash is what
+  lets another device fetch the media. A pulled row that already carries its
+  hash schedules nothing.
+- The dispatcher device (Config, Sync: `dispatcherDevice`, device-local, never
+  synced) runs `controller.startDispatcherPoll` from the end of
+  `RecordingsPage._bootstrap`: every `dispatcherSyncInterval` (2 min) on
+  desktop, only signed in with a readable index, it calls `syncCloud()` and
+  then `resumeUnfinishedOnDispatcher()`. The flag is read at every tick, so
+  toggling needs no restart. Resume retries failed rows with no transcript
+  (not "Cancelled by user") through `retryTranscription`, and enriches
+  completed rows whose `category` is null while enrichment is configured;
+  both only for rows created in the last 24 h and once per row per session. A
+  failed row whose media has not landed is not marked, so it is retried after
+  the media arrives. Known cost: if the phone enriched but never pushed, the
+  host may enrich the same capture a second time.
+- Phone-side completion (the transcript and enrichment a phone finishes after
+  its capture push) is still not pushed except through these triggers: the
+  hash follow-up, a later hand edit, the lifecycle flush, SYNC NOW or launch.
 - Nothing runs signed out. Nothing blocks capture.
 
 ## Failure handling
