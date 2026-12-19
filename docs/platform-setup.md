@@ -151,6 +151,22 @@ tool/deploy.sh --run    # …and launch it when the install lands
 tool/deploy.sh --android  # release APK onto every adb device, `install -r`
 ```
 
+On GNOME Wayland, install the cold-start URL bindings once, then launch the app
+and grant its single recording shortcut in the desktop portal prompt:
+
+```bash
+tool/gnome-shortcuts.sh
+tool/deploy.sh --run
+```
+
+The installer is additive and preserves existing Capture accelerators. During
+the running session only the recording entry is temporarily removed after the
+portal has returned a non-empty granted trigger. Capture then recreates the
+portal session on a short bounded backoff so GNOME has released the old grab;
+denial, conflict or an inactive final binding restores the URL entry. Normal
+shutdown restores it synchronously, and a pipe watchdog does the same if the app
+process crashes, so the same key can cold-start Capture again.
+
 **`tool/deploy-all.sh` (and the `/deploy` project command that runs it) does
 every target in turn**: this host, every attached Android device, and, from
 Linux, the Mac over ssh (`DEPLOY_MAC_HOST`, default `macbook-pro`;

@@ -79,6 +79,7 @@ import '../../sync/presentation/sync_binding_controller.dart';
 import '../../shortcuts/data/linux_hotkey_registrar.dart';
 import '../../shortcuts/data/system_hotkey_registrar.dart';
 import '../../shortcuts/data/system_window_presenter.dart';
+import '../../shortcuts/data/wayland_hotkey_registrar.dart';
 import '../../shortcuts/domain/hotkey_registrar.dart';
 import '../../shortcuts/domain/shortcut_action.dart';
 import '../../shortcuts/domain/shortcut_link_source.dart';
@@ -239,6 +240,77 @@ class RecordingsPage extends StatefulWidget {
   State<RecordingsPage> createState() => _RecordingsPageState();
 }
 
+/// Presents a hotkey-started recording above the Navigator without changing
+/// its route stack.
+///
+/// The shell's ordinary recording layer lives inside its home route. A modal
+/// sheet or compact detail route therefore paints above it. Inserting this
+/// entry into the root overlay keeps those routes alive — including their
+/// unsaved form state — while still making the live microphone state the
+/// topmost screen. The entry removes itself when the controller stops.
+class RecordingOverlayPresenter {
+  OverlayEntry? _entry;
+  RecordingsController? _controller;
+  FocusNode? _previousFocus;
+
+  void show(
+    BuildContext context, {
+    required RecordingsController controller,
+    List<Project> projects = const <Project>[],
+  }) {
+    if (_entry != null ||
+        !controller.isRecording ||
+        ModalRoute.of(context)?.isCurrent != false) {
+      return;
+    }
+    final OverlayState? overlay =
+        Navigator.maybeOf(context, rootNavigator: true)?.overlay;
+    if (overlay == null) return;
+
+    _controller = controller;
+    controller.addListener(_hideWhenStopped);
+    final OverlayEntry entry = OverlayEntry(
+      builder: (BuildContext context) => AnimatedBuilder(
+        animation: controller,
+        builder: (BuildContext context, Widget? child) => Positioned.fill(
+          child: ConsolePaletteScope(
+            builder: (BuildContext context) => Material(
+              color: Console.background,
+              child: RecordingView(
+                controller: controller,
+                projects: projects,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    _entry = entry;
+    overlay.insert(entry);
+    _previousFocus = FocusManager.instance.primaryFocus;
+    _previousFocus?.unfocus();
+  }
+
+  void _hideWhenStopped() {
+    if (_controller?.isRecording ?? false) return;
+    dismiss();
+  }
+
+  void dismiss() {
+    _controller?.removeListener(_hideWhenStopped);
+    _controller = null;
+    final OverlayEntry? entry = _entry;
+    _entry = null;
+    entry?.remove();
+    entry?.dispose();
+    final FocusNode? previousFocus = _previousFocus;
+    _previousFocus = null;
+    if (previousFocus?.context != null) previousFocus!.requestFocus();
+  }
+
+  void dispose() => dismiss();
+}
+
 class _RecordingsPageState extends State<RecordingsPage>
     with WidgetsBindingObserver {
   // Indices used in code; Timer, Projects, Logs and Config are selected only by
@@ -322,6 +394,8 @@ class _RecordingsPageState extends State<RecordingsPage>
   late final ShortcutsCoordinator shortcuts;
   late final ShortcutLinkDispatcher shortcutLinks;
   late final ClipboardWatcherService clipboardWatcher;
+  final RecordingOverlayPresenter _recordingOverlay =
+      RecordingOverlayPresenter();
 
   /// Held rather than passed straight into the coordinator: the clipboard
   /// palette drives the same window through `enterOverlay`/`exitOverlay`, and
@@ -763,13 +837,19 @@ class _RecordingsPageState extends State<RecordingsPage>
         if (!mounted) return;
         await _showQuickCapture(context);
       },
-      // The capture screen overlays whichever tab is showing, so a
-      // hotkey-started recording is visible immediately. This still runs, so
-      // that stopping leaves the user on the Queue — where the capture they
-      // just made is now sitting — rather than on Models or Config.
+      // The root overlay makes the live capture visible above a compact detail
+      // or modal without removing that route and its unsaved state. The Queue
+      // still becomes the base tab, so after Save the new capture is visible.
       revealQueue: () async {
-        if (!mounted || navigationIndex == queueIndex) return;
-        setState(() => navigationIndex = queueIndex);
+        if (!mounted) return;
+        if (navigationIndex != queueIndex) {
+          setState(() => navigationIndex = queueIndex);
+        }
+        _recordingOverlay.show(
+          context,
+          controller: controller,
+          projects: projects.projects,
+        );
       },
       // A session started from a hotkey is otherwise invisible: the dial, the
       // countdown and the alarm choice all live on one tab, and a shortcut that
@@ -779,7 +859,7 @@ class _RecordingsPageState extends State<RecordingsPage>
         if (!mounted || navigationIndex == timerIndex) return;
         setState(() => navigationIndex = timerIndex);
       },
-      registrar: _buildHotkeyRegistrar(),
+      registrar: _hotkeyRegistrar,
       windowPresenter: windowPresenter,
       logSink: logs,
     );
@@ -872,8 +952,12 @@ class _RecordingsPageState extends State<RecordingsPage>
   /// Linux gets its own registrar rather than `hotkey_manager`'s Dart layer,
   /// which resolves some keys to the wrong physical key on the way to GTK — see
   /// [LinuxHotkeyRegistrar].
+  /// Kept so bootstrap can tell the portal registrar, which may wait on a
+  /// permission dialog, from the ones that answer at once.
+  late final HotkeyRegistrar _hotkeyRegistrar = _buildHotkeyRegistrar();
+
   static HotkeyRegistrar _buildHotkeyRegistrar() {
-    if (Platform.isLinux) return LinuxHotkeyRegistrar();
+    if (Platform.isLinux) return buildLinuxHotkeyRegistrar();
     return _isDesktop
         ? const SystemHotkeyRegistrar()
         : const NoopHotkeyRegistrar();
@@ -1053,8 +1137,16 @@ class _RecordingsPageState extends State<RecordingsPage>
     // first, so the launch run sees yesterday's rejections.
     unawaited(_startTriage());
     // Explicit rather than relying on the notification `initialize` emits, so
-    // the hotkeys are guaranteed live once bootstrap returns.
-    await _applyShortcuts();
+    // the hotkeys are guaranteed live once bootstrap returns. The one
+    // exception is the Wayland portal, which may wait for a compositor
+    // permission dialog: a cold shortcut URL must still start recording as
+    // soon as the queue is loaded.
+    final Future<void> applied = _applyShortcuts();
+    if (_hotkeyRegistrar is WaylandHotkeyRegistrar) {
+      unawaited(applied);
+    } else {
+      await applied;
+    }
     // Last of the loading steps the shortcut actions depend on: a shortcut URL
     // from a cold start, or one sent while this ran, acts on a loaded queue.
     // Not awaited: a held note action resolves only when its sheet closes.
@@ -1505,6 +1597,7 @@ class _RecordingsPageState extends State<RecordingsPage>
     unawaited(shortcuts.dispose());
     clipboardWatcher.dispose();
     _linuxCamera?.dispose();
+    _recordingOverlay.dispose();
     controller.dispose();
     captureDraft.dispose();
     projects.dispose();

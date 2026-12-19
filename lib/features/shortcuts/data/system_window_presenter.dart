@@ -1,6 +1,6 @@
 import 'dart:io';
-import 'dart:ui' show Rect, Size;
 
+import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../../clipboard/data/xdotool_auto_paste.dart' show ProcessRun;
@@ -66,10 +66,15 @@ class SystemWindowPresenter implements WindowPresenter {
   SystemWindowPresenter({
     ProcessRun? run,
     WindowControls controls = const WindowManagerControls(),
+    MethodChannel nativeChannel = const MethodChannel(
+      'ai.augustyniak.capture/window',
+    ),
   }) : _run = run ?? Process.run,
-       _window = controls;
+       _window = controls,
+       _nativeChannel = nativeChannel;
 
   final ProcessRun _run;
+  final MethodChannel _nativeChannel;
   final WindowControls _window;
 
   /// What the window looked like before [enterOverlay], so [exitOverlay] can
@@ -92,6 +97,22 @@ class SystemWindowPresenter implements WindowPresenter {
 
   @override
   Future<void> present() async {
+    if (Platform.isLinux) {
+      try {
+        final String? backend = await _nativeChannel.invokeMethod<String>(
+          'presentWithActivation',
+          WindowActivation.token,
+        );
+        // GTK consumes the compositor-issued activation token on native
+        // Wayland. X11 still needs the pager-source `_NET_ACTIVE_WINDOW`
+        // request below, including in an XWayland desktop session.
+        if (backend == 'wayland') return;
+      } on MissingPluginException {
+        // A dev build with an older runner still gets the generic fallback.
+      } on PlatformException {
+        // The window plugin below remains the best available fallback.
+      }
+    }
     // Unconditional, not gated on `isMinimized()`: that check reads
     // `GDK_WINDOW_STATE_ICONIFIED` off the GDK window and was observed
     // returning false for a window the window manager had genuinely flagged
