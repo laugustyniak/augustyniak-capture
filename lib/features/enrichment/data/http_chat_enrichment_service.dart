@@ -12,6 +12,7 @@ import '../../recordings/domain/capture_category.dart';
 import '../../recordings/domain/capture_priority.dart';
 import '../../recordings/domain/commitment.dart';
 import '../../recordings/domain/connection_reasoner.dart';
+import '../../recordings/domain/proposed_action.dart';
 import '../../recordings/domain/suggested_route.dart';
 import '../domain/enrichment_context.dart';
 import '../domain/enrichment_prompt.dart';
@@ -424,6 +425,9 @@ class HttpChatEnrichmentService
     );
     final ({bool answered, SuggestedRouteKind? kind, String? reason}) route =
         _parseRoute(decoded);
+    final ProposedAction? proposedAction = ProposedAction.fromName(
+      decoded['proposedAction'],
+    );
     return EnrichmentResult(
       title: _cleanText(decoded['title'], limit: maxTitleChars),
       category: CaptureCategory.fromName(
@@ -449,6 +453,20 @@ class HttpChatEnrichmentService
       routeAnswered: route.answered,
       routeKind: route.kind,
       routeReason: route.reason,
+      // Answered only when the key holds a string; the reason and confidence
+      // mean nothing without an action, so they are dropped with it.
+      proposedActionAnswered: proposedAction != null,
+      proposedAction: proposedAction,
+      proposedActionReason: proposedAction == null
+          ? null
+          : ProposedAction.clampReason(
+              decoded['proposedActionReason'] is String
+                  ? decoded['proposedActionReason'] as String
+                  : null,
+            ),
+      proposedActionConfidence: proposedAction == null
+          ? null
+          : ProposedConfidence.tryName(decoded['proposedActionConfidence']),
       commitments: _parseCommitments(decoded),
     );
   }

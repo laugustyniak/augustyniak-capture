@@ -75,7 +75,9 @@ class EnrichmentResult {
   /// nothing and must not touch a stored suggestion.
   final bool routeAnswered;
 
-  // Stub (#468 F1 red tests): stored, not yet parsed or consulted.
+  /// What the model proposed doing with the capture, with its reason and
+  /// confidence. [proposedActionAnswered] is the three-state flag: false means
+  /// the reply said nothing usable and a stored proposal must be left alone.
   final ProposedAction? proposedAction;
   final String? proposedActionReason;
   final ProposedConfidence? proposedActionConfidence;

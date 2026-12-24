@@ -1,5 +1,6 @@
 import '../../recordings/domain/capture_category.dart';
 import '../../recordings/domain/capture_priority.dart';
+import '../../recordings/domain/proposed_action.dart';
 import '../../recordings/domain/suggested_route.dart';
 import 'enrichment_context.dart';
 
@@ -50,6 +51,17 @@ String buildEnrichmentSystemPrompt({
       '"next week" or "in 3 days", or null; "who": the other person involved, '
       'or null}. Do not compute dates from relative phrases. Use [] when '
       'there are none.',
+    )
+    ..writeln(
+      '- "proposedAction": exactly one of the values listed below, the next '
+      'step you would suggest for this capture.',
+    )
+    ..writeln(
+      '- "proposedActionReason": one sentence, max 160 characters, saying why.',
+    )
+    ..writeln(
+      '- "proposedActionConfidence": "low", "medium" or "high" — how sure you '
+      'are of "proposedAction".',
     );
   if (hasProjects) {
     buffer.writeln(
@@ -92,6 +104,16 @@ String buildEnrichmentSystemPrompt({
 
   buffer
     ..writeln()
+    ..writeln('Proposed actions (the next step for this capture):');
+
+  for (final ProposedAction action in ProposedAction.values) {
+    buffer.writeln('- "${action.name}": ${action.description}');
+  }
+
+  buffer
+    ..writeln()
+    ..writeln('If none clearly fits, use review. Do not invent a value.')
+    ..writeln()
     ..writeln(
       'Judge priority against the goals, anti-goals and priority rules in the '
       'user profile${resolved.prioritiesText == null ? '' : ' and priorities'} '
@@ -100,6 +122,11 @@ String buildEnrichmentSystemPrompt({
     );
 
   _appendContext(buffer, resolved);
+  buffer.writeln(
+    'Also include "proposedAction", "proposedActionReason" and '
+    '"proposedActionConfidence", picking "proposedAction" only from the '
+    'proposed actions listed earlier.',
+  );
   return buffer.toString();
 }
 
