@@ -6970,6 +6970,17 @@ class RecordingsController extends ChangeNotifier {
                 listOffered &&
                 chosenProject == null &&
                 offeredIds.contains(item.projectId),
+            // Overwritten whenever this run answered, kept otherwise: it is the
+            // model's latest word, not a user-owned field.
+            proposedAction: result.proposedActionAnswered
+                ? result.proposedAction
+                : null,
+            proposedActionReason: result.proposedActionAnswered
+                ? result.proposedActionReason
+                : null,
+            proposedActionConfidence: result.proposedActionAnswered
+                ? result.proposedActionConfidence
+                : null,
             // Due phrases resolve against when the capture was made, not when
             // this run happens; the user's done/dismissed answers survive.
             commitments: mergeCommitments(
@@ -7061,6 +7072,14 @@ class RecordingsController extends ChangeNotifier {
           projectId: item.projectId,
           availableRouteKinds: availableRouteKinds(item),
           modelRoute: _offeredAnswer(result, offered),
+          // This run's answer only; the stored value is history.
+          proposedAction: result.proposedActionAnswered
+              ? result.proposedAction
+              : null,
+          proposedActionConfidence: result.proposedActionAnswered
+              ? result.proposedActionConfidence
+              : null,
+          offeredRouteKinds: offered.toList(),
           preferredAgent: handoffAgents(
             item,
           ).where((HandoffAgent a) => a.isDefault).firstOrNull?.id,
