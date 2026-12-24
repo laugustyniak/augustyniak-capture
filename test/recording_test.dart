@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_category.dart';
+import 'package:augustyniak_capture/features/recordings/domain/proposed_action.dart';
 import 'package:augustyniak_capture/features/recordings/domain/recording.dart';
 import 'package:augustyniak_capture/features/recordings/domain/route_record.dart';
 
@@ -398,5 +399,196 @@ void main() {
     expect(cleared.summary, isNull);
     // Tags are not cleared by those flags — they have their own replacement.
     expect(cleared.tags, <String>['a']);
+  });
+
+  group('proposedAction', () {
+    Recording base({
+      ProposedAction? action,
+      String? reason,
+      ProposedConfidence? confidence,
+    }) => Recording(
+      id: 'pa',
+      filePath: '/tmp/pa.m4a',
+      createdAt: DateTime.utc(2026, 12, 1),
+      durationMs: 1,
+      status: RecordingStatus.completed,
+      proposedAction: action,
+      proposedActionReason: reason,
+      proposedActionConfidence: confidence,
+    );
+
+    Recording fromExtra(Map<String, dynamic> extra) =>
+        Recording.fromJson(<String, dynamic>{...base().toJson(), ...extra});
+
+    test('round-trips action, reason and confidence', () {
+      final Recording original = base(
+        action: ProposedAction.vaultNote,
+        reason: 'Durable reference material',
+        confidence: ProposedConfidence.high,
+      );
+      final Map<String, dynamic> json = original.toJson();
+      expect(json['proposedAction'], 'vaultNote');
+      expect(json['proposedActionReason'], 'Durable reference material');
+      expect(json['proposedActionConfidence'], 'high');
+      final Recording restored = Recording.fromJson(json);
+      expect(restored.proposedAction, ProposedAction.vaultNote);
+      expect(restored.proposedActionReason, 'Durable reference material');
+      expect(restored.proposedActionConfidence, ProposedConfidence.high);
+    });
+
+    test('legacy JSON reads as never proposed', () {
+      final Recording restored = Recording.fromJson(base().toJson());
+      expect(restored.proposedAction, isNull);
+      expect(restored.proposedActionReason, isNull);
+      expect(restored.proposedActionConfidence, isNull);
+    });
+
+    test('an unknown name from a newer build reads as review', () {
+      expect(
+        fromExtra(<String, dynamic>{'proposedAction': 'teleport'})
+            .proposedAction,
+        ProposedAction.review,
+      );
+    });
+
+    test('a non-string action reads as never proposed, reason dropped', () {
+      for (final Object? bad in <Object?>[5, true, null, <String>['file']]) {
+        final Recording r = fromExtra(<String, dynamic>{
+          'proposedAction': bad,
+          'proposedActionReason': 'orphan',
+          'proposedActionConfidence': 'high',
+        });
+        expect(r.proposedAction, isNull, reason: '$bad');
+        expect(r.proposedActionReason, isNull, reason: '$bad');
+        expect(r.proposedActionConfidence, isNull, reason: '$bad');
+      }
+    });
+
+    test('a long reason is clamped to 200 characters with the ellipsis', () {
+      final Recording r = fromExtra(<String, dynamic>{
+        'proposedAction': 'file',
+        'proposedActionReason': 'x' * 500,
+      });
+      expect(r.proposedActionReason, isNotNull);
+      expect(r.proposedActionReason!.length, lessThanOrEqualTo(200));
+      expect(r.proposedActionReason, endsWith('\u2026'));
+    });
+
+    test('a blank reason is dropped', () {
+      final Recording r = fromExtra(<String, dynamic>{
+        'proposedAction': 'file',
+        'proposedActionReason': '   ',
+      });
+      expect(r.proposedAction, ProposedAction.file);
+      expect(r.proposedActionReason, isNull);
+    });
+
+    test('a reason or confidence without an action is dropped', () {
+      final Recording r = fromExtra(<String, dynamic>{
+        'proposedActionReason': 'orphan',
+        'proposedActionConfidence': 'high',
+      });
+      expect(r.proposedAction, isNull);
+      expect(r.proposedActionReason, isNull);
+      expect(r.proposedActionConfidence, isNull);
+    });
+
+    test('an unknown confidence reads as null, the action stays', () {
+      final Recording r = fromExtra(<String, dynamic>{
+        'proposedAction': 'agent',
+        'proposedActionConfidence': 'certain',
+      });
+      expect(r.proposedAction, ProposedAction.agent);
+      expect(r.proposedActionConfidence, isNull);
+    });
+
+    test('copyWith: a non-null action replaces reason and confidence', () {
+      final Recording before = base(
+        action: ProposedAction.file,
+        reason: 'old',
+        confidence: ProposedConfidence.high,
+      );
+      final Recording replaced = before.copyWith(
+        proposedAction: ProposedAction.later,
+      );
+      expect(replaced.proposedAction, ProposedAction.later);
+      expect(replaced.proposedActionReason, isNull);
+      expect(replaced.proposedActionConfidence, isNull);
+      final Recording full = before.copyWith(
+        proposedAction: ProposedAction.agent,
+        proposedActionReason: 'new',
+        proposedActionConfidence: ProposedConfidence.low,
+      );
+      expect(full.proposedAction, ProposedAction.agent);
+      expect(full.proposedActionReason, 'new');
+      expect(full.proposedActionConfidence, ProposedConfidence.low);
+    });
+
+    test('copyWith without an action keeps all three', () {
+      final Recording before = base(
+        action: ProposedAction.file,
+        reason: 'why',
+        confidence: ProposedConfidence.medium,
+      );
+      final Recording after = before.copyWith(title: 't');
+      expect(after.proposedAction, ProposedAction.file);
+      expect(after.proposedActionReason, 'why');
+      expect(after.proposedActionConfidence, ProposedConfidence.medium);
+    });
+
+    test('copyWith clearProposedAction wipes all three', () {
+      final Recording cleared = base(
+        action: ProposedAction.file,
+        reason: 'why',
+        confidence: ProposedConfidence.medium,
+      ).copyWith(clearProposedAction: true);
+      expect(cleared.proposedAction, isNull);
+      expect(cleared.proposedActionReason, isNull);
+      expect(cleared.proposedActionConfidence, isNull);
+    });
+
+    test('a resulting null action drops reason and confidence', () {
+      final Recording r = base().copyWith(
+        proposedActionReason: 'orphan',
+        proposedActionConfidence: ProposedConfidence.high,
+      );
+      expect(r.proposedAction, isNull);
+      expect(r.proposedActionReason, isNull);
+      expect(r.proposedActionConfidence, isNull);
+      final Map<String, dynamic> json = r.toJson();
+      expect(json.containsKey('proposedActionReason'), isFalse);
+      expect(json.containsKey('proposedActionConfidence'), isFalse);
+    });
+
+    test('absent keys keep toJson byte-identical', () {
+      final Map<String, dynamic> json = base().toJson();
+      expect(json.containsKey('proposedAction'), isFalse);
+      expect(json.containsKey('proposedActionReason'), isFalse);
+      expect(json.containsKey('proposedActionConfidence'), isFalse);
+      expect(Recording.fromJson(json).toJson(), json);
+    });
+
+    test('fromJson(toJson()) is idempotent at the 200 bound', () {
+      for (final int length in <int>[199, 200, 201, 500]) {
+        final Recording once = fromExtra(<String, dynamic>{
+          'proposedAction': 'file',
+          'proposedActionReason': 'y' * length,
+        });
+        final Recording twice = Recording.fromJson(once.toJson());
+        expect(
+          twice.proposedActionReason,
+          once.proposedActionReason,
+          reason: '$length',
+        );
+        expect(twice.toJson(), once.toJson(), reason: '$length');
+      }
+      expect(
+        fromExtra(<String, dynamic>{
+          'proposedAction': 'file',
+          'proposedActionReason': 'y' * 200,
+        }).proposedActionReason,
+        'y' * 200,
+      );
+    });
   });
 }

@@ -1,4 +1,5 @@
 import '../../recordings/domain/capture_category.dart';
+import '../../recordings/domain/proposed_action.dart';
 import '../../recordings/domain/suggested_route.dart';
 
 /// Everything a [CapturePolicy] may look at, and nothing else — so a decision
@@ -10,6 +11,9 @@ class CaptureFacts {
     required this.availableRouteKinds,
     required this.modelRoute,
     this.preferredAgent,
+    this.proposedAction,
+    this.proposedActionConfidence,
+    this.offeredRouteKinds,
   });
 
   /// Null while enrichment has never classified the capture.
@@ -26,6 +30,11 @@ class CaptureFacts {
 
   /// The id of the agent the handoff would default to, or null when none is.
   final String? preferredAgent;
+
+  // Stub (#468 F1 red tests): stored, not yet serialised or consulted.
+  final ProposedAction? proposedAction;
+  final ProposedConfidence? proposedActionConfidence;
+  final List<SuggestedRouteKind>? offeredRouteKinds;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
     'category': ?category?.name,

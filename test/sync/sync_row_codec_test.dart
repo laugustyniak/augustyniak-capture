@@ -6,6 +6,7 @@ import 'package:augustyniak_capture/features/recordings/domain/agent_artifact.da
 import 'package:augustyniak_capture/features/recordings/domain/capture_category.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_segment.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_type.dart';
+import 'package:augustyniak_capture/features/recordings/domain/proposed_action.dart';
 import 'package:augustyniak_capture/features/recordings/domain/recording.dart';
 import 'package:augustyniak_capture/features/recordings/domain/recording_revision.dart';
 import 'package:augustyniak_capture/features/sync/domain/sync_row_codec.dart';
@@ -615,6 +616,49 @@ void main() {
       };
       expect(SyncRowCodec.revisionFromRow(row), isNotNull);
       expect(SyncRowCodec.revisionFromRow(<String, Object?>{...row, 'encrypted_payload': sealed}), isNull);
+    });
+  });
+
+  group('proposedAction', () {
+    test('round-trips through the row payload', () {
+      final Recording proposed = Recording.fromJson(<String, dynamic>{
+        ..._recording().toJson(),
+        'proposedAction': 'agent',
+        'proposedActionReason': 'Needs a coding agent',
+        'proposedActionConfidence': 'high',
+      });
+      final Map<String, Object?> row = SyncRowCodec.recording(proposed);
+      final String payload = jsonEncode(row['payload']);
+      expect(payload, contains('proposedAction'));
+      final Recording back = SyncRowCodec.recordingFromRow(row)!;
+      expect(back.proposedAction, ProposedAction.agent);
+      expect(back.proposedActionReason, 'Needs a coding agent');
+      expect(back.proposedActionConfidence, ProposedConfidence.high);
+    });
+
+    test('absent keeps the payload byte-identical', () {
+      final Recording plain = _recording();
+      final String payload = jsonEncode(SyncRowCodec.recording(plain)['payload']);
+      expect(payload, isNot(contains('proposedAction')));
+      final Recording back = SyncRowCodec.recordingFromRow(
+        SyncRowCodec.recording(plain),
+      )!;
+      expect(
+        jsonEncode(SyncRowCodec.recording(back)['payload']),
+        payload,
+      );
+    });
+
+    test('an unknown name from a newer row reads as review', () {
+      final Map<String, Object?> row = SyncRowCodec.recording(_recording());
+      final Map<String, dynamic> payload = Map<String, dynamic>.from(
+        row['payload']! as Map,
+      )..['proposedAction'] = 'teleport';
+      final Recording back = SyncRowCodec.recordingFromRow(<String, Object?>{
+        ...row,
+        'payload': payload,
+      })!;
+      expect(back.proposedAction, ProposedAction.review);
     });
   });
 }

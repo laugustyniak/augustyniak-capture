@@ -17,6 +17,7 @@ import 'package:augustyniak_capture/features/recordings/data/recordings_reposito
 import 'package:augustyniak_capture/features/recordings/domain/agent_artifact.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_segment.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_type.dart';
+import 'package:augustyniak_capture/features/recordings/domain/proposed_action.dart';
 import 'package:augustyniak_capture/features/recordings/domain/suggested_route.dart';
 import 'package:augustyniak_capture/features/recordings/domain/recording.dart';
 
@@ -1035,6 +1036,46 @@ void main() {
     expect(row('b').suggestedRoute, dismissed.suggestedRoute);
     expect(row('b').suggestedRoute!.auto, isFalse);
     expect(row('c').suggestedRoute, isNull);
+  });
+
+  group('proposedAction', () {
+    test('the three fields survive an export and an import', () async {
+      // The hash is of the real bytes `seed` writes, so the import verifies
+      // the member instead of reporting it unverified.
+      final String hash = sha256.convert(utf8.encode('audio-a')).toString();
+      final Recording proposed = Recording.fromJson(<String, dynamic>{
+        ...capture('a', contentHash: hash).toJson(),
+        'proposedAction': 'agent',
+        'proposedActionReason': 'Needs a coding agent',
+        'proposedActionConfidence': 'high',
+      });
+      final Recording plain = capture(
+        'b',
+        contentHash: sha256.convert(utf8.encode('audio-b')).toString(),
+      );
+      await seed(source, <Recording>[proposed, plain]);
+      // Guard the fixture itself: the source row must carry the fields.
+      final List<Recording> sourceRows = await repositoryFor(source).loadAll();
+      expect(
+        sourceRows.firstWhere((Recording r) => r.id == 'a').proposedAction,
+        ProposedAction.agent,
+      );
+
+      await archiveFor(source).exportTo(zipPath());
+      final RestoreSummary restored = await archiveFor(
+        target,
+      ).importFrom(zipPath());
+      expect(restored.added, 2);
+      expect(restored.unverifiedFiles, 0);
+
+      final List<Recording> rows = await repositoryFor(target).loadAll();
+      final Recording a = rows.firstWhere((Recording r) => r.id == 'a');
+      expect(a.proposedAction, ProposedAction.agent);
+      expect(a.proposedActionReason, 'Needs a coding agent');
+      expect(a.proposedActionConfidence, ProposedConfidence.high);
+      final Recording b = rows.firstWhere((Recording r) => r.id == 'b');
+      expect(b.proposedAction, isNull);
+    });
   });
 
   test('ruleId and route decision survive an archive round trip', () async {

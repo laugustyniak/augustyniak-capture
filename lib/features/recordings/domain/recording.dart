@@ -6,6 +6,7 @@ import 'commitment.dart';
 import 'capture_priority.dart';
 import 'capture_segment.dart';
 import 'capture_type.dart';
+import 'proposed_action.dart';
 import 'route_record.dart';
 import 'suggested_route.dart';
 import 'recording_tag.dart';
@@ -52,6 +53,9 @@ class Recording {
     this.projectId,
     this.projectAuto = false,
     this.suggestedRoute,
+    this.proposedAction,
+    this.proposedActionReason,
+    this.proposedActionConfidence,
     this.commitments,
     this.error,
     this.isProcessedByUser = false,
@@ -184,6 +188,11 @@ class Recording {
   /// it on the desk. Only a model-written ([SuggestedRoute.auto]) value may be
   /// replaced by a later run, and none is written once the item has a route.
   final SuggestedRoute? suggestedRoute;
+
+  // Stub (#468 F1 red tests): stored, not yet serialised.
+  final ProposedAction? proposedAction;
+  final String? proposedActionReason;
+  final ProposedConfidence? proposedActionConfidence;
 
   /// Promises found in the capture (#251). **Null and empty are different
   /// facts**: null means enrichment never extracted any — it never ran, or the
@@ -346,6 +355,10 @@ class Recording {
     bool? projectAuto,
     SuggestedRoute? suggestedRoute,
     bool clearSuggestedRoute = false,
+    ProposedAction? proposedAction,
+    String? proposedActionReason,
+    ProposedConfidence? proposedActionConfidence,
+    bool clearProposedAction = false,
     List<Commitment>? commitments,
     String? error,
     bool clearError = false,
@@ -392,6 +405,9 @@ class Recording {
       suggestedRoute: clearSuggestedRoute
           ? null
           : (suggestedRoute ?? this.suggestedRoute),
+      proposedAction: this.proposedAction,
+      proposedActionReason: this.proposedActionReason,
+      proposedActionConfidence: this.proposedActionConfidence,
       commitments: commitments ?? this.commitments,
       error: clearError ? null : (error ?? this.error),
       isProcessedByUser: isProcessedByUser ?? this.isProcessedByUser,

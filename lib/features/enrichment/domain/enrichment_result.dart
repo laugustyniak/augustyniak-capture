@@ -1,6 +1,7 @@
 import '../../recordings/domain/capture_category.dart';
 import '../../recordings/domain/capture_priority.dart';
 import '../../recordings/domain/commitment.dart';
+import '../../recordings/domain/proposed_action.dart';
 import '../../recordings/domain/suggested_route.dart';
 
 /// What the enrichment model returned, after validation.
@@ -22,9 +23,14 @@ class EnrichmentResult {
     this.routeKind,
     this.routeReason,
     bool? routeAnswered,
+    this.proposedAction,
+    this.proposedActionReason,
+    this.proposedActionConfidence,
+    bool? proposedActionAnswered,
     this.commitments,
   }) : projectAnswered = projectAnswered ?? projectId != null,
-       routeAnswered = routeAnswered ?? routeKind != null;
+       routeAnswered = routeAnswered ?? routeKind != null,
+       proposedActionAnswered = proposedActionAnswered ?? proposedAction != null;
 
   /// Null when the model returned nothing usable. The caller then leaves the
   /// item's existing title alone.
@@ -68,6 +74,12 @@ class EnrichmentResult {
   /// explicit null (meaning none). A missing key or an invented kind says
   /// nothing and must not touch a stored suggestion.
   final bool routeAnswered;
+
+  // Stub (#468 F1 red tests): stored, not yet parsed or consulted.
+  final ProposedAction? proposedAction;
+  final String? proposedActionReason;
+  final ProposedConfidence? proposedActionConfidence;
+  final bool proposedActionAnswered;
 
   /// Promises the model found, with their due phrases still unresolved — the
   /// caller resolves them against the capture's `createdAt`. Null when the
