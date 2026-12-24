@@ -107,7 +107,9 @@ String buildEnrichmentSystemPrompt({
     ..writeln('Proposed actions (the next step for this capture):');
 
   for (final ProposedAction action in ProposedAction.values) {
-    buffer.writeln('- "${action.name}": ${action.description}');
+    // Unquoted on purpose: the route list's `- "file":` shape stays unique to
+    // the route list, which tests and the model both key on.
+    buffer.writeln('- ${action.name}: ${action.description}');
   }
 
   buffer
