@@ -31,9 +31,12 @@ class CaptureFacts {
   /// The id of the agent the handoff would default to, or null when none is.
   final String? preferredAgent;
 
-  // Stub (#468 F1 red tests): stored, not yet serialised or consulted.
+  /// What the model proposed **in this run**; null when it did not answer. The
+  /// value stored on the capture is history and is never passed here.
   final ProposedAction? proposedAction;
   final ProposedConfidence? proposedActionConfidence;
+
+  /// The route kinds this run's request offered the model; null when unknown.
   final List<SuggestedRouteKind>? offeredRouteKinds;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
@@ -44,5 +47,13 @@ class CaptureFacts {
     ],
     'modelRoute': ?modelRoute?.name,
     'preferredAgent': ?preferredAgent,
+    // Omitted while null, so a decision line written before these facts existed
+    // stays byte-identical.
+    'proposedAction': ?proposedAction?.name,
+    'proposedActionConfidence': ?proposedActionConfidence?.name,
+    if (offeredRouteKinds != null)
+      'offeredRouteKinds': <String>[
+        for (final SuggestedRouteKind kind in offeredRouteKinds!) kind.name,
+      ],
   };
 }
