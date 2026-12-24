@@ -459,11 +459,7 @@ class HttpChatEnrichmentService
       proposedAction: proposedAction,
       proposedActionReason: proposedAction == null
           ? null
-          : ProposedAction.clampReason(
-              decoded['proposedActionReason'] is String
-                  ? decoded['proposedActionReason'] as String
-                  : null,
-            ),
+          : ProposedAction.clampReason(decoded['proposedActionReason']),
       proposedActionConfidence: proposedAction == null
           ? null
           : ProposedConfidence.tryName(decoded['proposedActionConfidence']),

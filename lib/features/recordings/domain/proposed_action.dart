@@ -32,11 +32,12 @@ enum ProposedAction {
   }
 
   /// The one clamp the parser and `fromJson` share, so a stored reason survives
-  /// a reload unchanged. Trimmed, blank -> null, at most [maxReasonChars]
+  /// a reload unchanged. Non-string or blank -> null, trimmed, at most [maxReasonChars]
   /// characters counting the ellipsis.
-  static String? clampReason(String? reason) {
-    final String? trimmed = reason?.trim();
-    if (trimmed == null || trimmed.isEmpty) return null;
+  static String? clampReason(Object? reason) {
+    if (reason is! String) return null;
+    final String trimmed = reason.trim();
+    if (trimmed.isEmpty) return null;
     if (trimmed.length <= maxReasonChars) return trimmed;
     return '${trimmed.substring(0, maxReasonChars - 1)}\u2026';
   }

@@ -495,6 +495,9 @@ class Recording {
   };
 
   factory Recording.fromJson(Map<String, dynamic> json) {
+    final ProposedAction? proposedAction = ProposedAction.fromName(
+      json['proposedAction'],
+    );
     return Recording(
       id: json['id'] as String,
       filePath: json['filePath'] as String,
@@ -556,17 +559,11 @@ class Recording {
       suggestedRoute: SuggestedRoute.fromJson(json['suggestedRoute']),
       // Absent on every row written before proposals existed. A reason or
       // confidence with no action is an orphan and is dropped.
-      proposedAction: ProposedAction.fromName(json['proposedAction']),
-      proposedActionReason:
-          ProposedAction.fromName(json['proposedAction']) == null
+      proposedAction: proposedAction,
+      proposedActionReason: proposedAction == null
           ? null
-          : ProposedAction.clampReason(
-              json['proposedActionReason'] is String
-                  ? json['proposedActionReason'] as String
-                  : null,
-            ),
-      proposedActionConfidence:
-          ProposedAction.fromName(json['proposedAction']) == null
+          : ProposedAction.clampReason(json['proposedActionReason']),
+      proposedActionConfidence: proposedAction == null
           ? null
           : ProposedConfidence.tryName(json['proposedActionConfidence']),
       // Absent on every row written before commitments existed, and on every
