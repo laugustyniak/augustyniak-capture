@@ -189,7 +189,9 @@ class Recording {
   /// replaced by a later run, and none is written once the item has a route.
   final SuggestedRoute? suggestedRoute;
 
-  // Stub (#468 F1 red tests): stored, not yet serialised.
+  /// The next step the model proposed. Null means never proposed; [review]
+  /// means it looked and found nothing that fits. The reason and confidence
+  /// exist only alongside an action.
   final ProposedAction? proposedAction;
   final String? proposedActionReason;
   final ProposedConfidence? proposedActionConfidence;
@@ -375,6 +377,9 @@ class Recording {
     String? mergedInto,
     List<CaptureSegment>? segments,
   }) {
+    final ProposedAction? nextAction = clearProposedAction
+        ? null
+        : (proposedAction ?? this.proposedAction);
     return Recording(
       id: id,
       filePath: filePath,
@@ -405,9 +410,19 @@ class Recording {
       suggestedRoute: clearSuggestedRoute
           ? null
           : (suggestedRoute ?? this.suggestedRoute),
-      proposedAction: this.proposedAction,
-      proposedActionReason: this.proposedActionReason,
-      proposedActionConfidence: this.proposedActionConfidence,
+      // A new action replaces its reason and confidence outright (null
+      // included): they describe that answer, not the previous one.
+      proposedAction: nextAction,
+      proposedActionReason: nextAction == null
+          ? null
+          : (proposedAction != null
+                ? proposedActionReason
+                : (proposedActionReason ?? this.proposedActionReason)),
+      proposedActionConfidence: nextAction == null
+          ? null
+          : (proposedAction != null
+                ? proposedActionConfidence
+                : (proposedActionConfidence ?? this.proposedActionConfidence)),
       commitments: commitments ?? this.commitments,
       error: clearError ? null : (error ?? this.error),
       isProcessedByUser: isProcessedByUser ?? this.isProcessedByUser,
@@ -452,6 +467,15 @@ class Recording {
     if (projectAuto) 'projectAuto': true,
     // Omitted while null: "never proposed" is a different fact from `none`.
     if (suggestedRoute != null) 'suggestedRoute': suggestedRoute!.toJson(),
+    // Omitted while null, so a row never proposed serialises as it always did;
+    // reason and confidence only ever ride with an action.
+    if (proposedAction != null) ...<String, dynamic>{
+      'proposedAction': proposedAction!.name,
+      if (proposedActionReason != null)
+        'proposedActionReason': proposedActionReason,
+      if (proposedActionConfidence != null)
+        'proposedActionConfidence': proposedActionConfidence!.name,
+    },
     // Omitted while null: "never extracted" is a different fact from `[]`.
     if (commitments != null)
       'commitments': commitments!.map((Commitment c) => c.toJson()).toList(),
@@ -530,6 +554,21 @@ class Recording {
       // moves a project it did not stamp.
       projectAuto: json['projectAuto'] == true,
       suggestedRoute: SuggestedRoute.fromJson(json['suggestedRoute']),
+      // Absent on every row written before proposals existed. A reason or
+      // confidence with no action is an orphan and is dropped.
+      proposedAction: ProposedAction.fromName(json['proposedAction']),
+      proposedActionReason:
+          ProposedAction.fromName(json['proposedAction']) == null
+          ? null
+          : ProposedAction.clampReason(
+              json['proposedActionReason'] is String
+                  ? json['proposedActionReason'] as String
+                  : null,
+            ),
+      proposedActionConfidence:
+          ProposedAction.fromName(json['proposedAction']) == null
+          ? null
+          : ProposedConfidence.tryName(json['proposedActionConfidence']),
       // Absent on every row written before commitments existed, and on every
       // row enrichment never extracted them for. Unreadable entries are
       // dropped one at a time, like `routes`.
