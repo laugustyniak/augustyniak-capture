@@ -29,3 +29,16 @@ Desktop-only, system-wide hotkeys, the two registrar seams behind them, and the 
 - `main.dart` calls `windowManager.ensureInitialized()` and `hotKeyManager.unregisterAll()` on desktop before `runApp` — the latter clears registrations a hot restart would otherwise leave firing into a dead isolate.
 - `SystemHotkeyRegistrar` (Windows/macOS) relies on `hotKeyManager.register` **throwing** on refusal, which the plugin does not document, so on those platforms `rejected` remains unverified — check the Config tab rather than trusting an empty rejection list. The macOS half was dead code until `macos/` was checked in and is now genuinely reachable; the Windows half still has no target in the repo.
 - Layering note: `hotkey_binding.dart` imports `package:flutter/services.dart` for `PhysicalKeyboardKey`/`LogicalKeyboardKey`. These are pure key-identity constants, not a platform channel, so the domain layer stays test-friendly and the `ClipboardSink` layering rule in `CLAUDE.md` is not violated in spirit — but it is the one place `domain/` touches `services.dart`.
+
+## Scripted check on GNOME Wayland
+
+`xdotool` cannot see or press into a native Wayland window, so the window rules above (`toggleRecording` raises after a start, never on a stop) cannot be checked with it on GNOME Wayland. `tool/wayland-e2e.py` drives the installed app through two interfaces GNOME offers instead:
+
+- `key <combo>` (for example `ctrl+alt+r`, `super+h`) injects a chord through the Mutter RemoteDesktop session API. The press passes through the compositor's own grab, so a GlobalShortcuts portal binding fires as it does for a physical key, and `Activated` carries an `activation_token`. That makes it a test of the real foreground handoff, not of a code path beside it.
+- `screenshot <file>` saves the screen through the Screenshot portal, non-interactive; a host app gets no dialog.
+- `shortcut-scenario [dir]` runs the #498 check: it raises Capture with `gtk-launch` (which hands it the focus), minimizes it, presses `Ctrl+Alt+R`, minimizes again and presses `Ctrl+Alt+R` once more. It saves one screenshot per step and prints what each one should show; it does not judge them itself, so read them.
+
+Run it from the installed build (`tool/deploy.sh`), never from `flutter run` in a terminal: the portal attributes a terminal-launched app's grants to the terminal (#558). Its limits are real:
+
+- every key goes to whichever window has focus, so do not type elsewhere while it runs;
+- the scenario records a real capture into the library the app runs against, and syncs it if signed in. Delete it from the queue afterwards. Until #560 adds a separate data directory, there is no way around this.
