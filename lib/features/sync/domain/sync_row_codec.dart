@@ -115,6 +115,14 @@ class SyncRowCodec {
       // Derived like the rank, and its ownership (a dismissal) must follow it.
       if (json.containsKey('suggestedRoute'))
         'suggestedRoute': json['suggestedRoute'],
+      // Derived like the route; fromJson drops the reason and confidence when
+      // the action is missing, so the three travel as they are.
+      if (json.containsKey('proposedAction'))
+        'proposedAction': json['proposedAction'],
+      if (json.containsKey('proposedActionReason'))
+        'proposedActionReason': json['proposedActionReason'],
+      if (json.containsKey('proposedActionConfidence'))
+        'proposedActionConfidence': json['proposedActionConfidence'],
       // A proposal rides `payload` like the rank: it is derived, but accepting
       // it on another device is the point of syncing it. It is never put in
       // the `transcript` column.
@@ -223,6 +231,9 @@ class SyncRowCodec {
       'priorityBasis': payload['priorityBasis'],
       'projectAuto': payload['projectAuto'],
       'suggestedRoute': payload['suggestedRoute'],
+      'proposedAction': payload['proposedAction'],
+      'proposedActionReason': payload['proposedActionReason'],
+      'proposedActionConfidence': payload['proposedActionConfidence'],
       'cleanup': payload['cleanup'],
       'instruction': payload['instruction'],
       'isMerged': payload['isMerged'] ?? local?.isMerged,
