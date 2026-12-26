@@ -6,6 +6,7 @@ import 'commitment.dart';
 import 'capture_priority.dart';
 import 'capture_segment.dart';
 import 'capture_type.dart';
+import 'proposed_action.dart';
 import 'route_record.dart';
 import 'suggested_route.dart';
 import 'recording_tag.dart';
@@ -52,6 +53,9 @@ class Recording {
     this.projectId,
     this.projectAuto = false,
     this.suggestedRoute,
+    this.proposedAction,
+    this.proposedActionReason,
+    this.proposedActionConfidence,
     this.commitments,
     this.error,
     this.isProcessedByUser = false,
@@ -184,6 +188,13 @@ class Recording {
   /// it on the desk. Only a model-written ([SuggestedRoute.auto]) value may be
   /// replaced by a later run, and none is written once the item has a route.
   final SuggestedRoute? suggestedRoute;
+
+  /// The next step the model proposed. Null means never proposed; [review]
+  /// means it looked and found nothing that fits. The reason and confidence
+  /// exist only alongside an action.
+  final ProposedAction? proposedAction;
+  final String? proposedActionReason;
+  final ProposedConfidence? proposedActionConfidence;
 
   /// Promises found in the capture (#251). **Null and empty are different
   /// facts**: null means enrichment never extracted any — it never ran, or the
@@ -346,6 +357,10 @@ class Recording {
     bool? projectAuto,
     SuggestedRoute? suggestedRoute,
     bool clearSuggestedRoute = false,
+    ProposedAction? proposedAction,
+    String? proposedActionReason,
+    ProposedConfidence? proposedActionConfidence,
+    bool clearProposedAction = false,
     List<Commitment>? commitments,
     String? error,
     bool clearError = false,
@@ -362,6 +377,9 @@ class Recording {
     String? mergedInto,
     List<CaptureSegment>? segments,
   }) {
+    final ProposedAction? nextAction = clearProposedAction
+        ? null
+        : (proposedAction ?? this.proposedAction);
     return Recording(
       id: id,
       filePath: filePath,
@@ -392,6 +410,19 @@ class Recording {
       suggestedRoute: clearSuggestedRoute
           ? null
           : (suggestedRoute ?? this.suggestedRoute),
+      // A new action replaces its reason and confidence outright (null
+      // included): they describe that answer, not the previous one.
+      proposedAction: nextAction,
+      proposedActionReason: nextAction == null
+          ? null
+          : (proposedAction != null
+                ? proposedActionReason
+                : (proposedActionReason ?? this.proposedActionReason)),
+      proposedActionConfidence: nextAction == null
+          ? null
+          : (proposedAction != null
+                ? proposedActionConfidence
+                : (proposedActionConfidence ?? this.proposedActionConfidence)),
       commitments: commitments ?? this.commitments,
       error: clearError ? null : (error ?? this.error),
       isProcessedByUser: isProcessedByUser ?? this.isProcessedByUser,
@@ -436,6 +467,15 @@ class Recording {
     if (projectAuto) 'projectAuto': true,
     // Omitted while null: "never proposed" is a different fact from `none`.
     if (suggestedRoute != null) 'suggestedRoute': suggestedRoute!.toJson(),
+    // Omitted while null, so a row never proposed serialises as it always did;
+    // reason and confidence only ever ride with an action.
+    if (proposedAction != null) ...<String, dynamic>{
+      'proposedAction': proposedAction!.name,
+      if (proposedActionReason != null)
+        'proposedActionReason': proposedActionReason,
+      if (proposedActionConfidence != null)
+        'proposedActionConfidence': proposedActionConfidence!.name,
+    },
     // Omitted while null: "never extracted" is a different fact from `[]`.
     if (commitments != null)
       'commitments': commitments!.map((Commitment c) => c.toJson()).toList(),
@@ -455,6 +495,9 @@ class Recording {
   };
 
   factory Recording.fromJson(Map<String, dynamic> json) {
+    final ProposedAction? proposedAction = ProposedAction.fromName(
+      json['proposedAction'],
+    );
     return Recording(
       id: json['id'] as String,
       filePath: json['filePath'] as String,
@@ -514,6 +557,15 @@ class Recording {
       // moves a project it did not stamp.
       projectAuto: json['projectAuto'] == true,
       suggestedRoute: SuggestedRoute.fromJson(json['suggestedRoute']),
+      // Absent on every row written before proposals existed. A reason or
+      // confidence with no action is an orphan and is dropped.
+      proposedAction: proposedAction,
+      proposedActionReason: proposedAction == null
+          ? null
+          : ProposedAction.clampReason(json['proposedActionReason']),
+      proposedActionConfidence: proposedAction == null
+          ? null
+          : ProposedConfidence.tryName(json['proposedActionConfidence']),
       // Absent on every row written before commitments existed, and on every
       // row enrichment never extracted them for. Unreadable entries are
       // dropped one at a time, like `routes`.

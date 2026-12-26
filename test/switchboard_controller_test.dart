@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:audioplayers/audioplayers.dart';
+import 'package:augustyniak_capture/features/enrichment/data/http_chat_enrichment_service.dart';
 import 'package:augustyniak_capture/features/enrichment/domain/enrichment_context.dart';
 import 'package:augustyniak_capture/features/enrichment/domain/enrichment_result.dart';
 import 'package:augustyniak_capture/features/enrichment/domain/priorities_note.dart';
@@ -19,6 +21,7 @@ import 'package:augustyniak_capture/features/recordings/presentation/recordings_
 import 'package:augustyniak_capture/features/transcription/data/transcription_service.dart';
 import 'package:augustyniak_capture/features/recordings/domain/agent_handoff.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_router.dart';
+import 'package:augustyniak_capture/features/recordings/domain/proposed_action.dart';
 import 'package:augustyniak_capture/features/recordings/domain/route_record.dart';
 import 'package:augustyniak_capture/features/recordings/domain/suggested_route.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_category.dart';
@@ -142,6 +145,18 @@ class _Router implements CaptureRouter {
   );
 }
 
+/// A router that also counts what it was asked to deliver, so a shadow-mode
+/// test can prove nothing was launched.
+class _CountingRouter extends _Router {
+  _CountingRouter(super.kinds);
+  int routed = 0;
+  @override
+  Future<RouteRecord> route(RoutedCapture capture) {
+    routed++;
+    return super.route(capture);
+  }
+}
+
 class _Agents implements AgentHandoff {
   _Agents(this.projects);
   final Set<String?> projects;
@@ -162,8 +177,14 @@ class _Agents implements AgentHandoff {
   Future<void> attach(String sessionName) async {}
   @override
   String promptFor(RoutedCapture capture) => '';
+  int handoffs = 0;
   @override
-  Future<AgentHandoffResult> handoff(AgentHandoffRequest request) async =>
+  Future<AgentHandoffResult> handoff(AgentHandoffRequest request) async {
+    handoffs++;
+    return _handoffResult();
+  }
+
+  AgentHandoffResult _handoffResult() =>
       AgentHandoffResult(
         record: RouteRecord(
           at: DateTime.utc(2026, 11, 23),
@@ -182,6 +203,9 @@ Recording _row({
   bool auto = false,
   bool noProject = false,
   String projectId = 'a',
+  ProposedAction? proposedAction,
+  String? proposedActionReason,
+  ProposedConfidence? proposedActionConfidence,
 }) => Recording(
   id: 'rec-1',
   filePath: '/tmp/rec-1.m4a',
@@ -195,6 +219,9 @@ Recording _row({
   projectId: noProject ? null : projectId,
   projectAuto: auto,
   suggestedRoute: suggestion,
+  proposedAction: proposedAction,
+  proposedActionReason: proposedActionReason,
+  proposedActionConfidence: proposedActionConfidence,
 );
 
 class _Policy implements CapturePolicy {
@@ -298,6 +325,7 @@ void main() {
     _Router? router,
     _Enrichment? enrichment,
     EnrichmentContextSource? contextSource,
+    _Agents? agents,
   }) async {
     note = File(p.join(dir.path, 'rec-1.txt'))..writeAsStringSync('hello');
     repo.saved = <Recording>[
@@ -323,7 +351,7 @@ void main() {
             'a': RouteKind.command,
             'b': RouteKind.file,
           }),
-      agentHandoff: _Agents(<String?>{'a'}),
+      agentHandoff: agents ?? _Agents(<String?>{'a'}),
       processorRegistry: ProcessorRegistry(<CaptureType, Processor>{
         CaptureType.text: const _Echo(),
       }),
@@ -644,6 +672,282 @@ void main() {
         'auto': true,
       });
       expect(log.rows, isEmpty);
+    });
+  });
+
+  group('proposedAction', () {
+    final RuleTableCapturePolicy production = RuleTableCapturePolicy(
+      commandCategories: <CaptureCategory>{CaptureCategory.agentTask},
+    );
+
+    EnrichmentResult answered(
+      ProposedAction action, {
+      ProposedConfidence? confidence = ProposedConfidence.high,
+      String? reason = 'because',
+    }) => EnrichmentResult(
+      category: CaptureCategory.idea,
+      proposedAction: action,
+      proposedActionReason: reason,
+      proposedActionConfidence: confidence,
+      proposedActionAnswered: true,
+    );
+
+    /// Polls, never sleeps a fixed span: the decision log is appended
+    /// `unawaited` after the persist.
+    Future<void> pollUntil(bool Function() done) async {
+      final Stopwatch watch = Stopwatch()..start();
+      while (!done()) {
+        if (watch.elapsed > const Duration(seconds: 5)) {
+          fail('condition not reached within 5 s');
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    }
+
+    SuggestedRouteKind kindOf(RecordingsController c) =>
+        c.recordings.single.suggestedRoute?.kind ?? SuggestedRouteKind.none;
+
+    test('the answered action is stored in the one saveAll', () async {
+      final RecordingsController c = await seeded(
+        _row(projectId: 'b'),
+        result: answered(ProposedAction.file),
+      );
+      final int before = repo.saves;
+      await reEnrich(c);
+      expect(repo.saves - before, 1);
+      for (final Recording r in <Recording>[
+        c.recordings.single,
+        repo.saved.single,
+      ]) {
+        expect(r.proposedAction, ProposedAction.file);
+        expect(r.proposedActionReason, 'because');
+        expect(r.proposedActionConfidence, ProposedConfidence.high);
+      }
+    });
+
+    test('a re-run that answers overwrites all three', () async {
+      final RecordingsController c = await seeded(
+        _row(
+          proposedAction: ProposedAction.agent,
+          proposedActionReason: 'old',
+          proposedActionConfidence: ProposedConfidence.low,
+        ),
+        result: answered(
+          ProposedAction.later,
+          confidence: null,
+          reason: null,
+        ),
+      );
+      await reEnrich(c);
+      final Recording r = c.recordings.single;
+      expect(r.proposedAction, ProposedAction.later);
+      expect(r.proposedActionReason, isNull);
+      expect(r.proposedActionConfidence, isNull);
+    });
+
+    test('a re-run that does not answer keeps the stored value', () async {
+      final RecordingsController c = await seeded(
+        _row(
+          proposedAction: ProposedAction.file,
+          proposedActionReason: 'keep me',
+          proposedActionConfidence: ProposedConfidence.high,
+        ),
+        result: const EnrichmentResult(category: CaptureCategory.idea),
+      );
+      await reEnrich(c);
+      final Recording r = c.recordings.single;
+      expect(r.proposedAction, ProposedAction.file);
+      expect(r.proposedActionReason, 'keep me');
+      expect(r.proposedActionConfidence, ProposedConfidence.high);
+    });
+
+    test('an unanswered re-run does not route on the stored fact', () async {
+      // Facts are this run's answer only: a stored high-confidence file is
+      // history, never an input.
+      final _Log log = _Log(repo);
+      final RecordingsController c = await seeded(
+        _row(
+          projectId: 'b',
+          proposedAction: ProposedAction.file,
+          proposedActionConfidence: ProposedConfidence.high,
+        ),
+        result: const EnrichmentResult(category: CaptureCategory.idea),
+        policy: production,
+        log: log,
+      );
+      await reEnrich(c);
+      await pollUntil(() => log.rows.isNotEmpty);
+      expect(log.rows.single.decision.facts.proposedAction, isNull);
+      expect(log.rows.single.decision.ruleId, 'R90');
+      expect(c.recordings.single.suggestedRoute, isNull);
+    });
+
+    test('the facts reach the policy with the offered kinds', () async {
+      final _Policy policy = _Policy((CaptureFacts f) => null);
+      final RecordingsController c = await seeded(
+        _row(projectId: 'b'),
+        result: answered(
+          ProposedAction.file,
+          confidence: ProposedConfidence.medium,
+        ),
+        policy: policy,
+      );
+      await reEnrich(c);
+      final CaptureFacts facts = policy.seen.single;
+      expect(facts.proposedAction, ProposedAction.file);
+      expect(facts.proposedActionConfidence, ProposedConfidence.medium);
+      expect(facts.offeredRouteKinds, <SuggestedRouteKind>[
+        SuggestedRouteKind.file,
+      ]);
+    });
+
+    test('R80 reaches file through the production router and policy', () async {
+      final RecordingsController c = await seeded(
+        _row(projectId: 'b'),
+        result: answered(ProposedAction.file),
+        policy: production,
+      );
+      await reEnrich(c);
+      final SuggestedRoute? s = c.recordings.single.suggestedRoute;
+      expect(s?.kind, SuggestedRouteKind.file);
+      expect(s?.ruleId, 'R80');
+      expect(s?.agent, isNull);
+    });
+
+    test('R80 reaches agent through the production router and policy',
+        () async {
+      final RecordingsController c = await seeded(
+        _row(projectId: 'a'),
+        result: answered(ProposedAction.agent),
+        policy: production,
+      );
+      await reEnrich(c);
+      final SuggestedRoute? s = c.recordings.single.suggestedRoute;
+      expect(s?.kind, SuggestedRouteKind.agent);
+      expect(s?.ruleId, 'R80');
+      expect(s?.agent, isNull);
+    });
+
+    test('shadow: one decision line per successful run, nothing launched',
+        () async {
+      final _Log log = _Log(repo);
+      final _CountingRouter router = _CountingRouter(<String?, RouteKind?>{
+        'a': RouteKind.command,
+        'b': RouteKind.file,
+      });
+      final _Agents agents = _Agents(<String?>{'a'});
+      final _Enrichment enrichment = _Enrichment(answered(ProposedAction.file));
+      final RecordingsController c = await seeded(
+        _row(projectId: 'b'),
+        enrichment: enrichment,
+        router: router,
+        agents: agents,
+        policy: production,
+        log: log,
+      );
+
+      await reEnrich(c);
+      await pollUntil(() => log.rows.isNotEmpty);
+      // Let a stray second append (a duplicate hook) surface before counting.
+      await Future<void>.delayed(Duration.zero);
+      expect(log.rows, hasLength(1));
+      expect(log.rows.single.decision.facts.proposedAction, ProposedAction.file);
+
+      enrichment.result = answered(ProposedAction.noise);
+      await reEnrich(c);
+      await pollUntil(() => log.rows.length >= 2);
+      await Future<void>.delayed(Duration.zero);
+      expect(log.rows, hasLength(2));
+      expect(log.rows.last.decision.facts.proposedAction, ProposedAction.noise);
+
+      expect(router.routed, 0);
+      expect(agents.handoffs, 0);
+      expect(c.recordings.single.routes, isEmpty);
+      expect(c.recordings.single.status, RecordingStatus.completed);
+    });
+
+    test('a file proposal then a review retry withdraws the suggestion',
+        () async {
+      final _Enrichment enrichment = _Enrichment(answered(ProposedAction.file));
+      final RecordingsController c = await seeded(
+        _row(projectId: 'b'),
+        enrichment: enrichment,
+        policy: production,
+      );
+      await reEnrich(c);
+      expect(kindOf(c), SuggestedRouteKind.file);
+
+      enrichment.result = answered(ProposedAction.review);
+      await reEnrich(c);
+      expect(kindOf(c), SuggestedRouteKind.none);
+      expect(c.recordings.single.proposedAction, ProposedAction.review);
+    });
+
+    test('a user-dismissed suggestion stays dismissed', () async {
+      const SuggestedRoute dismissed = SuggestedRoute(
+        kind: SuggestedRouteKind.file,
+        auto: false,
+      );
+      for (final ProposedAction action in <ProposedAction>[
+        ProposedAction.file,
+        ProposedAction.review,
+      ]) {
+        final RecordingsController c = await seeded(
+          _row(projectId: 'b', suggestion: dismissed),
+          result: answered(action),
+          policy: production,
+        );
+        await reEnrich(c);
+        expect(c.recordings.single.suggestedRoute, dismissed, reason: '$action');
+      }
+    });
+
+    test('a policy that decides nothing logs no line', () async {
+      // Pins today's behaviour for a null category: decide() is null, so
+      // there is no decision line and the model's own route applies.
+      final _Log log = _Log(repo);
+      final RecordingsController c = await seeded(
+        _row(projectId: 'b'),
+        result: answered(ProposedAction.file),
+        policy: _Policy((CaptureFacts f) => null),
+        log: log,
+      );
+      await reEnrich(c);
+      await Future<void>.delayed(Duration.zero);
+      expect(log.rows, isEmpty);
+    });
+
+    test('AC11: an off-enum reply never routes, end to end', () async {
+      final EnrichmentResult parsed = HttpChatEnrichmentService.parseResponse(
+        jsonEncode(<String, dynamic>{
+          'choices': <dynamic>[
+            <String, dynamic>{
+              'message': <String, dynamic>{
+                'content': jsonEncode(<String, dynamic>{
+                  'title': 'T',
+                  'category': 'idea',
+                  'proposedAction': 'teleport',
+                  'proposedActionConfidence': 'high',
+                  // A perfectly valid legacy answer that must not leak through.
+                  'route': <String, dynamic>{'kind': 'file', 'reason': 'x'},
+                }),
+              },
+            },
+          ],
+        }),
+      );
+      final _Log log = _Log(repo);
+      final RecordingsController c = await seeded(
+        _row(projectId: 'b'),
+        enrichment: _Enrichment(parsed),
+        policy: production,
+        log: log,
+      );
+      await reEnrich(c);
+      await pollUntil(() => log.rows.isNotEmpty);
+      expect(c.recordings.single.proposedAction, ProposedAction.review);
+      expect(kindOf(c), SuggestedRouteKind.none);
+      expect(log.rows.single.decision.kind, SuggestedRouteKind.none);
     });
   });
 

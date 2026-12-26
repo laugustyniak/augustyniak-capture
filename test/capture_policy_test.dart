@@ -1,6 +1,7 @@
 import 'package:augustyniak_capture/features/recordings/domain/capture_category.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_router.dart';
 import 'package:augustyniak_capture/features/recordings/domain/capture_type.dart';
+import 'package:augustyniak_capture/features/recordings/domain/proposed_action.dart';
 import 'package:augustyniak_capture/features/recordings/domain/route_record.dart';
 import 'package:augustyniak_capture/features/recordings/data/command_router.dart';
 import 'package:augustyniak_capture/features/recordings/domain/suggested_route.dart';
@@ -21,11 +22,17 @@ CaptureFacts _facts({
   List<SuggestedRouteKind> available = const <SuggestedRouteKind>[],
   SuggestedRouteKind? model,
   String? projectId = 'p',
+  ProposedAction? proposedAction,
+  ProposedConfidence? confidence,
+  List<SuggestedRouteKind>? offered,
 }) => CaptureFacts(
   category: category,
   projectId: projectId,
   availableRouteKinds: available,
   modelRoute: model,
+  proposedAction: proposedAction,
+  proposedActionConfidence: confidence,
+  offeredRouteKinds: offered,
 );
 
 final RuleTableCapturePolicy _policy = RuleTableCapturePolicy(
@@ -191,6 +198,188 @@ void main() {
         // ASCII-only is a cheap proxy for "no Polish diacritics slipped in".
         expect(reason, matches(RegExp(r'^[\x20-\x7E·—]+$')));
       }
+    });
+  });
+
+  group('proposedAction', () {
+    const List<SuggestedRouteKind> both = <SuggestedRouteKind>[_file, _agent];
+    const ProposedConfidence medium = ProposedConfidence.medium;
+    const ProposedConfidence high = ProposedConfidence.high;
+
+    Decision? decide({
+      ProposedAction? action,
+      ProposedConfidence? confidence = high,
+      List<SuggestedRouteKind> available = both,
+      List<SuggestedRouteKind>? offered = both,
+      SuggestedRouteKind? model,
+      CaptureCategory category = CaptureCategory.idea,
+    }) => _policy.decide(
+      _facts(
+        category: category,
+        available: available,
+        offered: offered,
+        model: model,
+        proposedAction: action,
+        confidence: confidence,
+      ),
+    );
+
+    test('file at medium or high is taken by R80 when offered and available',
+        () {
+      for (final ProposedConfidence c in <ProposedConfidence>[medium, high]) {
+        final Decision? d = decide(action: ProposedAction.file, confidence: c);
+        expect(d!.ruleId, 'R80', reason: '$c');
+        expect(d.kind, _file, reason: '$c');
+      }
+    });
+
+    test('agent is taken by R80 when offered and available', () {
+      final Decision? d = decide(action: ProposedAction.agent);
+      expect(d!.ruleId, 'R80');
+      expect(d.kind, _agent);
+    });
+
+    test('command maps to command when offered and available', () {
+      // Only a mapping case: R10 precedes it for command categories.
+      final Decision? d = decide(
+        action: ProposedAction.command,
+        available: const <SuggestedRouteKind>[_command],
+        offered: const <SuggestedRouteKind>[_command],
+      );
+      expect(d!.ruleId, 'R80');
+      expect(d.kind, _command);
+    });
+
+    test('low or missing confidence falls to R90', () {
+      for (final ProposedConfidence? c in <ProposedConfidence?>[
+        ProposedConfidence.low,
+        null,
+      ]) {
+        final Decision? d = decide(action: ProposedAction.file, confidence: c);
+        expect(d!.ruleId, 'R90', reason: '$c');
+        expect(d.kind, _none, reason: '$c');
+      }
+    });
+
+    test('available but not offered falls to R90', () {
+      for (final List<SuggestedRouteKind>? offered
+          in <List<SuggestedRouteKind>?>[
+        const <SuggestedRouteKind>[],
+        const <SuggestedRouteKind>[_agent],
+        null,
+      ]) {
+        final Decision? d = decide(
+          action: ProposedAction.file,
+          offered: offered,
+        );
+        expect(d!.ruleId, 'R90', reason: '$offered');
+        expect(d.kind, _none, reason: '$offered');
+      }
+    });
+
+    test('offered but not available falls to R90', () {
+      final Decision? d = decide(
+        action: ProposedAction.agent,
+        available: const <SuggestedRouteKind>[_file],
+      );
+      expect(d!.ruleId, 'R90');
+      expect(d.kind, _none);
+    });
+
+    test('review is R80 none, whatever is offered or available', () {
+      for (final List<SuggestedRouteKind> list in <List<SuggestedRouteKind>>[
+        both,
+        const <SuggestedRouteKind>[],
+      ]) {
+        final Decision? d = decide(
+          action: ProposedAction.review,
+          confidence: ProposedConfidence.low,
+          available: list,
+          offered: list,
+        );
+        expect(d!.ruleId, 'R80', reason: '$list');
+        expect(d.kind, _none, reason: '$list');
+      }
+    });
+
+    test('every other value falls to R90', () {
+      const Set<ProposedAction> routable = <ProposedAction>{
+        ProposedAction.file,
+        ProposedAction.agent,
+        ProposedAction.command,
+        ProposedAction.review,
+      };
+      for (final ProposedAction action in ProposedAction.values) {
+        if (routable.contains(action)) continue;
+        final Decision? d = decide(
+          action: action,
+          available: const <SuggestedRouteKind>[_file, _agent, _command],
+          offered: const <SuggestedRouteKind>[_file, _agent, _command],
+        );
+        expect(d!.ruleId, 'R90', reason: '$action');
+        expect(d.kind, _none, reason: '$action');
+      }
+    });
+
+    test('an answered proposedAction is the sole model input', () {
+      // modelRoute file + review -> none.
+      Decision? d = decide(action: ProposedAction.review, model: _file);
+      expect(d!.ruleId, 'R80');
+      expect(d.kind, _none);
+      // modelRoute file + noise -> R90, never the modelRoute.
+      d = decide(action: ProposedAction.noise, model: _file);
+      expect(d!.ruleId, 'R90');
+      expect(d.kind, _none);
+      // modelRoute none + file at medium -> file.
+      d = decide(
+        action: ProposedAction.file,
+        confidence: medium,
+        model: _none,
+      );
+      expect(d!.ruleId, 'R80');
+      expect(d.kind, _file);
+    });
+
+    test('modelRoute is used while proposedAction is absent', () {
+      final Decision? d = decide(model: _file, confidence: null, offered: null);
+      expect(d!.ruleId, 'R80');
+      expect(d.kind, _file);
+    });
+
+    test('does not outrank R10, R20 or R30', () {
+      final Map<String, List<SuggestedRouteKind>> cases =
+          <String, List<SuggestedRouteKind>>{
+            'R10': const <SuggestedRouteKind>[_command, _agent, _file],
+            'R20': const <SuggestedRouteKind>[_agent, _file],
+            'R30': const <SuggestedRouteKind>[_file],
+          };
+      for (final MapEntry<String, List<SuggestedRouteKind>> e
+          in cases.entries) {
+        final Decision? d = decide(
+          action: ProposedAction.review,
+          category: CaptureCategory.agentTask,
+          available: e.value,
+          offered: e.value,
+        );
+        expect(d!.ruleId, e.key);
+      }
+    });
+
+    test('R80 never sets an agent', () {
+      final CaptureFacts facts = CaptureFacts(
+        category: CaptureCategory.idea,
+        projectId: 'p',
+        availableRouteKinds: both,
+        modelRoute: null,
+        preferredAgent: 'claude',
+        proposedAction: ProposedAction.agent,
+        proposedActionConfidence: high,
+        offeredRouteKinds: both,
+      );
+      final Decision d = _policy.decide(facts)!;
+      expect(d.ruleId, 'R80');
+      expect(d.kind, _agent);
+      expect(d.agent, isNull);
     });
   });
 
