@@ -5,8 +5,10 @@
 # young and its model format has already changed. The model hashes in
 # `lib/features/transcription/domain/tinyasr_model.dart` belong to this commit;
 # move both together.
-set(AUG_TINYASR_REF "c2e03f26442ab2e4b9e14c3919a85eede2f86d84" CACHE STRING
-  "tinyasr commit to build against")
+#
+# A plain variable, not a cache entry: a build directory configured before a
+# bump would otherwise keep building the old commit.
+set(AUG_TINYASR_REF "c2e03f26442ab2e4b9e14c3919a85eede2f86d84")
 
 find_program(AUG_CARGO cargo HINTS "$ENV{HOME}/.cargo/bin")
 set(AUG_CARGO_VERSION "")
@@ -26,9 +28,10 @@ if(NOT AUG_CARGO_VERSION OR AUG_CARGO_VERSION VERSION_LESS 1.85)
 endif()
 
 # **Not FetchContent.** The repository tracks every language's ~30 MB model
-# pack, so a plain clone downloads all of them; a blobless clone with a sparse
-# checkout fetches the sources alone. The first configure needs the network,
-# nothing at runtime does.
+# pack, so a plain clone downloads all of them; a blobless clone followed by a
+# checkout of three paths fetches the sources alone. Not `sparse-checkout`,
+# whose default mode differs between git versions and can drop `Cargo.toml`.
+# The first configure needs the network, nothing at runtime does.
 set(AUG_TINYASR_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/tinyasr-src")
 set(AUG_TINYASR_STAMP "${CMAKE_CURRENT_BINARY_DIR}/tinyasr-src.ref")
 set(AUG_TINYASR_FETCHED "")
@@ -40,8 +43,7 @@ if(NOT AUG_TINYASR_FETCHED STREQUAL AUG_TINYASR_REF)
   file(REMOVE_RECURSE "${AUG_TINYASR_SOURCE}")
   foreach(step
       "clone;--filter=blob:none;--no-checkout;https://github.com/dkaraush/tinyasr.git;${AUG_TINYASR_SOURCE}"
-      "-C;${AUG_TINYASR_SOURCE};sparse-checkout;set;src;include"
-      "-C;${AUG_TINYASR_SOURCE};checkout;--detach;${AUG_TINYASR_REF}")
+      "-C;${AUG_TINYASR_SOURCE};checkout;${AUG_TINYASR_REF};--;Cargo.toml;src;include")
     execute_process(COMMAND "${GIT_EXECUTABLE}" ${step} RESULT_VARIABLE failed)
     if(failed)
       message(FATAL_ERROR "Could not fetch tinyasr ${AUG_TINYASR_REF}.")
@@ -54,9 +56,15 @@ set(AUG_TINYASR_TARGET "${CMAKE_CURRENT_BINARY_DIR}/tinyasr-target")
 set(AUG_TINYASR_ARCHIVE "${AUG_TINYASR_TARGET}/release/libtinyasr.a")
 # `--offline` rather than `--locked`: the repository tracks no Cargo.lock, and
 # the crate has no dependencies to lock or to download.
+# The developer's Rust environment must not leak into a shipped artifact:
+# `-C target-cpu=native` is a SIGILL on an older machine, and a build target
+# moves the archive. An empty CARGO_ENCODED_RUSTFLAGS also outranks the flags in
+# `~/.cargo/config.toml`.
 add_custom_command(
   OUTPUT "${AUG_TINYASR_ARCHIVE}"
-  COMMAND "${AUG_CARGO}" build --release --offline --features c-api --jobs 8
+  COMMAND "${CMAKE_COMMAND}" -E env --unset=CARGO_BUILD_TARGET
+    --unset=RUSTFLAGS CARGO_ENCODED_RUSTFLAGS=
+    "${AUG_CARGO}" build --release --offline --features c-api --jobs 8
     --manifest-path "${AUG_TINYASR_SOURCE}/Cargo.toml"
     --target-dir "${AUG_TINYASR_TARGET}"
   DEPENDS "${AUG_TINYASR_STAMP}"

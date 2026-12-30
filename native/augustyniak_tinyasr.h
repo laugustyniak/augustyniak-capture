@@ -23,9 +23,10 @@ extern "C" {
 
 // Transcribes a whole buffer of 16 kHz mono 32-bit float PCM.
 //
-// Returns 0 on success, non-zero on failure. `*out_text` always receives a
+// Returns 0 on success, non-zero on failure. `*out_text` receives a
 // heap-allocated NUL-terminated UTF-8 string owned by the caller, released with
-// `aug_tinyasr_string_free`. On failure it is the reason. On success it is a
+// `aug_tinyasr_string_free`. It is NULL only on a failure that could not even
+// allocate its reason. On failure it is the reason. On success it is a
 // JSON array holding one array per piece the engine returned, each of
 // `{"text", "start", "end"}` word objects, `"join": true` marking a word
 // written without a space before it. The Dart side joins them: it has a JSON

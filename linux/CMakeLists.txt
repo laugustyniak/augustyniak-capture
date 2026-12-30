@@ -110,7 +110,8 @@ install(FILES "${FLUTTER_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
 # choice someone typed.
 option(AUG_BUILD_WHISPER "Build the on-device speech engine" ON)
 # Needs cargo; without it the target is skipped with a warning and the Models
-# tab says TinyASR is unavailable. See `native/tinyasr.cmake`.
+# tab says TinyASR is unavailable. See `native/tinyasr.cmake`. It is part of the
+# `native/` project, so `AUG_BUILD_WHISPER=OFF` drops it as well.
 option(AUG_BUILD_TINYASR "Build the TinyASR on-device engine" ON)
 if(AUG_BUILD_WHISPER)
   add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../native" "${CMAKE_BINARY_DIR}/native")
