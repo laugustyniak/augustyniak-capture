@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="quick_record_label">Record</string>
+    <string name="quick_record_tile_label">Capture</string>
+</resources>

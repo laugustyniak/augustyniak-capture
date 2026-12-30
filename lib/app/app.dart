@@ -14,6 +14,7 @@ import '../features/settings/domain/animation_speed.dart';
 import '../features/settings/domain/app_settings.dart';
 import '../features/settings/presentation/animation_speed_scope.dart';
 import '../features/settings/domain/app_theme_mode.dart';
+import '../features/shortcuts/domain/quick_record.dart';
 import '../features/shortcuts/domain/shortcut_link_source.dart';
 import '../features/sync/data/e2ee_service.dart';
 import '../features/sync/data/supabase_e2ee_settings_store.dart';
@@ -36,6 +37,7 @@ class AugustyniakCaptureApp extends StatefulWidget {
     this.supabaseClient,
     this.launchArguments = const <String>[],
     this.shortcutLinkSource = const NoopShortcutLinkSource(),
+    this.quickRecordSource = const NoopQuickRecordSource(),
   });
 
   final SupabaseClient? supabaseClient;
@@ -47,6 +49,9 @@ class AugustyniakCaptureApp extends StatefulWidget {
   /// Shortcut URLs forwarded to the running instance. The no-op default keeps
   /// every widget test off the `app_links` platform channel.
   final ShortcutLinkSource shortcutLinkSource;
+
+  /// The Android quick-record triggers, off their channel in tests.
+  final QuickRecordSource quickRecordSource;
 
   @override
   State<AugustyniakCaptureApp> createState() => _AugustyniakCaptureAppState();
@@ -215,6 +220,7 @@ class _AugustyniakCaptureAppState extends State<AugustyniakCaptureApp> {
             e2eeService: _e2ee,
             launchArguments: widget.launchArguments,
             shortcutLinkSource: widget.shortcutLinkSource,
+            quickRecordSource: widget.quickRecordSource,
             syncBinding: _syncBinding,
           ),
         );

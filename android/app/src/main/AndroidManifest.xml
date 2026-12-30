@@ -13,7 +13,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <!--
-      Android 13+. Denying it does not stop the service or the recording — it
+      Android 13+, asked when the first take starts. Denying it does not stop the service or the recording — it
       only suppresses the notification the service posts, so the capture keeps
       running and merely loses its indicator.
     -->
@@ -61,7 +61,45 @@
                     android:scheme="ai.augustyniak.capture"
                     android:host="login-callback" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
+        <!--
+          Quick record. The alias is a second launcher entry, "Record", so it can
+          be bound to a hardware key (Samsung: side key double press, open app).
+          It points at a drawless activity that forwards to MainActivity; see
+          QuickRecordActivity for why. Only the alias is exported, and it can
+          only start a take. Declared after MainActivity so that one stays the
+          package's default launch target.
+        -->
+        <activity
+            android:name=".QuickRecordActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay" />
+        <activity-alias
+            android:name=".RecordAlias"
+            android:targetActivity=".QuickRecordActivity"
+            android:exported="true"
+            android:label="@string/quick_record_label"
+            android:icon="@drawable/ic_record">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <service
+            android:name=".QuickRecordTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_mic"
+            android:label="@string/quick_record_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
         <!--
           Google Assistant "take a note" lands here. Exported because the caller
           is another app; it only writes a text file into the app's private

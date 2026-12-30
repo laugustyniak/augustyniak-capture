@@ -1,7 +1,11 @@
 package ai.augustyniak.capture
 
+import android.Manifest
 import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.media.MediaCodec
 import android.media.MediaExtractor
@@ -9,6 +13,7 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import io.flutter.embedding.android.FlutterActivity
@@ -28,6 +33,26 @@ import kotlin.math.roundToInt
 class MainActivity : FlutterActivity() {
     private val mediaExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var quickRecordChannel: MethodChannel? = null
+    private val quickRecord = QuickRecordInbox()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        quickRecord.collect()
+    }
+
+    /**
+     * A trigger fired while the app was running. The intent itself is ignored:
+     * the command is in [QuickRecordIntents], where only this app can put it.
+     * A cold start needs no ping, as Dart takes it once it has loaded.
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (quickRecord.collect()) {
+            quickRecordChannel?.invokeMethod("available", null)
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -52,6 +77,18 @@ class MainActivity : FlutterActivity() {
             flutterEngine.dartExecutor.binaryMessenger,
             SESSION_CHANNEL,
         ).setMethodCallHandler(::handleSessionCall)
+        quickRecordChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            QUICK_RECORD_CHANNEL,
+        ).apply {
+            setMethodCallHandler { call, result ->
+                if (call.method == "take") {
+                    result.success(quickRecord.take())
+                } else {
+                    result.notImplemented()
+                }
+            }
+        }
     }
 
     /**
@@ -83,6 +120,7 @@ class MainActivity : FlutterActivity() {
             when (call.method) {
                 "begin" -> {
                     CaptureForegroundService.start(this)
+                    askToNotify()
                     result.success(true)
                 }
                 "end" -> {
@@ -100,6 +138,42 @@ class MainActivity : FlutterActivity() {
                 error.message ?: error.javaClass.simpleName,
                 null,
             )
+        }
+    }
+
+    /**
+     * Android 13+ hides the recording notification, and its Stop action, until
+     * the user allows notifications. Refusing costs only those.
+     */
+    private fun askToNotify() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val preferences = getPreferences(Context.MODE_PRIVATE)
+        val granted = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!QuickRecordIntents.shouldAskToNotify(
+                Build.VERSION.SDK_INT,
+                granted,
+                preferences.getBoolean(ASKED_TO_NOTIFY, false),
+            )
+        ) {
+            return
+        }
+        preferences.edit().putBoolean(ASKED_TO_NOTIFY, true).apply()
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFY_REQUEST)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        // The notification posted before the grant is not shown retroactively.
+        if (requestCode == NOTIFY_REQUEST &&
+            grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED &&
+            CaptureForegroundService.isRunning
+        ) {
+            CaptureForegroundService.start(this)
         }
     }
 
@@ -443,6 +517,9 @@ class MainActivity : FlutterActivity() {
         private const val CLIPBOARD_CHANNEL = "ai.augustyniak.capture/clipboard"
         private const val CLIPBOARD_DIRECTORY = "AugustyniakCapture"
         private const val SESSION_CHANNEL = "ai.augustyniak.capture/capture_session"
+        private const val NOTIFY_REQUEST = 565
+        private const val ASKED_TO_NOTIFY = "asked_to_notify"
+        private const val QUICK_RECORD_CHANNEL = "ai.augustyniak.capture/quick_record"
 
         // Long enough that the loop is not a spin, short enough that a codec
         // which stalls still lets the surrounding loop notice end-of-stream.

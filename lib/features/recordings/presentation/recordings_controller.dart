@@ -80,6 +80,7 @@ import '../domain/capture_router.dart';
 import '../domain/capture_sender.dart';
 import '../domain/media_opener.dart';
 import '../domain/capture_session.dart';
+import '../domain/capture_stage.dart';
 import '../domain/note_vault.dart';
 import '../domain/recording.dart';
 import '../domain/camera_capture.dart';
@@ -699,6 +700,9 @@ class RecordingsController extends ChangeNotifier {
   bool get isRecordingPaused => _isRecordingPaused;
   bool get isBusy => _isBusy;
 
+  /// The id of the take on the microphone, null when there is none.
+  String? get activeCaptureId => _isRecording ? _activeId : null;
+
   /// Whether the background processing loop is currently running a job.
   bool get isProcessing => _isDraining;
 
@@ -929,6 +933,35 @@ class RecordingsController extends ChangeNotifier {
   final Set<String> _instructingIds = <String>{};
   bool isWritingInstruction(String id) => _instructingIds.contains(id);
 
+  /// Captures whose processor output or rewrite reached the clipboard.
+  final Set<String> _copiedIds = <String>{};
+
+  /// Captures the pipeline is still going to rewrite, so the raw copy made
+  /// just before the rewrite is not announced as the end.
+  final Set<String> _rewritePendingIds = <String>{};
+
+  CaptureStage stageOf(Recording item) {
+    switch (item.status) {
+      case RecordingStatus.saved:
+      case RecordingStatus.pendingTranscription:
+        return CaptureStage.saved;
+      case RecordingStatus.transcribing:
+        return CaptureStage.transcribing;
+      case RecordingStatus.failed:
+        return CaptureStage.failed;
+      case RecordingStatus.completed:
+        // `_instructingIds` fills even with no writer configured.
+        if (_instructionWriter is! DisabledInstructionWriter &&
+            (_rewritePendingIds.contains(item.id) ||
+                _instructingIds.contains(item.id))) {
+          return CaptureStage.rewriting;
+        }
+        return _copiedIds.contains(item.id)
+            ? CaptureStage.copied
+            : CaptureStage.transcribed;
+    }
+  }
+
   /// Why the last instruction pass produced nothing, for the detail views. In
   /// memory only, and cleared by the next attempt.
   final Map<String, String> _instructionErrors = <String, String>{};
@@ -989,6 +1022,8 @@ class RecordingsController extends ChangeNotifier {
       });
       if (!stored) return;
       _logSink.log('Instruction written.', recordingId: id);
+      // The raw copy no longer counts: what is meant to be pasted is this.
+      _copiedIds.remove(id);
       await _copyToClipboard(written, id);
     } on InstructionNotConfiguredException catch (exception) {
       _instructionErrors[id] = exception.toString();
@@ -6060,6 +6095,7 @@ class RecordingsController extends ChangeNotifier {
     // running — that would process it twice (the UI only ever retries `failed`
     // items, so this is a defensive guard).
     if (_processingQueue.contains(id)) return;
+    _copiedIds.remove(id);
     if (id == _processingId) {
       _rerunAfterCurrent.add(id);
       return;
@@ -6368,6 +6404,7 @@ class RecordingsController extends ChangeNotifier {
             ? null
             : '$_gapPrefix ($gaps) while recording; the audio may have gaps '
                   'and the transcript may be missing those stretches.';
+        if (autoInstruction || recording.isMerged) _rewritePendingIds.add(id);
         await _update(id, (Recording item) {
           final String? warning = truncated != null
               ? '$_truncationPrefix$truncated s (disk write failed); '
@@ -6414,6 +6451,8 @@ class RecordingsController extends ChangeNotifier {
         // after the `completed` write.
         if (autoInstruction || recording.isMerged) {
           await _writeInstruction(id);
+          _rewritePendingIds.remove(id);
+          if (!_disposed) notifyListeners();
           if (_cancelledProcessingIds.contains(id)) return;
         }
         // Deliberately after the `completed` write as well: the item is already
@@ -6466,6 +6505,7 @@ class RecordingsController extends ChangeNotifier {
         }
       }
     } finally {
+      _rewritePendingIds.remove(id);
       _processingTickerTimer?.cancel();
       _processingTickerTimer = null;
       _processingStartTime = null;
@@ -6726,7 +6766,9 @@ class RecordingsController extends ChangeNotifier {
     if (text.trim().isEmpty) return;
     try {
       await _clipboardSink.copy(text);
+      _copiedIds.add(id);
       _logSink.log('Result copied to clipboard.', recordingId: id);
+      if (!_disposed) notifyListeners();
     } catch (exception) {
       _logSink.log(
         'Clipboard copy failed: $exception',
