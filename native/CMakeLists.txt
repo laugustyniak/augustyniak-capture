@@ -112,3 +112,11 @@ if(MSVC)
   # portable to the compilers every other platform uses.
   target_compile_definitions(augustyniak_whisper PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
+
+# TinyASR, the second on-device engine. OFF unless a platform turns it on (only
+# `linux/CMakeLists.txt` does today): this file is also built by Windows,
+# macOS and the Android NDK, and none of those has a Rust toolchain asked of it.
+option(AUG_BUILD_TINYASR "Build the TinyASR on-device engine" OFF)
+if(AUG_BUILD_TINYASR)
+  include("${CMAKE_CURRENT_SOURCE_DIR}/tinyasr.cmake")
+endif()
