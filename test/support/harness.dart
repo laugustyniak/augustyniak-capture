@@ -190,12 +190,14 @@ Future<RecordingsController> buildRecordingsController(
 SettingsController buildSettingsController({
   AppSettings? stored,
   LocalTranscriptionEngine localEngine = const UnavailableLocalEngine(),
+  LocalTranscriptionEngine? tinyAsrEngine,
 }) {
   final FakeSettingsRepository repository = FakeSettingsRepository()
     ..stored = stored;
   final SettingsController controller = SettingsController(
     repository: repository,
     localEngine: localEngine,
+    tinyAsrEngine: tinyAsrEngine,
   );
   addTearDown(controller.dispose);
   return controller;

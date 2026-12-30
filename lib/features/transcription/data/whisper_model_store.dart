@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../domain/tinyasr_model.dart';
 import '../domain/whisper_model.dart';
 
 /// How far a download has got.
@@ -86,6 +87,9 @@ class WhisperModelStore {
   /// un-verifies whatever the old one accepted.
   static const String verifiedSuffix = '.sha256';
 
+  /// The second temporary of a gzipped model: unpacked, not yet renamed.
+  static const String unpackedSuffix = '.unpacked.part';
+
   static Future<Directory> _defaultDirectory() async {
     final Directory support = await getApplicationSupportDirectory();
     return Directory(p.join(support.path, directoryName));
@@ -99,10 +103,12 @@ class WhisperModelStore {
 
   /// Where [id] would live. Says nothing about whether it is there.
   Future<String> plannedPath(String id) async {
-    final WhisperModel? model = WhisperModelCatalog.byId(id);
-    final Directory directory = await _directory();
-    return p.join(directory.path, model?.fileName ?? 'ggml-$id.bin');
+    final WhisperModel? model = LocalModelCatalog.byId(id);
+    return _pathNamed(model?.fileName ?? 'ggml-$id.bin');
   }
+
+  Future<String> _pathNamed(String fileName) async =>
+      p.join((await _directory()).path, fileName);
 
   /// The path of an installed model, or null.
   ///
@@ -112,12 +118,19 @@ class WhisperModelStore {
   /// until the app was restarted.
   Future<String?> pathFor(String id) async {
     final String path = await plannedPath(id);
-    return await File(path).exists() ? path : null;
+    if (!await File(path).exists()) return null;
+    // Half a model is not one: without its companion it cannot run.
+    final WhisperModel? companion = LocalModelCatalog.byId(id)?.companion;
+    if (companion != null &&
+        !await File(await _pathNamed(companion.fileName)).exists()) {
+      return null;
+    }
+    return path;
   }
 
   Future<List<InstalledModel>> installed() async {
     final List<InstalledModel> found = <InstalledModel>[];
-    for (final WhisperModel model in WhisperModelCatalog.all) {
+    for (final WhisperModel model in LocalModelCatalog.all) {
       final String? path = await pathFor(model.id);
       if (path == null) continue;
       found.add(
@@ -125,7 +138,7 @@ class WhisperModelStore {
           id: model.id,
           path: path,
           bytes: await File(path).length(),
-          verified: await _isVerified(model, path),
+          verified: await _isWholeVerified(model, path),
         ),
       );
     }
@@ -139,20 +152,44 @@ class WhisperModelStore {
   /// report draws between added and already present.
   Future<bool> delete(String id) async {
     final String path = await plannedPath(id);
-    final File file = File(path);
-    final File partial = File('$path$partialSuffix');
     bool removed = false;
-    if (await file.exists()) {
-      await file.delete();
-      removed = true;
+    for (final String suffix in <String>['', partialSuffix, unpackedSuffix]) {
+      final File file = File('$path$suffix');
+      if (await file.exists()) {
+        await file.delete();
+        removed = true;
+      }
     }
-    if (await partial.exists()) {
-      await partial.delete();
-      removed = true;
+    final WhisperModel? companion = LocalModelCatalog.byId(id)?.companion;
+    if (companion != null && !await _isNeeded(companion, besides: id)) {
+      removed = await delete(companion.id) || removed;
     }
     final File marker = File('$path$verifiedSuffix');
     if (await marker.exists()) await marker.delete();
     return removed;
+  }
+
+  Future<bool> _isNeeded(
+    WhisperModel companion, {
+    required String besides,
+  }) async {
+    for (final WhisperModel model in LocalModelCatalog.all) {
+      if (model.id == besides || model.companion?.id != companion.id) continue;
+      if (await File(await plannedPath(model.id)).exists()) return true;
+    }
+    return false;
+  }
+
+  /// [_isVerified] for the model and, when it has one, for its companion: half
+  /// a checked model is not a checked one.
+  Future<bool> _isWholeVerified(WhisperModel model, String path) async {
+    final WhisperModel? companion = model.companion;
+    return await _isVerified(model, path) &&
+        (companion == null ||
+            await _isVerified(
+              companion,
+              await _pathNamed(companion.fileName),
+            ));
   }
 
   Future<bool> _isVerified(WhisperModel model, String path) async {
@@ -183,19 +220,67 @@ class WhisperModelStore {
     void Function(ModelDownloadProgress progress)? onProgress,
     Future<void>? cancelledBy,
   }) async {
-    final String path = await plannedPath(model.id);
+    final WhisperModel? companion = model.companion;
+    if (companion == null) {
+      return _fetch(model, onProgress: onProgress, cancelledBy: cancelledBy);
+    }
+    final String companionPath = await _pathNamed(companion.fileName);
+    final bool hadCompanion = await File(companionPath).exists();
+    // First and silently: it is a small fraction of the model, and progress
+    // reported for it would run the bar to the end twice. An installed one is
+    // kept only while it still matches the pin — nothing in the UI offers to
+    // download a companion on its own.
+    await _fetch(companion, cancelledBy: cancelledBy, onlyIfVerified: true);
+    try {
+      final InstalledModel installed = await _fetch(
+        model,
+        onProgress: onProgress,
+        cancelledBy: cancelledBy,
+      );
+      return InstalledModel(
+        id: installed.id,
+        path: installed.path,
+        bytes: installed.bytes,
+        verified: await _isWholeVerified(model, installed.path),
+      );
+    } catch (_) {
+      // A companion this attempt brought in has no row to delete it from.
+      if (!hadCompanion) {
+        for (final String suffix in <String>['', verifiedSuffix]) {
+          final File file = File('$companionPath$suffix');
+          if (await file.exists()) await file.delete();
+        }
+      }
+      rethrow;
+    }
+  }
+
+  /// One file of [download]. [onlyIfVerified] replaces an installed file that
+  /// does not carry the current pin's marker instead of keeping it.
+  Future<InstalledModel> _fetch(
+    WhisperModel model, {
+    void Function(ModelDownloadProgress progress)? onProgress,
+    Future<void>? cancelledBy,
+    bool onlyIfVerified = false,
+  }) async {
+    final String path = await _pathNamed(model.fileName);
     final File destination = File(path);
     if (await destination.exists()) {
-      return InstalledModel(
-        id: model.id,
-        path: path,
-        bytes: await destination.length(),
-        verified: await _isVerified(model, path),
-      );
+      final bool verified = await _isVerified(model, path);
+      if (verified || !onlyIfVerified || model.sha256 == null) {
+        return InstalledModel(
+          id: model.id,
+          path: path,
+          bytes: await destination.length(),
+          verified: verified,
+        );
+      }
     }
 
     final File partial = File('$path$partialSuffix');
     if (await partial.exists()) await partial.delete();
+    final File unpacked = File('$path$unpackedSuffix');
+    if (await unpacked.exists()) await unpacked.delete();
     // A marker left by an earlier install goes before anything is fetched, so
     // a refused download, or a crash anywhere in here, leaves a model that
     // reports unverified — never one wearing a verdict an older file earned.
@@ -283,7 +368,11 @@ class WhisperModelStore {
       }
     }
 
-    await partial.rename(path);
+    if (model.gzipped) {
+      await _unpack(model, from: partial, via: unpacked, to: path);
+    } else {
+      await partial.rename(path);
+    }
     bool marked = false;
     if (pinned != null) {
       try {
@@ -296,9 +385,33 @@ class WhisperModelStore {
     return InstalledModel(
       id: model.id,
       path: path,
-      bytes: received,
+      bytes: await destination.length(),
       verified: marked,
     );
+  }
+
+  /// Unpacks a verified download beside its destination and renames it there,
+  /// so a half-unpacked file is never reachable under the model's name.
+  Future<void> _unpack(
+    WhisperModel model, {
+    required File from,
+    required File via,
+    required String to,
+  }) async {
+    try {
+      // `pipe`, not `addStream` then `close`: a sink whose stream failed is
+      // already closed, and closing it again would replace the real error.
+      await from.openRead().transform(gzip.decoder).pipe(via.openWrite());
+      await via.rename(to);
+    } on FormatException {
+      throw ModelDownloadException(
+        model.id,
+        'the download could not be unpacked',
+      );
+    } finally {
+      if (await via.exists()) await via.delete();
+      if (await from.exists()) await from.delete();
+    }
   }
 }
 

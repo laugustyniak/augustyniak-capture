@@ -229,6 +229,11 @@ are explained below. The whisper.cpp `FetchContent` clone in
 `native/CMakeLists.txt` can fail once on a flaky network; rerunning the build
 fixes it.
 
+The TinyASR engine is built from source with **cargo 1.85 or newer**
+([rustup.rs](https://rustup.rs); a distribution's package is often older).
+Without it the build still succeeds, CMake warns, and the app ships without
+that engine.
+
 **Linux on Wayland needs `wl-clipboard` at runtime** (`sudo apt-get install
 wl-clipboard`). The finished transcript and the REWRITE result are copied when
 the job ends, usually while another window has focus, and Mutter drops a GTK

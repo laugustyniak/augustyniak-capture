@@ -16,6 +16,8 @@ import '../../shortcuts/domain/hotkey_binding.dart';
 import '../../shortcuts/domain/shortcut_action.dart';
 import '../../timer/domain/alarm_sound.dart';
 import '../../timer/domain/timer_defaults.dart';
+import '../../transcription/domain/tinyasr_model.dart';
+import '../../transcription/domain/whisper_model.dart';
 import '../../transcription/data/local_transcription_service.dart';
 import '../../transcription/data/live/live_provider_factory.dart';
 import '../../transcription/data/transcription_service.dart';
@@ -54,7 +56,9 @@ class SettingsController extends ChangeNotifier {
     UsageSink usageSink = const NoopUsageSink(),
     LocalTranscriptionEngine localEngine = const UnavailableLocalEngine(),
     Future<String?> Function(String modelId)? localModelPath,
-  }) : _repository = repository ?? SettingsRepository(),
+    LocalTranscriptionEngine? tinyAsrEngine,
+  }) : _tinyAsrEngine = tinyAsrEngine,
+       _repository = repository ?? SettingsRepository(),
        _usageSink = usageSink,
        _localEngine = localEngine,
        _localModelPath = localModelPath ?? _noLocalModel;
@@ -64,9 +68,13 @@ class SettingsController extends ChangeNotifier {
   /// silently doing nothing.
   final LocalTranscriptionEngine _localEngine;
 
-  /// Where an installed model lives, or null when it is not installed. Answers
-  /// null everywhere until the model store lands — a local profile is then a
-  /// profile pointing at nothing, and says so.
+  /// Null where this platform has no TinyASR build at all, so the Models tab
+  /// does not offer a model nothing here could ever run.
+  final LocalTranscriptionEngine? _tinyAsrEngine;
+
+  /// Where an installed model lives, or null when it is not installed. The
+  /// default answers null: a local profile is then a profile pointing at
+  /// nothing, and says so.
   final Future<String?> Function(String modelId) _localModelPath;
 
   static Future<String?> _noLocalModel(String modelId) async => null;
@@ -75,6 +83,10 @@ class SettingsController extends ChangeNotifier {
   /// Read by the Models tab, which says it once rather than per capture.
   bool get localEngineAvailable => _localEngine.isAvailable;
   String? get localEngineIssue => _localEngine.unavailableReason;
+
+  bool get offersTinyAsr => _tinyAsrEngine != null;
+  bool get tinyAsrAvailable => _tinyAsrEngine?.isAvailable ?? false;
+  String? get tinyAsrIssue => _tinyAsrEngine?.unavailableReason;
 
   static const String openAiEndpoint =
       'https://api.openai.com/v1/audio/transcriptions';
@@ -317,9 +329,11 @@ class SettingsController extends ChangeNotifier {
   /// model store. The profile only names which model it wants.
   TranscriptionService _buildTranscriptionService(ProviderProfile? active) {
     if (active == null) return const DisabledTranscriptionService();
-    if (active.kind == ProfileKind.localWhisper) {
+    if (!active.kind.isRemote) {
       return LocalTranscriptionService(
-        engine: _localEngine,
+        engine: active.kind == ProfileKind.localTinyAsr
+            ? _tinyAsrEngine ?? const UnavailableLocalEngine()
+            : _localEngine,
         // The `model` field names the catalog entry here, exactly as it names
         // the remote model elsewhere — one field, one meaning per kind.
         modelId: active.model?.trim() ?? '',
@@ -590,12 +604,12 @@ class SettingsController extends ChangeNotifier {
   /// or null when a remote profile is active.
   String? get activeLocalModelId {
     final ProviderProfile? active = _settings.activeProfile;
-    if (active == null || active.kind != ProfileKind.localWhisper) return null;
+    if (active == null || active.kind.isRemote) return null;
     final String id = active.model?.trim() ?? '';
     return id.isEmpty ? null : id;
   }
 
-  /// Makes [modelId] the transcriber.
+  /// Makes [model] the transcriber.
   ///
   /// **One profile per model, reused rather than accumulated.** Selecting a
   /// model twice must not leave two identical entries in the Models tab — the
@@ -603,11 +617,17 @@ class SettingsController extends ChangeNotifier {
   /// that grows every time somebody switches back and forth is a list nobody
   /// can read. The profile's `name` is refreshed from the catalog on each call
   /// so a relabelled model does not keep an old name forever.
-  Future<void> useLocalModel(String modelId, {required String label}) async {
+  Future<void> useLocalModel(WhisperModel model) async {
+    final String modelId = model.id;
+    final String label = model.label;
+    final ProfileKind kind =
+        TinyAsrModelCatalog.all.any((WhisperModel m) => m.id == modelId)
+        ? ProfileKind.localTinyAsr
+        : ProfileKind.localWhisper;
     final ProviderProfile? existing = _settings.profiles
         .where(
           (ProviderProfile item) =>
-              item.kind == ProfileKind.localWhisper &&
+              item.kind == kind &&
               (item.model?.trim() ?? '') == modelId,
         )
         .firstOrNull;
@@ -625,8 +645,9 @@ class SettingsController extends ChangeNotifier {
       // No endpoint by definition — see `ProviderProfile.toService`, which
       // reads the kind before it looks at this.
       endpoint: '',
-      kind: ProfileKind.localWhisper,
+      kind: kind,
       model: modelId,
+      language: model.language,
     );
     await setActiveProfile(created.id);
   }
