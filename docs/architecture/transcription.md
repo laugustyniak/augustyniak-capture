@@ -50,11 +50,11 @@ The local-engine seam and model store, and the three limits a single provider re
 A second engine behind the same seam: `TinyAsrFfiEngine` over `native/augustyniak_tinyasr.{h,c}`, selected by `ProfileKind.localTinyAsr` (an older build reads it as `transcription` and degrades to disabled).
 
 - **Built by cargo from a pinned commit** (`AUG_TINYASR_REF` in `native/tinyasr.cmake`), fetched as a blobless sparse clone because the repository tracks every language pack. Needs cargo 1.85+; without it CMake warns, skips the library and the Models tab says TinyASR cannot be loaded. `AUG_BUILD_TINYASR` is OFF by default and ON only from `linux/CMakeLists.txt`; elsewhere the Models tab does not offer the model.
-- **A Rust panic aborts the whole app.** The release profile sets `panic = "abort"` and an unwind may not cross `extern "C"` anyway. The capture is already on disk when the engine runs, so the cost is the session, not a recording.
+- **A Rust panic aborts the whole app.** The release profile sets `panic = "abort"` and an unwind may not cross `extern "C"` anyway. The recording is already on disk, so it is not lost. **It can still be a crash loop:** `resumeInterruptedProcessing` queues the interrupted capture again at the next launch, so audio that panics the engine every time aborts the app on every launch. Nothing guards against this yet.
 - **One language per recognition**, never guessed: the catalog entry carries `pl` and the profile is created with it.
 - **The shim returns the engine's word objects as JSON and Dart joins them** (`joinTinyAsrWords`); `join: true` marks a word written without a space before it.
 - **The model is two files**, the language pack and Silero VAD, both gzipped in the engine's repository at the pinned commit. The store checks `sha256` of the download, unpacks to a second `.part`, then renames. Neither counts as installed alone; the engine reads the VAD from the pack's directory.
-- The whole capture goes through the engine's file mode in one-second pushes; it keeps a bounded window, so no splitting is needed.
+- The engine's file mode takes one-second pushes and keeps a bounded window. The shell still wraps it in `ChunkedTranscriptionService` like every service, so a capture over five minutes arrives in parts and the models load once per part.
 
 ```bash
 AUG_TINYASR_LIB=build/linux/x64/release/bundle/lib/libaugustyniak_tinyasr.so \

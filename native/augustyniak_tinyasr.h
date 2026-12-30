@@ -6,8 +6,10 @@
 // **A panic inside the engine kills the whole app.** tinyasr's release profile
 // sets `panic = "abort"`, and nothing on the C side of the boundary can catch
 // that — building with `panic = "unwind"` would not help either, because an
-// unwind may not cross `extern "C"`. Persist-before-process is what bounds the
-// damage: the capture is already verified and on disk before this runs.
+// unwind may not cross `extern "C"`. The recording itself is safe, verified and
+// on disk before this runs. **The app may not be:** an interrupted capture is
+// queued again at the next launch, so audio that panics the engine every time
+// would abort the app on every launch until the capture's profile changes.
 #ifndef AUGUSTYNIAK_TINYASR_H
 #define AUGUSTYNIAK_TINYASR_H
 

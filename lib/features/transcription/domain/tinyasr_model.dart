@@ -33,7 +33,7 @@ class TinyAsrModelCatalog {
       sha256:
           '571550b959e5214de3d8426db75cf108eda63bb532795200c32f0838fbb91849',
       approximateBytes: 32 * 1024 * 1024,
-      note: 'Much faster and lighter than Whisper. Also Czech and Slovak.',
+      note: 'Much faster and lighter than Whisper. Polish.',
       fileName: 'tinyasr-pl-cs-sk.tzf',
       gzipped: true,
       companion: vad,
