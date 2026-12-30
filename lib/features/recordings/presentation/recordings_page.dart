@@ -87,6 +87,9 @@ import '../../shortcuts/domain/window_presenter.dart';
 import '../../shortcuts/presentation/quick_capture_flow.dart';
 import '../../shortcuts/presentation/quick_capture_panel.dart';
 import '../../shortcuts/presentation/shortcut_link_dispatcher.dart';
+import '../../shortcuts/presentation/quick_record_dispatcher.dart';
+import '../../shortcuts/data/channel_quick_record_source.dart';
+import '../../shortcuts/domain/quick_record.dart';
 import '../../shortcuts/presentation/shortcuts_coordinator.dart';
 import '../../timer/data/asset_alarm_player.dart';
 import '../../momentum/data/file_closure_log.dart';
@@ -393,6 +396,7 @@ class _RecordingsPageState extends State<RecordingsPage>
   late final MomentumController momentum;
   late final ShortcutsCoordinator shortcuts;
   late final ShortcutLinkDispatcher shortcutLinks;
+  late final QuickRecordDispatcher quickRecord;
   late final ClipboardWatcherService clipboardWatcher;
   final RecordingOverlayPresenter _recordingOverlay =
       RecordingOverlayPresenter();
@@ -865,6 +869,15 @@ class _RecordingsPageState extends State<RecordingsPage>
     );
     // Started now so a URL arriving during bootstrap is held rather than lost;
     // `_bootstrap()` releases it once the queue has loaded.
+    quickRecord = QuickRecordDispatcher(
+      source: Platform.isAndroid
+          ? const ChannelQuickRecordSource()
+          : const NoopQuickRecordSource(),
+      recordings: controller,
+      start: _startRecording,
+      logSink: logs,
+    )..start();
+    controller.addedCapture.addListener(_showQuickRecordStages);
     shortcutLinks = ShortcutLinkDispatcher(
       source: widget.shortcutLinkSource,
       handle: shortcuts.handle,
@@ -1120,6 +1133,9 @@ class _RecordingsPageState extends State<RecordingsPage>
     // healthy install it costs one listing and finds nothing.
     await controller.recoverOrphans();
     await _drainInbox();
+    // Here rather than beside `shortcutLinks.markReady()`: the queue is loaded
+    // and recovered, and a one-press take should not wait for what follows.
+    if (mounted) unawaited(quickRecord.markReady());
     unawaited(_drainDecisions());
     final Duration? poll = widget.decisionPollInterval;
     if (poll != null &&
@@ -1594,6 +1610,8 @@ class _RecordingsPageState extends State<RecordingsPage>
     // awaited here, so the coordinator sets its `_disposed` flag synchronously
     // and refuses presses landing in the gap before the unregister completes.
     unawaited(shortcutLinks.dispose());
+    quickRecord.dispose();
+    controller.addedCapture.removeListener(_showQuickRecordStages);
     unawaited(shortcuts.dispose());
     clipboardWatcher.dispose();
     _linuxCamera?.dispose();
@@ -2035,6 +2053,21 @@ class _RecordingsPageState extends State<RecordingsPage>
           },
           );
         },
+      ),
+    );
+  }
+
+  /// Opens a quick-recorded capture on its stage line once it is saved.
+  void _showQuickRecordStages() {
+    final String? id = controller.addedCapture.value?.id;
+    if (id == null || !mounted || !quickRecord.claimQuickCapture(id)) return;
+    setState(() => navigationIndex = queueIndex);
+    unawaited(
+      showCaptureFocusView(
+        context,
+        controller: controller,
+        recordingId: id,
+        showStages: true,
       ),
     );
   }

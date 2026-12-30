@@ -12,6 +12,7 @@ import '../../projects/domain/project.dart';
 import '../../settings/domain/app_settings.dart';
 import '../domain/capture_category.dart';
 import '../domain/capture_priority.dart';
+import '../domain/capture_stage.dart';
 import '../domain/capture_type.dart';
 import '../domain/agent_artifact.dart';
 import '../domain/note_vault.dart';
@@ -58,6 +59,7 @@ Future<void> showCaptureFocusView(
   VoidCallback? onEdit,
   VoidCallback? onConfigureModels,
   double? costUsd,
+  bool showStages = false,
 }) async {
   await showDialog<void>(
     context: context,
@@ -69,6 +71,7 @@ Future<void> showCaptureFocusView(
       onEdit: onEdit,
       onConfigureModels: onConfigureModels,
       costUsd: costUsd,
+      showStages: showStages,
     ),
   );
 }
@@ -81,6 +84,7 @@ class _CaptureFocusDialog extends StatelessWidget {
     required this.onEdit,
     this.onConfigureModels,
     required this.costUsd,
+    required this.showStages,
   });
 
   final RecordingsController controller;
@@ -89,6 +93,10 @@ class _CaptureFocusDialog extends StatelessWidget {
   final VoidCallback? onEdit;
   final VoidCallback? onConfigureModels;
   final double? costUsd;
+
+  /// Set after a quick record: draws the stage line, and closes the view when
+  /// the next take starts so it does not cover the recording screen.
+  final bool showStages;
 
   Recording? _resolve() {
     for (final Recording item in controller.recordings) {
@@ -108,8 +116,16 @@ class _CaptureFocusDialog extends StatelessWidget {
         // Deleted while it was open. Closing is the honest answer: every
         // control below acts on an id the controller would now no-op on, and a
         // view of a capture that no longer exists is a view of nothing.
-        if (recording == null) {
+        // The take being stopped is still the active one when this opens, so
+        // only a different id means a new take.
+        final String? active = controller.activeCaptureId;
+        final bool superseded =
+            showStages && active != null && active != recordingId;
+        if (recording == null || superseded) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!context.mounted) return;
+            // Never pop a sheet stacked above: it may hold unsaved text.
+            if (superseded && ModalRoute.of(context)?.isCurrent != true) return;
             if (Navigator.of(context).canPop()) Navigator.of(context).pop();
           });
           return const SizedBox.shrink();
@@ -136,6 +152,7 @@ class _CaptureFocusDialog extends StatelessWidget {
               onConfigureModels: onConfigureModels,
               costUsd: costUsd,
               compact: compact,
+              showStages: showStages,
             ),
           ),
         );
@@ -153,6 +170,7 @@ class _FocusBody extends StatelessWidget {
     this.onConfigureModels,
     required this.costUsd,
     required this.compact,
+    required this.showStages,
   });
 
   final RecordingsController controller;
@@ -162,6 +180,7 @@ class _FocusBody extends StatelessWidget {
   final VoidCallback? onConfigureModels;
   final double? costUsd;
   final bool compact;
+  final bool showStages;
 
   @override
   Widget build(BuildContext context) {
@@ -199,6 +218,10 @@ class _FocusBody extends StatelessWidget {
                 : null,
             isEnriching: controller.isEnriching(recording.id),
           ),
+          if (showStages) ...<Widget>[
+            const SizedBox(height: 10),
+            _StageLine(stage: controller.stageOf(recording)),
+          ],
           const SizedBox(height: 14),
           Divider(height: 1, color: Console.border),
           // One selection region over the whole document, so a drag can lift a
@@ -503,6 +526,32 @@ String _emptyTextFor(Recording recording) => switch (recording.status) {
 
 /// Why processing failed, with the one fix the app can offer in place when
 /// the cause is a missing model.
+class _StageLine extends StatelessWidget {
+  _StageLine({required this.stage});
+
+  final CaptureStage stage;
+
+  @override
+  Widget build(BuildContext context) {
+    final Color color = switch (stage) {
+      CaptureStage.copied => Console.green,
+      CaptureStage.failed => Console.red,
+      _ => Console.accent,
+    };
+    return Semantics(
+      liveRegion: true,
+      child: Text(
+        stage.label,
+        style: ConsoleText.body.copyWith(
+          fontSize: 16,
+          fontWeight: FontWeight.w600,
+          color: color,
+        ),
+      ),
+    );
+  }
+}
+
 class _ErrorBox extends StatelessWidget {
   _ErrorBox({required this.error, this.onConfigureModels});
 
