@@ -7,6 +7,7 @@ import 'package:augustyniak_capture/features/settings/presentation/local_models_
 import 'package:augustyniak_capture/features/settings/presentation/settings_controller.dart';
 import 'package:augustyniak_capture/features/transcription/data/whisper_model_store.dart';
 import 'package:augustyniak_capture/features/transcription/domain/local_transcription_engine.dart';
+import 'package:augustyniak_capture/features/transcription/domain/tinyasr_model.dart';
 import 'package:augustyniak_capture/features/transcription/domain/whisper_model.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -285,5 +286,35 @@ void main() {
       find.textContaining('Could not read the installed models'),
       findsOneWidget,
     );
+  });
+
+  testWidgets('each engine gates and explains only its own models', (
+    WidgetTester tester,
+  ) async {
+    final WhisperModel polish = TinyAsrModelCatalog.all.single;
+    final SettingsController controller = buildSettingsController(
+      localEngine: const UnavailableLocalEngine('no whisper here'),
+      tinyAsrEngine: const _ReadyEngine(),
+    );
+    await controller.initialize();
+    await pumpSection(
+      tester,
+      controller,
+      _FakeStore(present: <String>{first.id, polish.id}),
+    );
+
+    expect(find.text('5 AVAILABLE'), findsOneWidget);
+    expect(find.textContaining('no whisper here'), findsOneWidget);
+
+    // The whisper row's USE is inert; the TinyASR one, last, works.
+    await tester.ensureVisible(find.text('USE').first);
+    await tester.tap(find.text('USE').first);
+    await tester.pump();
+    expect(controller.activeLocalModelId, isNull);
+    await tester.ensureVisible(find.text('USE').last);
+    await tester.tap(find.text('USE').last);
+    await tester.pump();
+    await tester.pump();
+    expect(controller.activeLocalModelId, polish.id);
   });
 }

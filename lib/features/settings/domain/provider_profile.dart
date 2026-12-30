@@ -36,6 +36,13 @@ enum ProfileKind {
   /// inert, not destructive. Written down before it is discovered.
   localWhisper,
 
+  /// The TinyASR engine on this machine, beside [localWhisper]: same seam,
+  /// same model store, a different library and model files.
+  ///
+  /// **An older build reads this as [transcription]** and, the endpoint being
+  /// blank, degrades to the disabled service: inert, not destructive.
+  localTinyAsr,
+
   /// A streaming (WebSocket) speech endpoint used while recording, so the
   /// transcript grows on screen as the user speaks.
   ///
@@ -55,13 +62,15 @@ enum ProfileKind {
   String get label => switch (this) {
     ProfileKind.transcription => 'TRANSCRIPTION PROFILES',
     ProfileKind.enrichment => 'ENRICHMENT PROFILES',
-    ProfileKind.localWhisper => 'ON-DEVICE MODELS',
+    ProfileKind.localWhisper ||
+    ProfileKind.localTinyAsr => 'ON-DEVICE MODELS',
     ProfileKind.liveTranscription => 'LIVE DICTATION PROFILES',
   };
 
   /// Whether this kind reaches the network at all. Read by the editor, which
   /// has no endpoint or token to ask for on a local profile.
-  bool get isRemote => this != ProfileKind.localWhisper;
+  bool get isRemote =>
+      this != ProfileKind.localWhisper && this != ProfileKind.localTinyAsr;
 }
 
 /// A named transcription endpoint the user can switch between.

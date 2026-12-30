@@ -1,4 +1,5 @@
-/// One speech model that can be installed on this machine.
+/// One speech model that can be installed on this machine, whichever engine
+/// runs it.
 ///
 /// A static catalog, like `ProviderPreset.all` and for the same reason: the
 /// list is small, it changes rarely, and shipping it beats asking the user to
@@ -11,7 +12,25 @@ class WhisperModel {
     required this.approximateBytes,
     required this.note,
     this.sha256,
-  });
+    String? fileName,
+    this.gzipped = false,
+    this.companion,
+    this.language,
+  }) : _fileName = fileName;
+
+  final String? _fileName;
+
+  /// The download is a gzip of the file to install. [sha256] pins the bytes
+  /// served, so they are verified first and unpacked after.
+  final bool gzipped;
+
+  /// A second file this model cannot run without (a voice-activity detector).
+  /// Installed, reported and removed together with it.
+  final WhisperModel? companion;
+
+  /// The language a profile for this model is created with, for an engine that
+  /// never guesses one. Null leaves the choice to the engine.
+  final String? language;
 
   /// Stable across releases: it names the file on disk and it is what a local
   /// `ProviderProfile` stores in its `model` field. Renaming one orphans every
@@ -50,8 +69,8 @@ class WhisperModel {
   /// to check against" stay different claims.
   final String? sha256;
 
-  /// `ggml-base-q5_1.bin`
-  String get fileName => 'ggml-$id.bin';
+  /// `ggml-base-q5_1.bin`, unless the entry names its own.
+  String get fileName => _fileName ?? 'ggml-$id.bin';
 }
 
 /// The models this app offers.

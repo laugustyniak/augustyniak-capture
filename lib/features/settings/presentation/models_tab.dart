@@ -116,13 +116,13 @@ class ModelsTab extends StatelessWidget {
       ProfileKind.transcription => controller.settings.activeProfileId,
       ProfileKind.enrichment => controller.settings.activeEnrichmentProfileId,
       ProfileKind.liveTranscription => controller.settings.activeLiveProfileId,
-      ProfileKind.localWhisper => null,
+      ProfileKind.localWhisper || ProfileKind.localTinyAsr => null,
     };
     final ProviderProfile? active = switch (kind) {
       ProfileKind.transcription => controller.activeProfile,
       ProfileKind.enrichment => controller.activeEnrichmentProfile,
       ProfileKind.liveTranscription => controller.activeLiveProfile,
-      ProfileKind.localWhisper => null,
+      ProfileKind.localWhisper || ProfileKind.localTinyAsr => null,
     };
 
     return <Widget>[

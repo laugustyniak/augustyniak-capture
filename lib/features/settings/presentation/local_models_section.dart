@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../app/ui_kit.dart';
 import '../../transcription/data/whisper_model_store.dart';
+import '../../transcription/domain/tinyasr_model.dart';
 import '../../transcription/domain/whisper_model.dart';
 import 'settings_controller.dart';
 
@@ -126,21 +127,29 @@ class _LocalModelsSectionState extends State<LocalModelsSection> {
   Widget build(BuildContext context) {
     final Map<String, InstalledModel>? installed = _installed;
     final String? activeId = widget.controller.activeLocalModelId;
-    final bool engineReady = widget.controller.localEngineAvailable;
+    final bool offersTinyAsr = widget.controller.offersTinyAsr;
+    final List<WhisperModel> models = <WhisperModel>[
+      ...WhisperModelCatalog.all,
+      if (offersTinyAsr) ...TinyAsrModelCatalog.all,
+    ];
+    bool engineReady(WhisperModel model) =>
+        TinyAsrModelCatalog.all.contains(model)
+        ? widget.controller.tinyAsrAvailable
+        : widget.controller.localEngineAvailable;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         SectionHeader(
           title: ProfileKindLabels.onDeviceModels,
-          trailing: '${WhisperModelCatalog.all.length} AVAILABLE',
+          trailing: '${models.length} AVAILABLE',
         ),
         const SizedBox(height: 12),
         // **Said once here, not once per capture.** A build with no native
         // engine can still download and manage models; what it cannot do is
         // run one, and learning that from a failed capture an hour later is the
         // shape this app keeps designing against.
-        if (!engineReady)
+        if (!widget.controller.localEngineAvailable)
           Padding(
             padding: const EdgeInsets.only(bottom: 12),
             child: ErrorBanner(
@@ -149,12 +158,21 @@ class _LocalModelsSectionState extends State<LocalModelsSection> {
                   'On-device transcription is not available in this build.',
             ),
           ),
+        if (offersTinyAsr && !widget.controller.tinyAsrAvailable)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: ErrorBanner(
+              message:
+                  widget.controller.tinyAsrIssue ??
+                  'TinyASR is not available in this build.',
+            ),
+          ),
         if (_failure != null)
           Padding(
             padding: const EdgeInsets.only(bottom: 12),
             child: ErrorBanner(message: _failure!),
           ),
-        for (final WhisperModel model in WhisperModelCatalog.all)
+        for (final WhisperModel model in models)
           Padding(
             padding: const EdgeInsets.only(bottom: 10),
             child: _ModelRow(
@@ -163,17 +181,14 @@ class _LocalModelsSectionState extends State<LocalModelsSection> {
               scanning: installed == null,
               progress: _downloading[model.id],
               isActive: activeId == model.id,
-              engineReady: engineReady,
+              engineReady: engineReady(model),
               onDownload: () => _download(model),
               onCancel: () {
                 final Completer<void>? cancel = _cancels[model.id];
                 if (cancel != null && !cancel.isCompleted) cancel.complete();
               },
               onDelete: () => _delete(model),
-              onUse: () => widget.controller.useLocalModel(
-                model.id,
-                label: model.label,
-              ),
+              onUse: () => widget.controller.useLocalModel(model),
             ),
           ),
       ],

@@ -7,6 +7,7 @@ import 'package:ffi/ffi.dart';
 
 import '../domain/local_transcription_engine.dart';
 import 'audio_decoder.dart';
+import 'native_library.dart';
 
 // The three functions `native/augustyniak_whisper.h` exposes. Nothing else
 // crosses this boundary — see that header for why the whisper.cpp API is not
@@ -65,27 +66,9 @@ class WhisperFfiEngine implements LocalTranscriptionEngine {
       Platform.isMacOS ||
       Platform.isWindows;
 
-  /// Where the bundle puts the shim on each platform that ships one.
-  ///
-  /// Resolved relative to the running executable rather than by bare name: a
-  /// bare `dlopen` searches the system loader path, and a stray library of the
-  /// same name found there is a worse outcome than not finding one at all.
-  static String defaultLibraryPath() {
-    final String executable = File(Platform.resolvedExecutable).parent.path;
-    if (Platform.isLinux) {
-      return '$executable/lib/libaugustyniak_whisper.so';
-    }
-    if (Platform.isMacOS) {
-      return '$executable/../Frameworks/libaugustyniak_whisper.dylib';
-    }
-    if (Platform.isWindows) return '$executable\\augustyniak_whisper.dll';
-    // Android packages it under `lib/<abi>/` in the APK, where the loader
-    // finds it by bare name — the one platform where a bare name is right,
-    // because the APK's library path is the app's own and not a shared system
-    // one. iOS links it into the application binary instead and will need
-    // `DynamicLibrary.process()` rather than a path at all.
-    return 'libaugustyniak_whisper.so';
-  }
+  /// See [bundledLibraryPath].
+  static String defaultLibraryPath() =>
+      bundledLibraryPath('augustyniak_whisper');
 
   void _probe() {
     if (!_platformHasNativeBuild) {
@@ -214,7 +197,7 @@ String _transcribeBlocking({
       pcm,
       sampleCount,
       lang,
-      _threadCount(),
+      inferenceThreadCount(),
       out,
     );
     final Pointer<Utf8> answer = out.value;
@@ -233,12 +216,4 @@ String _transcribeBlocking({
     if (lang != nullptr) calloc.free(lang);
     calloc.free(out);
   }
-}
-
-/// Leaves the machine usable while a capture transcribes. All of them would be
-/// faster and would also stall the desktop it is running on.
-int _threadCount() {
-  final int cores = Platform.numberOfProcessors;
-  if (cores <= 2) return 1;
-  return (cores ~/ 2).clamp(2, 8);
 }
