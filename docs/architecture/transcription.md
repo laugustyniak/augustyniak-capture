@@ -2,7 +2,7 @@
 
 The local-engine seam and model store, and the three limits a single provider request runs into — one of which answers HTTP 200 with a truncated transcript.
 
-**On-device transcription** (`features/transcription/domain/local_transcription_engine.dart`, `data/local_transcription_service.dart`) — slice 0 of `docs/plans/2026-08-16-on-device-transcription.md` (#4). The seam only: there is no inference and no model file yet, and `UnavailableLocalEngine` is the default everywhere.
+**On-device transcription** (`features/transcription/domain/local_transcription_engine.dart`, `data/local_transcription_service.dart`) — slice 0 of `docs/plans/2026-08-16-on-device-transcription.md` (#4). The seam; the engines behind it are under **On-device** below, and `UnavailableLocalEngine` is the default where a build ships none.
 
 - **A third `TranscriptionService` implementation, and no new architecture** — it is reached from the drain loop minutes after a capture is verified and on disk, so the capture ordering #4 asked not to disturb is preserved by construction rather than by care.
 - **`ProfileKind.localWhisper` rather than a separate setting.** The Models tab already manages named things with an active selection per kind, and a local model is asked the same questions. A local-engine setting beside the profile list would make two sources of truth about which transcriber is active — the bug that follows is a user who switched one and is still being charged by the other.
@@ -44,6 +44,25 @@ The local-engine seam and model store, and the three limits a single provider re
 - **`GGML_NATIVE` is off.** ggml defaults to `-march=native`, which bakes in whatever the build machine supports and then dies with SIGILL on an older CPU — at the first transcription, not at startup. A shipped artifact has to run on the machines it is copied to.
 - **`CMAKE_POSITION_INDEPENDENT_CODE` is on** for the whole dependency tree, or the static archives link into the shared library with a relocation error against `stderr` that names the symbol rather than the cause.
 - The shim silences whisper's log callback. `print_*` governs transcript output; the loader talking to stderr is separate, and inside an app that is the user's terminal.
+
+### TinyASR (Linux only, #563)
+
+A second engine behind the same seam: `TinyAsrFfiEngine` over `native/augustyniak_tinyasr.{h,c}`, selected by `ProfileKind.localTinyAsr` (an older build reads it as `transcription` and degrades to disabled).
+
+- **Built by cargo from a pinned commit** (`AUG_TINYASR_REF` in `native/tinyasr.cmake`), fetched as a blobless sparse clone because the repository tracks every language pack. Needs cargo 1.85+; without it CMake warns, skips the library and the Models tab says TinyASR cannot be loaded. `AUG_BUILD_TINYASR` is OFF by default and ON only from `linux/CMakeLists.txt`; elsewhere the Models tab does not offer the model.
+- **A Rust panic aborts the whole app.** The release profile sets `panic = "abort"` and an unwind may not cross `extern "C"` anyway. The capture is already on disk when the engine runs, so the cost is the session, not a recording.
+- **One language per recognition**, never guessed: the catalog entry carries `pl` and the profile is created with it.
+- **The shim returns the engine's word objects as JSON and Dart joins them** (`joinTinyAsrWords`); `join: true` marks a word written without a space before it.
+- **The model is two files**, the language pack and Silero VAD, both gzipped in the engine's repository at the pinned commit. The store checks `sha256` of the download, unpacks to a second `.part`, then renames. Neither counts as installed alone; the engine reads the VAD from the pack's directory.
+- The whole capture goes through the engine's file mode in one-second pushes; it keeps a bounded window, so no splitting is needed.
+
+```bash
+AUG_TINYASR_LIB=build/linux/x64/release/bundle/lib/libaugustyniak_tinyasr.so \
+AUG_TINYASR_MODEL=/path/to/tinyasr-pl-cs-sk.tzf \
+AUG_TINYASR_VAD=/path/to/silero_vad.onnx \
+AUG_TINYASR_AUDIO=/path/to/a-polish-capture.m4a \
+  flutter test test/tinyasr_engine_native_test.dart
+```
 
 ### Android
 
