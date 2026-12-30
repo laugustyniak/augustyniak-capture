@@ -104,6 +104,7 @@ import '../../transcription/data/chunked_transcription_service.dart';
 import '../../transcription/data/audio_decoder.dart';
 import '../../transcription/data/transcription_service.dart';
 import '../../transcription/data/whisper_ffi_engine.dart';
+import '../../transcription/data/whisper_model_store.dart';
 import '../../transcription/domain/transcription_limits.dart';
 import '../../gamification/presentation/celebration_overlay.dart';
 import '../../gamification/presentation/gamification_controller.dart';
@@ -516,6 +517,8 @@ class _RecordingsPageState extends State<RecordingsPage>
       // model needs 16 kHz mono float PCM, and an engine with no decoder is an
       // engine that would be fed the AAC container unchanged.
       localEngine: WhisperFfiEngine(decoder: _buildAudioDecoder()),
+      // Without this every local profile reports its model as not installed.
+      localModelPath: WhisperModelStore().pathFor,
     );
     dailyConnectionsService = HttpDailyConnectionsService(
       activeProfile: () => settings.activeEnrichmentProfile,
