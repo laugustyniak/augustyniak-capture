@@ -66,6 +66,7 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   late Directory dir;
   late int starts;
+  late bool allowed;
   String? takePath;
 
   setUp(() {
@@ -73,6 +74,7 @@ void main() {
     PathProviderPlatform.instance = _Paths(dir.path);
     AppDatabase.resetForTesting();
     starts = 0;
+    allowed = true;
     void silence(String name) => messenger.setMockMethodCallHandler(
       MethodChannel(name),
       (MethodCall call) async => null,
@@ -104,7 +106,7 @@ void main() {
               (MethodCall call) async => null,
             );
           case 'hasPermission':
-            return true;
+            return allowed;
           case 'start':
             starts++;
             takePath = args['path']! as String;
@@ -192,6 +194,35 @@ void main() {
     await until(tester, () => !(page.controller.isRecording as bool));
 
     expect(registrar.applies, greaterThan(0));
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('a refused microphone brings the Queue and its error forward', (
+    WidgetTester tester,
+  ) async {
+    allowed = false;
+    // Dropped as stale, and shows when the page has started taking commands.
+    final _Source source = _Source()..pending = QuickRecordCommand.stop;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: RecordingsPage(
+          quickRecordSource: source,
+          hotkeyRegistrar: _Registrar(),
+        ),
+      ),
+    );
+    final dynamic page = tester.state(find.byType(RecordingsPage));
+    await until(tester, () => source.pending == null);
+
+    page.setState(() => page.navigationIndex = 1);
+    await tester.pump();
+    source.send(QuickRecordCommand.record);
+    await until(tester, () => page.controller.error != null);
+
+    expect(starts, 0);
+    expect(page.navigationIndex, 0);
 
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 5));
