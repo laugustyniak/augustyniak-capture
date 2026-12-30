@@ -159,7 +159,7 @@ Twenty-one features, nineteen lines — `timer`/`momentum` share one, and so do 
 - **`command`** — files a brief with a Command host. `docs/architecture/agent-handoff.md`.
 - **`costs`** — cost accounting rides a **write-only sink, never a return type**. `docs/architecture/costs.md`.
 - **`clipboard`** — a polled system-clipboard history. **Not** part of the capture pipeline and must not become one: `TO CAPTURE` hands off through the same locked entry points as everything else. `docs/architecture/clipboard.md`.
-- **`shortcuts`** — desktop-only system-wide hotkeys. `ShortcutsCoordinator` holds **no capture logic**: every action calls the same controller entry point the FAB calls. `docs/architecture/shortcuts.md`.
+- **`shortcuts`** — desktop-only system-wide hotkeys, plus the Android quick-record triggers (`#android-quick-record`). `ShortcutsCoordinator` holds **no capture logic**: every action calls the same controller entry point the FAB calls. `docs/architecture/shortcuts.md`.
 - **`timer`** / **`momentum`** — a Pomodoro countdown, and append-only logs of the sessions that reached zero and the captures that left the desk. Time is read from the clock, never accumulated. `docs/architecture/timer-momentum.md`.
 - **`gamification`** — entirely cosmetic by construction: a nullable seam, every call site `unawaited`, and nothing it does can reach `status`, a source file or the index. Treat any change that gives it a say in the pipeline as a bug. `docs/architecture/timer-momentum.md`.
 - **`logs`** — a `ChangeNotifier` ring buffer, newest-first, capacity 500. Read-only view; nothing in the Logs tab mutates recordings.

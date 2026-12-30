@@ -29,3 +29,44 @@ Desktop-only, system-wide hotkeys, the two registrar seams behind them, and the 
 - `main.dart` calls `windowManager.ensureInitialized()` and `hotKeyManager.unregisterAll()` on desktop before `runApp` — the latter clears registrations a hot restart would otherwise leave firing into a dead isolate.
 - `SystemHotkeyRegistrar` (Windows/macOS) relies on `hotKeyManager.register` **throwing** on refusal, which the plugin does not document, so on those platforms `rejected` remains unverified — check the Config tab rather than trusting an empty rejection list. The macOS half was dead code until `macos/` was checked in and is now genuinely reachable; the Windows half still has no target in the repo.
 - Layering note: `hotkey_binding.dart` imports `package:flutter/services.dart` for `PhysicalKeyboardKey`/`LogicalKeyboardKey`. These are pure key-identity constants, not a platform channel, so the domain layer stays test-friendly and the `ClipboardSink` layering rule in `CLAUDE.md` is not violated in spirit — but it is the one place `domain/` touches `services.dart`.
+
+## Android quick record
+
+Android has no global hotkeys, so one-press capture comes from four system
+surfaces (#565). None holds capture logic: each sends one command to
+`QuickRecordDispatcher`, which calls the FAB's handler or
+`RecordingsController.stopRecording()`.
+
+| Trigger | Intent action (`ai.augustyniak.capture.action.…`) | Command |
+| --- | --- | --- |
+| "Record" launcher entry (`.RecordAlias`) | `MAIN`, forwarded as `RECORD` | `record`: start, no-op while recording |
+| App shortcut "Record" (`res/xml/shortcuts.xml`) | `RECORD` | `record` |
+| Quick Settings tile "Capture" | `TOGGLE_RECORD` | `toggle` |
+| "Stop" on the recording notification | `STOP_RECORD` | `stop`: no-op when idle |
+
+- **The alias, shortcut and tile go through `QuickRecordActivity`**, which draws
+  nothing and forwards to `MainActivity` with `SINGLE_TOP | CLEAR_TOP`. A static
+  shortcut aimed at `MainActivity` would be started with `CLEAR_TASK` and destroy
+  a running take.
+- **The command is pulled, not pushed.** `MainActivity` holds it until Dart calls
+  `take` on `ai.augustyniak.capture/quick_record`, so a cold start waits for the
+  index to load (and for orphan recovery), and nothing runs twice.
+- **A replayed intent must never open the microphone**: intents from Recents and
+  from a recreated activity are ignored.
+- `MainActivity` and the alias are exported, as launcher entries must be, so
+  another installed app can start a take. It does so with the app on screen.
+- **Stages.** A take started or stopped by a trigger opens its capture with a
+  stage line (`RecordingsController.stageOf`): Saved, Transcribing, Rewriting
+  into an instruction (only with a writer configured and auto-rewrite on),
+  Copied. "Copied" means the `ClipboardSink` accepted the write; a refused copy
+  stays "Transcribed". A fragment appended to an existing capture opens nothing.
+
+### Setting it up on the phone
+
+- **Samsung side key:** Settings → Advanced features → Side key → Double press →
+  Open app → "Record".
+- **App shortcut:** long-press the app icon → "Record" (drag it to pin it).
+- **Tile:** pull down Quick Settings → edit → add "Capture".
+- The notification's "Stop" needs notifications allowed for the app
+  (Settings → Apps → Augustyniak Capture → Notifications).
+
