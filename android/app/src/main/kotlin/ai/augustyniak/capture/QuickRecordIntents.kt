@@ -17,8 +17,6 @@ object QuickRecordIntents {
 
     private var pending: String? = null
 
-    val hasPending: Boolean get() = pending != null
-
     fun hold(command: String) {
         pending = command
     }

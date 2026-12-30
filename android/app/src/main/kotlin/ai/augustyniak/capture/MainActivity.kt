@@ -13,6 +13,7 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import io.flutter.embedding.android.FlutterActivity
@@ -34,6 +35,12 @@ class MainActivity : FlutterActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var quickRecordChannel: MethodChannel? = null
+    private val quickRecord = QuickRecordInbox()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        quickRecord.collect()
+    }
 
     /**
      * A trigger fired while the app was running. The intent itself is ignored:
@@ -42,7 +49,7 @@ class MainActivity : FlutterActivity() {
      */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (QuickRecordIntents.hasPending) {
+        if (quickRecord.collect()) {
             quickRecordChannel?.invokeMethod("available", null)
         }
     }
@@ -76,7 +83,7 @@ class MainActivity : FlutterActivity() {
         ).apply {
             setMethodCallHandler { call, result ->
                 if (call.method == "take") {
-                    result.success(QuickRecordIntents.take())
+                    result.success(quickRecord.take())
                 } else {
                     result.notImplemented()
                 }

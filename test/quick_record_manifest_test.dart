@@ -29,7 +29,10 @@ void main() {
 
   test('MainActivity takes commands from the holder, not from intents', () {
     final String source = read('$kotlin/MainActivity.kt');
-    expect(source, contains('QuickRecordIntents.take()'));
+    // Moved into the activity when it arrives, so it dies with that activity.
+    expect('quickRecord.collect()'.allMatches(source), hasLength(2));
+    expect(source, contains('result.success(quickRecord.take())'));
+    expect(source, isNot(contains('QuickRecordIntents.take()')));
     expect(source, isNot(contains('QuickRecordIntents.command(')));
     expect(source, isNot(contains('intent.action')));
   });

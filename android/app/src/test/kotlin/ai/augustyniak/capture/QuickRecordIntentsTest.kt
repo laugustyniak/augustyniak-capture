@@ -43,10 +43,30 @@ class QuickRecordIntentsTest {
     @Test
     fun aHeldCommandIsTakenOnce() {
         QuickRecordIntents.hold("stop")
-        assertTrue(QuickRecordIntents.hasPending)
         assertEquals("stop", QuickRecordIntents.take())
         assertNull(QuickRecordIntents.take())
-        assertFalse(QuickRecordIntents.hasPending)
+    }
+
+    @Test
+    fun aCommandBelongsToTheActivityThatCollectedIt() {
+        QuickRecordIntents.hold("record")
+        val first = QuickRecordInbox()
+        assertTrue(first.collect())
+
+        // Back before Dart took it: the next, ordinary launch records nothing.
+        val next = QuickRecordInbox()
+        assertFalse(next.collect())
+        assertNull(next.take())
+
+        assertEquals("record", first.take())
+        assertNull(first.take())
+    }
+
+    @Test
+    fun anUncollectedCommandIsNotHandedOut() {
+        QuickRecordIntents.hold("stop")
+        assertNull(QuickRecordInbox().take())
+        assertEquals("stop", QuickRecordIntents.take())
     }
 
     @Test

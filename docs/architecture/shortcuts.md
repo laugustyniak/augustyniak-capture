@@ -57,6 +57,9 @@ surfaces (#565). None holds capture logic: each sends one command to
 - **The command is pulled, not pushed.** It waits until Dart calls `take` on
   `ai.augustyniak.capture/quick_record`, so a cold start waits for the index to
   load (and for orphan recovery), and nothing runs twice.
+- **A held command dies with its activity.** `MainActivity` moves it out of the
+  process-wide slot on arrival, so Back during a cold start cannot leave a
+  "record" behind for the next ordinary launch.
 - **A replayed intent must never open the microphone**: intents from Recents and
   from a recreated activity are ignored.
 - **Stages.** A take started or stopped by a trigger opens its capture with a
