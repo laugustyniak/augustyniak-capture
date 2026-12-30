@@ -3,6 +3,7 @@ package ai.augustyniak.capture
 import android.Manifest
 import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -12,7 +13,6 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.os.Build
-import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import io.flutter.embedding.android.FlutterActivity
@@ -33,32 +33,18 @@ class MainActivity : FlutterActivity() {
     private val mediaExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    /** The trigger command Dart has not collected yet. */
-    private var pendingQuickRecord: String? = null
     private var quickRecordChannel: MethodChannel? = null
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        // A recreated activity still carries the intent that first started it;
-        // replaying it would open the microphone unasked.
-        if (savedInstanceState == null) holdQuickRecord(intent)
-    }
-
+    /**
+     * A trigger fired while the app was running. The intent itself is ignored:
+     * the command is in [QuickRecordIntents], where only this app can put it.
+     * A cold start needs no ping, as Dart takes it once it has loaded.
+     */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (holdQuickRecord(intent)) {
+        if (QuickRecordIntents.hasPending) {
             quickRecordChannel?.invokeMethod("available", null)
         }
-    }
-
-    private fun holdQuickRecord(intent: Intent): Boolean {
-        val command = QuickRecordIntents.command(
-            intent.action,
-            intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0,
-        ) ?: return false
-        pendingQuickRecord = command
-        setIntent(Intent(this, MainActivity::class.java))
-        return true
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -90,8 +76,7 @@ class MainActivity : FlutterActivity() {
         ).apply {
             setMethodCallHandler { call, result ->
                 if (call.method == "take") {
-                    result.success(pendingQuickRecord)
-                    pendingQuickRecord = null
+                    result.success(QuickRecordIntents.take())
                 } else {
                     result.notImplemented()
                 }
@@ -155,11 +140,18 @@ class MainActivity : FlutterActivity() {
      */
     private fun askToNotify() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+        val preferences = getPreferences(Context.MODE_PRIVATE)
+        val granted = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
             PackageManager.PERMISSION_GRANTED
+        if (!QuickRecordIntents.shouldAskToNotify(
+                Build.VERSION.SDK_INT,
+                granted,
+                preferences.getBoolean(ASKED_TO_NOTIFY, false),
+            )
         ) {
             return
         }
+        preferences.edit().putBoolean(ASKED_TO_NOTIFY, true).apply()
         requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFY_REQUEST)
     }
 
@@ -519,6 +511,7 @@ class MainActivity : FlutterActivity() {
         private const val CLIPBOARD_DIRECTORY = "AugustyniakCapture"
         private const val SESSION_CHANNEL = "ai.augustyniak.capture/capture_session"
         private const val NOTIFY_REQUEST = 565
+        private const val ASKED_TO_NOTIFY = "asked_to_notify"
         private const val QUICK_RECORD_CHANNEL = "ai.augustyniak.capture/quick_record"
 
         // Long enough that the loop is not a spin, short enough that a codec

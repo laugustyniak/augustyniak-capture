@@ -39,22 +39,26 @@ surfaces (#565). None holds capture logic: each sends one command to
 
 | Trigger | Intent action (`ai.augustyniak.capture.action.…`) | Command |
 | --- | --- | --- |
-| "Record" launcher entry (`.RecordAlias`) | `MAIN`, forwarded as `RECORD` | `record`: start, no-op while recording |
+| "Record" launcher entry (`.RecordAlias`) | any: the alias only records | `record`: start, no-op while recording |
 | App shortcut "Record" (`res/xml/shortcuts.xml`) | `RECORD` | `record` |
 | Quick Settings tile "Capture" | `TOGGLE_RECORD` | `toggle` |
 | "Stop" on the recording notification | `STOP_RECORD` | `stop`: no-op when idle |
 
-- **The alias, shortcut and tile go through `QuickRecordActivity`**, which draws
-  nothing and forwards to `MainActivity` with `SINGLE_TOP | CLEAR_TOP`. A static
-  shortcut aimed at `MainActivity` would be started with `CLEAR_TASK` and destroy
-  a running take.
-- **The command is pulled, not pushed.** `MainActivity` holds it until Dart calls
-  `take` on `ai.augustyniak.capture/quick_record`, so a cold start waits for the
-  index to load (and for orphan recovery), and nothing runs twice.
+- **All four go through `QuickRecordActivity`**, which draws nothing, holds the
+  command in memory and brings `MainActivity` forward with
+  `SINGLE_TOP | CLEAR_TOP`. A static shortcut aimed at `MainActivity` would be
+  started with `CLEAR_TASK` and destroy a running take.
+- **Who may send what.** `QuickRecordActivity` is not exported and
+  `MainActivity` reads no action from its intent, so another app cannot stop or
+  toggle a take. The shortcut targets the alias.
+- **Accepted pending the owner's decision:** the alias is exported, as a launcher
+  entry must be, so any foreground app can start a take through it, and could
+  later read the transcript from the clipboard. The take is on screen.
+- **The command is pulled, not pushed.** It waits until Dart calls `take` on
+  `ai.augustyniak.capture/quick_record`, so a cold start waits for the index to
+  load (and for orphan recovery), and nothing runs twice.
 - **A replayed intent must never open the microphone**: intents from Recents and
   from a recreated activity are ignored.
-- `MainActivity` and the alias are exported, as launcher entries must be, so
-  another installed app can start a take. It does so with the app on screen.
 - **Stages.** A take started or stopped by a trigger opens its capture with a
   stage line (`RecordingsController.stageOf`): Saved, Transcribing, Rewriting
   into an instruction (only with a writer configured and auto-rewrite on),
@@ -67,7 +71,7 @@ surfaces (#565). None holds capture logic: each sends one command to
   Open app → "Record".
 - **App shortcut:** long-press the app icon → "Record" (drag it to pin it).
 - **Tile:** pull down Quick Settings → edit → add "Capture".
-- The notification's "Stop" needs notifications allowed. Android 13+ asks when
-  the first take starts; after a refusal, allow them in Settings → Apps →
+- The notification's "Stop" needs notifications allowed. Android 13+ asks once,
+  when the first take starts; after a refusal, allow them in Settings → Apps →
   Augustyniak Capture → Notifications.
 

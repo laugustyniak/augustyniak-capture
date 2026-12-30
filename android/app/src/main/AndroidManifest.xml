@@ -69,12 +69,13 @@
           Quick record. The alias is a second launcher entry, "Record", so it can
           be bound to a hardware key (Samsung: side key double press, open app).
           It points at a drawless activity that forwards to MainActivity; see
-          QuickRecordActivity for why. Declared after MainActivity so that one
-          stays the package's default launch target.
+          QuickRecordActivity for why. Only the alias is exported, and it can
+          only start a take. Declared after MainActivity so that one stays the
+          package's default launch target.
         -->
         <activity
             android:name=".QuickRecordActivity"
-            android:exported="true"
+            android:exported="false"
             android:excludeFromRecents="true"
             android:taskAffinity=""
             android:theme="@android:style/Theme.NoDisplay" />

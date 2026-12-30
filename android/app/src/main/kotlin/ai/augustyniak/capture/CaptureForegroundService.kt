@@ -95,7 +95,9 @@ class CaptureForegroundService : Service() {
         val stop = PendingIntent.getActivity(
             this,
             1,
-            QuickRecordActivity.mainActivityIntent(this, QuickRecordIntents.STOP),
+            Intent(this, QuickRecordActivity::class.java)
+                .setAction(QuickRecordIntents.STOP)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 

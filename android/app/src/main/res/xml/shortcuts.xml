@@ -8,6 +8,6 @@
         <intent
             android:action="ai.augustyniak.capture.action.RECORD"
             android:targetPackage="ai.augustyniak.capture"
-            android:targetClass="ai.augustyniak.capture.QuickRecordActivity" />
+            android:targetClass="ai.augustyniak.capture.RecordAlias" />
     </shortcut>
 </shortcuts>
