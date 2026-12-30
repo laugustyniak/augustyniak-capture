@@ -6,6 +6,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'app/app.dart';
+import 'features/shortcuts/data/channel_quick_record_source.dart';
+import 'features/shortcuts/domain/quick_record.dart';
 import 'features/auth/data/secure_auth_storage.dart';
 import 'features/auth/domain/supabase_config.dart';
 import 'features/shortcuts/data/app_links_shortcut_link_source.dart';
@@ -71,6 +73,9 @@ Future<void> main(List<String> args) async {
       shortcutLinkSource: Platform.isLinux
           ? AppLinksShortcutLinkSource()
           : const NoopShortcutLinkSource(),
+      quickRecordSource: Platform.isAndroid
+          ? const ChannelQuickRecordSource()
+          : const NoopQuickRecordSource(),
     ),
   );
 }

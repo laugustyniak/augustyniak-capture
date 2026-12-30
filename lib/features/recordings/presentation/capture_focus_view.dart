@@ -524,8 +524,6 @@ String _emptyTextFor(Recording recording) => switch (recording.status) {
   RecordingStatus.completed => 'This capture produced no text.',
 };
 
-/// Why processing failed, with the one fix the app can offer in place when
-/// the cause is a missing model.
 class _StageLine extends StatelessWidget {
   _StageLine({required this.stage});
 
@@ -552,6 +550,8 @@ class _StageLine extends StatelessWidget {
   }
 }
 
+/// Why processing failed, with the one fix the app can offer in place when
+/// the cause is a missing model.
 class _ErrorBox extends StatelessWidget {
   _ErrorBox({required this.error, this.onConfigureModels});
 

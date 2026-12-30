@@ -66,6 +66,16 @@ class _Writer implements InstructionWriter {
   }
 }
 
+/// Takes the raw transcript, refuses the rewrite that follows.
+class _SecondCopyFails implements ClipboardSink {
+  int calls = 0;
+
+  @override
+  Future<void> copy(String text) async {
+    if (++calls == 2) throw StateError('no clipboard');
+  }
+}
+
 class _BrokenClipboard implements ClipboardSink {
   @override
   Future<void> copy(String text) async => throw StateError('no clipboard');
@@ -157,6 +167,14 @@ void main() {
 
   test('a failed rewrite still ends on Copied for the raw text', () async {
     expect((await labels(writer: _Writer(fails: true))).last, 'Copied');
+  });
+
+  test('a rewrite that did not reach the clipboard is not Copied', () async {
+    final List<String> seen = await labels(
+      writer: _Writer(),
+      clipboard: _SecondCopyFails(),
+    );
+    expect(seen.last, 'Transcribed');
   });
 
   test('a refusing clipboard is never reported as Copied', () async {

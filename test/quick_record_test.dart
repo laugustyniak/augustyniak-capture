@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:augustyniak_capture/features/recordings/data/recordings_repository.dart';
 import 'package:augustyniak_capture/features/recordings/presentation/recordings_controller.dart';
 import 'package:augustyniak_capture/features/shortcuts/data/channel_quick_record_source.dart';
@@ -150,6 +152,47 @@ void main() {
 
     expect(controller.stops, 1);
     expect(dispatcher.claimQuickCapture('take-1'), isTrue);
+  });
+
+  test('a command sent while a start is pending waits for it', () async {
+    final Completer<void> gate = Completer<void>();
+    final _Source slow = _Source();
+    int starts = 0;
+    final QuickRecordDispatcher gated = QuickRecordDispatcher(
+      source: slow,
+      recordings: controller,
+      start: () async {
+        starts++;
+        await gate.future;
+        controller.recording = true;
+      },
+    )..start();
+    await gated.markReady();
+
+    slow.send(QuickRecordCommand.toggle);
+    await _settle();
+    slow.send(QuickRecordCommand.toggle);
+    await _settle();
+    expect(starts, 1);
+    expect(controller.stops, 0);
+
+    gate.complete();
+    await _settle();
+    expect(starts, 1);
+    expect(controller.stops, 1);
+  });
+
+  test('the channel source reports a command arriving at a running app', () async {
+    int pings = 0;
+    const ChannelQuickRecordSource().listen(() => pings++);
+    await messenger.handlePlatformMessage(
+      'ai.augustyniak.capture/quick_record',
+      const StandardMethodCodec().encodeMethodCall(
+        const MethodCall('available'),
+      ),
+      (_) {},
+    );
+    expect(pings, 1);
   });
 
   test('the channel source maps the native command names', () async {

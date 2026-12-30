@@ -88,7 +88,6 @@ import '../../shortcuts/presentation/quick_capture_flow.dart';
 import '../../shortcuts/presentation/quick_capture_panel.dart';
 import '../../shortcuts/presentation/shortcut_link_dispatcher.dart';
 import '../../shortcuts/presentation/quick_record_dispatcher.dart';
-import '../../shortcuts/data/channel_quick_record_source.dart';
 import '../../shortcuts/domain/quick_record.dart';
 import '../../shortcuts/presentation/shortcuts_coordinator.dart';
 import '../../timer/data/asset_alarm_player.dart';
@@ -171,6 +170,7 @@ class RecordingsPage extends StatefulWidget {
     this.e2eeService,
     this.launchArguments = const <String>[],
     this.shortcutLinkSource = const NoopShortcutLinkSource(),
+    this.quickRecordSource = const NoopQuickRecordSource(),
     this.syncBinding,
     this.decisionPollInterval = const Duration(seconds: 30),
     this.dispatcherSyncInterval = const Duration(minutes: 2),
@@ -233,6 +233,9 @@ class RecordingsPage extends StatefulWidget {
   /// the running instance — how GNOME Wayland, where no app may grab a key,
   /// reaches the same `ShortcutsCoordinator.handle` a hotkey does.
   final ShortcutLinkSource shortcutLinkSource;
+
+  /// The Android quick-record triggers.
+  final QuickRecordSource quickRecordSource;
 
   /// Which account this device's library belongs to (#206): its gate runs
   /// before every Supabase run, and the Account card shows and changes it.
@@ -841,20 +844,7 @@ class _RecordingsPageState extends State<RecordingsPage>
         if (!mounted) return;
         await _showQuickCapture(context);
       },
-      // The root overlay makes the live capture visible above a compact detail
-      // or modal without removing that route and its unsaved state. The Queue
-      // still becomes the base tab, so after Save the new capture is visible.
-      revealQueue: () async {
-        if (!mounted) return;
-        if (navigationIndex != queueIndex) {
-          setState(() => navigationIndex = queueIndex);
-        }
-        _recordingOverlay.show(
-          context,
-          controller: controller,
-          projects: projects.projects,
-        );
-      },
+      revealQueue: _revealRecording,
       // A session started from a hotkey is otherwise invisible: the dial, the
       // countdown and the alarm choice all live on one tab, and a shortcut that
       // cannot be told apart from an unregistered one is the failure this app
@@ -867,17 +857,15 @@ class _RecordingsPageState extends State<RecordingsPage>
       windowPresenter: windowPresenter,
       logSink: logs,
     );
-    // Started now so a URL arriving during bootstrap is held rather than lost;
-    // `_bootstrap()` releases it once the queue has loaded.
     quickRecord = QuickRecordDispatcher(
-      source: Platform.isAndroid
-          ? const ChannelQuickRecordSource()
-          : const NoopQuickRecordSource(),
+      source: widget.quickRecordSource,
       recordings: controller,
-      start: _startRecording,
+      start: _startQuickRecording,
       logSink: logs,
     )..start();
     controller.addedCapture.addListener(_showQuickRecordStages);
+    // Started now so a URL arriving during bootstrap is held rather than lost;
+    // `_bootstrap()` releases it once the queue has loaded.
     shortcutLinks = ShortcutLinkDispatcher(
       source: widget.shortcutLinkSource,
       handle: shortcuts.handle,
@@ -2055,6 +2043,27 @@ class _RecordingsPageState extends State<RecordingsPage>
         },
       ),
     );
+  }
+
+  /// The root overlay makes the live capture visible above a compact detail or
+  /// modal without removing that route and its unsaved state. The Queue still
+  /// becomes the base tab, so after Save the new capture is visible.
+  Future<void> _revealRecording() async {
+    if (!mounted) return;
+    if (navigationIndex != queueIndex) {
+      setState(() => navigationIndex = queueIndex);
+    }
+    _recordingOverlay.show(
+      context,
+      controller: controller,
+      projects: projects.projects,
+    );
+  }
+
+  /// The FAB's handler, then what a desktop hotkey does to show the take.
+  Future<void> _startQuickRecording() async {
+    await _startRecording();
+    if (controller.isRecording) await _revealRecording();
   }
 
   /// Opens a quick-recorded capture on its stage line once it is saved.

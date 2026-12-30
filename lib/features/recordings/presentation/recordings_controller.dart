@@ -1022,6 +1022,8 @@ class RecordingsController extends ChangeNotifier {
       });
       if (!stored) return;
       _logSink.log('Instruction written.', recordingId: id);
+      // The raw copy no longer counts: what is meant to be pasted is this.
+      _copiedIds.remove(id);
       await _copyToClipboard(written, id);
     } on InstructionNotConfiguredException catch (exception) {
       _instructionErrors[id] = exception.toString();
