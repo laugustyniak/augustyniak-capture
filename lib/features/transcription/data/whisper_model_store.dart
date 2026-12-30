@@ -138,7 +138,7 @@ class WhisperModelStore {
           id: model.id,
           path: path,
           bytes: await File(path).length(),
-          verified: await _isVerified(model, path),
+          verified: await _isWholeVerified(model, path),
         ),
       );
     }
@@ -180,6 +180,18 @@ class WhisperModelStore {
     return false;
   }
 
+  /// [_isVerified] for the model and, when it has one, for its companion: half
+  /// a checked model is not a checked one.
+  Future<bool> _isWholeVerified(WhisperModel model, String path) async {
+    final WhisperModel? companion = model.companion;
+    return await _isVerified(model, path) &&
+        (companion == null ||
+            await _isVerified(
+              companion,
+              await _pathNamed(companion.fileName),
+            ));
+  }
+
   Future<bool> _isVerified(WhisperModel model, String path) async {
     final String? pinned = model.sha256;
     if (pinned == null) return false;
@@ -209,20 +221,60 @@ class WhisperModelStore {
     Future<void>? cancelledBy,
   }) async {
     final WhisperModel? companion = model.companion;
-    if (companion != null) {
-      // First and silently: it is a small fraction of the model, and progress
-      // reported for it would run the bar to the end twice.
-      await download(companion, cancelledBy: cancelledBy);
+    if (companion == null) {
+      return _fetch(model, onProgress: onProgress, cancelledBy: cancelledBy);
     }
+    final String companionPath = await _pathNamed(companion.fileName);
+    final bool hadCompanion = await File(companionPath).exists();
+    // First and silently: it is a small fraction of the model, and progress
+    // reported for it would run the bar to the end twice. An installed one is
+    // kept only while it still matches the pin — nothing in the UI offers to
+    // download a companion on its own.
+    await _fetch(companion, cancelledBy: cancelledBy, onlyIfVerified: true);
+    try {
+      final InstalledModel installed = await _fetch(
+        model,
+        onProgress: onProgress,
+        cancelledBy: cancelledBy,
+      );
+      return InstalledModel(
+        id: installed.id,
+        path: installed.path,
+        bytes: installed.bytes,
+        verified: await _isWholeVerified(model, installed.path),
+      );
+    } catch (_) {
+      // A companion this attempt brought in has no row to delete it from.
+      if (!hadCompanion) {
+        for (final String suffix in <String>['', verifiedSuffix]) {
+          final File file = File('$companionPath$suffix');
+          if (await file.exists()) await file.delete();
+        }
+      }
+      rethrow;
+    }
+  }
+
+  /// One file of [download]. [onlyIfVerified] replaces an installed file that
+  /// does not carry the current pin's marker instead of keeping it.
+  Future<InstalledModel> _fetch(
+    WhisperModel model, {
+    void Function(ModelDownloadProgress progress)? onProgress,
+    Future<void>? cancelledBy,
+    bool onlyIfVerified = false,
+  }) async {
     final String path = await _pathNamed(model.fileName);
     final File destination = File(path);
     if (await destination.exists()) {
-      return InstalledModel(
-        id: model.id,
-        path: path,
-        bytes: await destination.length(),
-        verified: await _isVerified(model, path),
-      );
+      final bool verified = await _isVerified(model, path);
+      if (verified || !onlyIfVerified || model.sha256 == null) {
+        return InstalledModel(
+          id: model.id,
+          path: path,
+          bytes: await destination.length(),
+          verified: verified,
+        );
+      }
     }
 
     final File partial = File('$path$partialSuffix');

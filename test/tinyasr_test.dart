@@ -57,7 +57,12 @@ class _ReadyEngine implements LocalTranscriptionEngine {
     required File audio,
     required String modelPath,
     String? language,
-  }) async => 'text';
+  }) async {
+    this.modelPath = modelPath;
+    return 'text';
+  }
+
+  String? modelPath;
 }
 
 WhisperModel _gzModel(
@@ -138,7 +143,37 @@ void main() {
       );
     });
 
-    test('legacy: a build that lacks the kind reads it inertly', () {
+    test(
+      'legacy: settings written before this kind existed load unchanged',
+      () {
+        final AppSettings settings = AppSettings.fromJson(<String, dynamic>{
+          'profiles': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'id': 'a',
+              'name': 'Old',
+              'endpoint': 'https://x.pl',
+            },
+            <String, dynamic>{
+              'id': 'b',
+              'name': 'Base',
+              'endpoint': '',
+              'kind': 'localWhisper',
+              'model': 'base-q5_1',
+            },
+          ],
+          'activeProfileId': 'b',
+        });
+
+        expect(
+          settings.profiles.map((ProviderProfile it) => it.kind),
+          <ProfileKind>[ProfileKind.transcription, ProfileKind.localWhisper],
+        );
+        expect(settings.activeProfile!.model, 'base-q5_1');
+        expect(settings.activeProfile!.language, isNull);
+      },
+    );
+
+    test('a build that lacks a kind reads it inertly', () {
       final ProviderProfile asOldBuildReadsIt = ProviderProfile.fromJson(
         <String, dynamic>{...local.toJson(), 'kind': 'aKindFromTheFuture'},
       );
@@ -304,6 +339,89 @@ void main() {
       expect(names(), isEmpty);
     });
 
+    test('a failed pack download does not leave its VAD behind', () async {
+      final WhisperModel model = _gzModel(
+        'pack',
+        packed,
+        companion: _gzModel('vad', packedVad),
+      );
+      final _FakeHttp client = _FakeHttp(<String, List<int>>{
+        'vad.gz': packedVad,
+      });
+
+      await expectLater(
+        storeWith(client).download(model),
+        throwsA(isA<ModelDownloadException>()),
+      );
+      expect(names(), isEmpty);
+    });
+
+    test('a changed VAD pin fetches it again', () async {
+      final _FakeHttp client = _FakeHttp(<String, List<int>>{
+        'pack.gz': packed,
+        'vad.gz': packedVad,
+      });
+      await storeWith(client).download(
+        _gzModel('pack', packed, companion: _gzModel('vad', packedVad)),
+      );
+
+      final List<int> newVad = utf8.encode('newer vad ' * 50);
+      client.bodies['vad.gz'] = gzip.encode(newVad);
+      final InstalledModel installed = await storeWith(client).download(
+        _gzModel(
+          'pack',
+          packed,
+          companion: _gzModel('vad', client.bodies['vad.gz']!),
+        ),
+      );
+
+      expect(File(p.join(dir.path, 'vad.bin')).readAsBytesSync(), newVad);
+      expect(installed.verified, isTrue);
+    });
+
+    test('verified means the pack and its VAD both are', () async {
+      final WhisperModel pl = TinyAsrModelCatalog.all.single;
+      final WhisperModelStore store = storeWith(
+        _FakeHttp(<String, List<int>>{}),
+      );
+      File marker(WhisperModel model) => File(
+        p.join(
+          dir.path,
+          '${model.fileName}${WhisperModelStore.verifiedSuffix}',
+        ),
+      );
+      for (final WhisperModel model in <WhisperModel>[pl, pl.companion!]) {
+        File(p.join(dir.path, model.fileName)).writeAsStringSync('bytes');
+        marker(model).writeAsStringSync(model.sha256!);
+      }
+      expect((await store.installed()).single.verified, isTrue);
+
+      marker(pl.companion!).writeAsStringSync('b' * 64);
+      expect((await store.installed()).single.verified, isFalse);
+    });
+
+    test('the store resolves an installed pack for a local profile', () async {
+      final WhisperModel pl = TinyAsrModelCatalog.all.single;
+      for (final WhisperModel model in <WhisperModel>[pl, pl.companion!]) {
+        File(p.join(dir.path, model.fileName)).writeAsStringSync('bytes');
+      }
+      final _ReadyEngine engine = _ReadyEngine();
+      final SettingsController controller = SettingsController(
+        repository: FakeSettingsRepository(),
+        tinyAsrEngine: engine,
+        localModelPath: storeWith(_FakeHttp(<String, List<int>>{})).pathFor,
+      );
+      addTearDown(controller.dispose);
+      await controller.initialize();
+      await controller.useLocalModel(pl);
+      final File audio = File(p.join(dir.path, 'a.m4a'))
+        ..writeAsStringSync('audio');
+
+      await controller.transcriptionService.transcribe(audio);
+
+      expect(engine.modelPath, p.join(dir.path, pl.fileName));
+    });
+
     test('a pack without its VAD is not installed', () async {
       final WhisperModel pl = TinyAsrModelCatalog.all.single;
       final WhisperModelStore store = storeWith(
@@ -329,7 +447,10 @@ void main() {
     final String shell = File(
       'lib/features/recordings/presentation/recordings_page.dart',
     ).readAsStringSync();
-    expect(shell, contains('localModelPath:'));
+    expect(
+      shell,
+      matches(RegExp(r'localModelPath:\s*WhisperModelStore\(\)\.pathFor')),
+    );
     expect(shell, contains('TinyAsrFfiEngine('));
   });
 }
