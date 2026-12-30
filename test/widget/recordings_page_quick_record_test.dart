@@ -3,7 +3,10 @@ import 'dart:io';
 import 'package:augustyniak_capture/core/database/app_database.dart';
 import 'package:augustyniak_capture/features/recordings/presentation/recording_view.dart';
 import 'package:augustyniak_capture/features/recordings/presentation/recordings_page.dart';
+import 'package:augustyniak_capture/features/shortcuts/domain/hotkey_binding.dart';
+import 'package:augustyniak_capture/features/shortcuts/domain/hotkey_registrar.dart';
 import 'package:augustyniak_capture/features/shortcuts/domain/quick_record.dart';
+import 'package:augustyniak_capture/features/shortcuts/domain/shortcut_action.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -27,6 +30,21 @@ class _Source implements QuickRecordSource {
   void send(QuickRecordCommand command) {
     pending = command;
     ping?.call();
+  }
+}
+
+/// Keeps the page off the desktop session: on Wayland the real registrar talks
+/// to the GlobalShortcuts portal, which may ask the user for permission.
+class _Registrar extends NoopHotkeyRegistrar {
+  int applies = 0;
+
+  @override
+  Future<Set<ShortcutAction>> apply(
+    Map<ShortcutAction, HotkeyBinding> bindings,
+    ShortcutTrigger onTriggered,
+  ) async {
+    applies++;
+    return const <ShortcutAction>{};
   }
 }
 
@@ -119,8 +137,14 @@ void main() {
     WidgetTester tester,
   ) async {
     final _Source source = _Source()..pending = QuickRecordCommand.record;
+    final _Registrar registrar = _Registrar();
     await tester.pumpWidget(
-      MaterialApp(home: RecordingsPage(quickRecordSource: source)),
+      MaterialApp(
+        home: RecordingsPage(
+          quickRecordSource: source,
+          hotkeyRegistrar: registrar,
+        ),
+      ),
     );
     final dynamic page = tester.state(find.byType(RecordingsPage));
     // Held until the index has loaded.
@@ -166,6 +190,8 @@ void main() {
     expect(find.byType(RecordingView).hitTestable(), findsOneWidget);
     source.send(QuickRecordCommand.stop);
     await until(tester, () => !(page.controller.isRecording as bool));
+
+    expect(registrar.applies, greaterThan(0));
 
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 5));

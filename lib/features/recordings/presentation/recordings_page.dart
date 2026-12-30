@@ -171,6 +171,7 @@ class RecordingsPage extends StatefulWidget {
     this.launchArguments = const <String>[],
     this.shortcutLinkSource = const NoopShortcutLinkSource(),
     this.quickRecordSource = const NoopQuickRecordSource(),
+    this.hotkeyRegistrar,
     this.syncBinding,
     this.decisionPollInterval = const Duration(seconds: 30),
     this.dispatcherSyncInterval = const Duration(minutes: 2),
@@ -236,6 +237,10 @@ class RecordingsPage extends StatefulWidget {
 
   /// The Android quick-record triggers.
   final QuickRecordSource quickRecordSource;
+
+  /// Null picks this platform's registrar. A test passes a no-op so the page
+  /// never reaches the desktop session.
+  final HotkeyRegistrar? hotkeyRegistrar;
 
   /// Which account this device's library belongs to (#206): its gate runs
   /// before every Supabase run, and the Account card shows and changes it.
@@ -955,7 +960,8 @@ class _RecordingsPageState extends State<RecordingsPage>
   /// [LinuxHotkeyRegistrar].
   /// Kept so bootstrap can tell the portal registrar, which may wait on a
   /// permission dialog, from the ones that answer at once.
-  late final HotkeyRegistrar _hotkeyRegistrar = _buildHotkeyRegistrar();
+  late final HotkeyRegistrar _hotkeyRegistrar =
+      widget.hotkeyRegistrar ?? _buildHotkeyRegistrar();
 
   static HotkeyRegistrar _buildHotkeyRegistrar() {
     if (Platform.isLinux) return buildLinuxHotkeyRegistrar();
