@@ -49,7 +49,7 @@ class CaptureForegroundService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
-        setRunning(true)
+        isRunning = true
         // NOT_STICKY: if the system kills us the capture is already over, and
         // restarting a service that guards a recording nobody is making would
         // leave a notification claiming the mic is live when it is not.
@@ -57,13 +57,8 @@ class CaptureForegroundService : Service() {
     }
 
     override fun onDestroy() {
-        setRunning(false)
+        isRunning = false
         super.onDestroy()
-    }
-
-    private fun setRunning(running: Boolean) {
-        isRunning = running
-        QuickRecordTileService.refresh(this)
     }
 
     private fun ensureChannel() {

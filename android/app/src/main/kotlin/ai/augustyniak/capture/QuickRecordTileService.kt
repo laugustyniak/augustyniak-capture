@@ -2,8 +2,6 @@ package ai.augustyniak.capture
 
 import android.annotation.SuppressLint
 import android.app.PendingIntent
-import android.content.ComponentName
-import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.service.quicksettings.Tile
@@ -48,16 +46,6 @@ class QuickRecordTileService : TileService() {
         } else {
             @Suppress("DEPRECATION")
             startActivityAndCollapse(intent)
-        }
-    }
-
-    companion object {
-        /** Asks the system to redraw the tile after a take starts or ends. */
-        fun refresh(context: Context) {
-            requestListeningState(
-                context,
-                ComponentName(context, QuickRecordTileService::class.java),
-            )
         }
     }
 }

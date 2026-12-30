@@ -13,7 +13,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <!--
-      Android 13+. Denying it does not stop the service or the recording — it
+      Android 13+, asked when the first take starts. Denying it does not stop the service or the recording — it
       only suppresses the notification the service posts, so the capture keeps
       running and merely loses its indicator.
     -->

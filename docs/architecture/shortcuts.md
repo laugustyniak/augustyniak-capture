@@ -67,6 +67,7 @@ surfaces (#565). None holds capture logic: each sends one command to
   Open app → "Record".
 - **App shortcut:** long-press the app icon → "Record" (drag it to pin it).
 - **Tile:** pull down Quick Settings → edit → add "Capture".
-- The notification's "Stop" needs notifications allowed for the app
-  (Settings → Apps → Augustyniak Capture → Notifications).
+- The notification's "Stop" needs notifications allowed. Android 13+ asks when
+  the first take starts; after a refusal, allow them in Settings → Apps →
+  Augustyniak Capture → Notifications.
 

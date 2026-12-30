@@ -1,8 +1,10 @@
 package ai.augustyniak.capture
 
+import android.Manifest
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.media.MediaCodec
 import android.media.MediaExtractor
@@ -126,6 +128,7 @@ class MainActivity : FlutterActivity() {
             when (call.method) {
                 "begin" -> {
                     CaptureForegroundService.start(this)
+                    askToNotify()
                     result.success(true)
                 }
                 "end" -> {
@@ -143,6 +146,35 @@ class MainActivity : FlutterActivity() {
                 error.message ?: error.javaClass.simpleName,
                 null,
             )
+        }
+    }
+
+    /**
+     * Android 13+ hides the recording notification, and its Stop action, until
+     * the user allows notifications. Refusing costs only those.
+     */
+    private fun askToNotify() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFY_REQUEST)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        // The notification posted before the grant is not shown retroactively.
+        if (requestCode == NOTIFY_REQUEST &&
+            grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED &&
+            CaptureForegroundService.isRunning
+        ) {
+            CaptureForegroundService.start(this)
         }
     }
 
@@ -486,6 +518,7 @@ class MainActivity : FlutterActivity() {
         private const val CLIPBOARD_CHANNEL = "ai.augustyniak.capture/clipboard"
         private const val CLIPBOARD_DIRECTORY = "AugustyniakCapture"
         private const val SESSION_CHANNEL = "ai.augustyniak.capture/capture_session"
+        private const val NOTIFY_REQUEST = 565
         private const val QUICK_RECORD_CHANNEL = "ai.augustyniak.capture/quick_record"
 
         // Long enough that the loop is not a spin, short enough that a codec
