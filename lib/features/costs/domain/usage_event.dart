@@ -11,7 +11,8 @@ enum UsageStage {
   triage,
   cleanup,
   embedding,
-  instruction;
+  instruction,
+  callChat;
 
   static UsageStage? fromName(String? name) =>
       name == null ? null : UsageStage.values.asNameMap()[name];
@@ -26,6 +27,7 @@ enum UsageStage {
     UsageStage.cleanup => 'CLEAN-UP',
     UsageStage.embedding => 'EMBEDDING',
     UsageStage.instruction => 'INSTRUCTION',
+    UsageStage.callChat => 'CALL CHAT',
   };
 }
 

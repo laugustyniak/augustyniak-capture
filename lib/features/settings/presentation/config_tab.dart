@@ -24,6 +24,7 @@ import '../domain/queue_density.dart';
 import '../domain/token_cipher.dart';
 import 'backup_section.dart';
 import 'byoc_storage_section.dart';
+import 'calls_section.dart';
 import 'command_section.dart';
 import 'enrichment_context_section.dart';
 import 'dispatcher_device_section.dart';
@@ -949,6 +950,8 @@ class _ConfigTabState extends State<ConfigTab> {
         onExport: widget.onExportArchive,
         onImport: widget.onImportArchive,
       ),
+      const SizedBox(height: 22),
+      CallsSection(controller: widget.controller),
       const SizedBox(height: 22),
       SectionHeader(title: 'STORAGE'),
       const SizedBox(height: 12),

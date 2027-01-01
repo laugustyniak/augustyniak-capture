@@ -3,6 +3,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../../core/http/transport_guard.dart';
 import '../../../core/security/owner_only_file.dart';
+import '../../calls/domain/call_session.dart';
 import '../../costs/domain/model_price.dart';
 import '../../costs/domain/price_book.dart';
 import '../../costs/domain/usage_sink.dart';
@@ -867,6 +868,86 @@ class SettingsController extends ChangeNotifier {
   Future<void> setDispatcherDevice(bool value) async {
     if (value == _settings.dispatcherDevice) return;
     await _persist(_settings.copyWith(dispatcherDevice: value));
+  }
+
+  /// Resolved device-local configuration for the Calls module.
+  CallsLibraryConfig get callsConfig => CallsLibraryConfig(
+    indexDbPath: _settings.callsIndexPath ?? CallsLibraryConfig.defaultIndexDbPath,
+    callsDir: _settings.callsDir ?? CallsLibraryConfig.defaultCallsDir,
+    liveDir: _settings.callsLiveDir ?? CallsLibraryConfig.defaultLiveDir,
+    archiveDir: _settings.callsArchiveDir ?? CallsLibraryConfig.defaultArchiveDir,
+    webSearchUrl: _settings.callsWebSearchUrl,
+  );
+
+  String? get callsIndexPath => _settings.callsIndexPath;
+  String? get callsDir => _settings.callsDir;
+  String? get callsLiveDir => _settings.callsLiveDir;
+  String? get callsArchiveDir => _settings.callsArchiveDir;
+  String? get callsWebSearchUrl => _settings.callsWebSearchUrl;
+
+  Future<void> setCallsIndexPath(String? value) async {
+    final String trimmed = value?.trim() ?? '';
+    if (trimmed.isEmpty) {
+      if (_settings.callsIndexPath == null) return;
+      await _persist(_settings.copyWith(clearCallsIndexPath: true));
+      return;
+    }
+    if (trimmed == _settings.callsIndexPath) return;
+    await _persist(_settings.copyWith(callsIndexPath: trimmed));
+  }
+
+  Future<void> setCallsDir(String? value) async {
+    final String trimmed = value?.trim() ?? '';
+    if (trimmed.isEmpty) {
+      if (_settings.callsDir == null) return;
+      await _persist(_settings.copyWith(clearCallsDir: true));
+      return;
+    }
+    if (trimmed == _settings.callsDir) return;
+    await _persist(_settings.copyWith(callsDir: trimmed));
+  }
+
+  Future<void> setCallsLiveDir(String? value) async {
+    final String trimmed = value?.trim() ?? '';
+    if (trimmed.isEmpty) {
+      if (_settings.callsLiveDir == null) return;
+      await _persist(_settings.copyWith(clearCallsLiveDir: true));
+      return;
+    }
+    if (trimmed == _settings.callsLiveDir) return;
+    await _persist(_settings.copyWith(callsLiveDir: trimmed));
+  }
+
+  Future<void> setCallsArchiveDir(String? value) async {
+    final String trimmed = value?.trim() ?? '';
+    if (trimmed.isEmpty) {
+      if (_settings.callsArchiveDir == null) return;
+      await _persist(_settings.copyWith(clearCallsArchiveDir: true));
+      return;
+    }
+    if (trimmed == _settings.callsArchiveDir) return;
+    await _persist(_settings.copyWith(callsArchiveDir: trimmed));
+  }
+
+  /// Saves an optional SearXNG / custom JSON web search endpoint.
+  ///
+  /// Throws [ArgumentError] when a non-empty URL fails [providerEndpointIsAllowed]
+  /// (plain HTTP to a public host or an unsupported scheme).
+  Future<void> setCallsWebSearchUrl(String? value) async {
+    final String trimmed = value?.trim() ?? '';
+    if (trimmed.isEmpty) {
+      if (_settings.callsWebSearchUrl == null) return;
+      await _persist(_settings.copyWith(clearCallsWebSearchUrl: true));
+      return;
+    }
+    final Uri? uri = Uri.tryParse(trimmed);
+    if (uri == null || !uri.hasScheme || !providerEndpointIsAllowed(uri)) {
+      throw ArgumentError(
+        'Web search URL must use https://, or http:// on localhost / a private network.',
+      );
+    }
+    if (trimmed == _settings.callsWebSearchUrl) return;
+    await _persist(_settings.copyWith(callsWebSearchUrl: trimmed));
   }
 
   /// Where captures are mirrored as markdown, or null when nothing is.
