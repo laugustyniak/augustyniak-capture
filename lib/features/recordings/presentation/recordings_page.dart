@@ -13,6 +13,13 @@ import 'package:path_provider/path_provider.dart';
 import '../../../app/ui_kit.dart';
 import '../../../core/database/app_database.dart';
 import '../../../core/security/owner_only_file.dart';
+import '../../calls/data/http_call_chat_service.dart';
+import '../../calls/data/http_web_search_service.dart';
+import '../../calls/data/local_calls_repository.dart';
+import '../../calls/data/sqlite_call_chat_repository.dart';
+import '../../calls/domain/call_chat_repository.dart';
+import '../../calls/presentation/calls_controller.dart';
+import '../../calls/presentation/calls_tab.dart';
 import '../../auth/domain/auth_gateway.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../backup/data/file_picker_archive_location.dart';
@@ -68,6 +75,7 @@ import '../../settings/data/settings_repository.dart';
 import '../../settings/domain/animation_speed.dart';
 import '../../settings/domain/app_settings.dart';
 import '../../settings/domain/app_theme_mode.dart';
+import '../../settings/domain/provider_profile.dart';
 import '../../settings/domain/session_host.dart';
 import '../../projects/presentation/projects_controller.dart';
 import '../../projects/presentation/projects_tab.dart';
@@ -316,9 +324,11 @@ class _RecordingsPageState extends State<RecordingsPage>
   // Indices used in code; Timer, Projects, Logs and Config are selected only by
   // the navigation itself.
   static const int queueIndex = 0;
-  static const int timerIndex = 1;
-  static const int workIndex = 2;
-  static const int modelsIndex = 5;
+  static const int timerIndex = 2;
+  static const int workIndex = 3;
+  static const int clipboardIndex = 5;
+  static const int modelsIndex = 6;
+  static const int configIndex = 8;
 
   static const List<({IconData icon, String label, String shortLabel})>
   destinations = <({IconData icon, String label, String shortLabel})>[
@@ -327,6 +337,7 @@ class _RecordingsPageState extends State<RecordingsPage>
       label: 'QUEUE',
       shortLabel: 'QUEUE',
     ),
+    (icon: Icons.call_outlined, label: 'CALLS', shortLabel: 'CALLS'),
     // Beside the Queue rather than beside Config: a focus session is something
     // you *do*, on the same footing as capturing, not something you set up once.
     (icon: Icons.timer_outlined, label: 'TIMER', shortLabel: 'TIMER'),
@@ -351,6 +362,10 @@ class _RecordingsPageState extends State<RecordingsPage>
   /// a resolver rather than capturing it, and drops an event rather than
   /// throwing while it is still null.
   UsageRepository? _usageRepository;
+  CallChatRepository? _callChatRepository;
+  final CallChatRepository _fallbackCallChatRepository =
+      MemoryCallChatRepository();
+  late final CallsController callsController;
 
   /// Null until `_bootstrap()`'s async `PackageInfo.fromPlatform()` call
   /// resolves — read through a resolver by the Supabase sync seam for the
@@ -810,6 +825,26 @@ class _RecordingsPageState extends State<RecordingsPage>
       log: const FileClosureLog(),
       sessions: () => timer.sessions,
     );
+    callsController = CallsController(
+      repository: LocalCallsRepository(config: () => settings.callsConfig),
+      chatRepositoryResolver: () =>
+          _callChatRepository ?? _fallbackCallChatRepository,
+      chatService: HttpCallChatService(onUsage: usageSink.recordCallChat),
+      webSearchResolver: ({
+        ProviderProfile? selectedProfile,
+        required String sessionName,
+      }) => resolveWebSearchService(
+        configuredSearchUrl: settings.callsWebSearchUrl,
+        enrichmentProfiles: settings.profilesOfKind(ProfileKind.enrichment),
+        selectedProfile: selectedProfile,
+        onUsage: usageSink.recordCallChat,
+        sessionName: sessionName,
+      ),
+      enrichmentProfilesResolver: () =>
+          settings.profilesOfKind(ProfileKind.enrichment),
+      activeEnrichmentProfileResolver: () => settings.activeEnrichmentProfile,
+      mediaOpener: SystemMediaOpener(),
+    );
     clipboardWatcher = ClipboardWatcherService(
       repository: clipboardRepository,
       autoPaste: _buildAutoPaste(),
@@ -876,6 +911,7 @@ class _RecordingsPageState extends State<RecordingsPage>
     projects.addListener(_applyActiveProject);
     listenable = Listenable.merge(<Listenable>[
       controller,
+      callsController,
       projects,
       settings,
       logs,
@@ -1104,9 +1140,17 @@ class _RecordingsPageState extends State<RecordingsPage>
     } catch (exception) {
       logs.log('Embedding store unavailable: $exception', level: LogLevel.warn);
     }
+    try {
+      _callChatRepository = SqliteCallChatRepository(
+        (await AppDatabase.getInstance()).rawDb,
+      );
+    } catch (exception) {
+      logs.log('Call chat store unavailable: $exception', level: LogLevel.warn);
+    }
     // Settings first so the very first recording already uses the saved
     // provider and capture parameters.
     await settings.initialize();
+    unawaited(callsController.refresh());
     await projects.initialize();
     // Reads the completed-session history. Awaited rather than fired off,
     // because it is one small file and an initial frame showing "0 today" that
@@ -1599,6 +1643,7 @@ class _RecordingsPageState extends State<RecordingsPage>
     _linuxCamera?.dispose();
     _recordingOverlay.dispose();
     controller.dispose();
+    callsController.dispose();
     captureDraft.dispose();
     projects.dispose();
     timer.dispose();
@@ -1785,6 +1830,12 @@ class _RecordingsPageState extends State<RecordingsPage>
                                       ),
                                     ),
                                   ],
+                                ),
+                                CallsTab(
+                                  controller: callsController,
+                                  onOpenConfig: () => setState(
+                                    () => navigationIndex = configIndex,
+                                  ),
                                 ),
                                 ConsolePageWidth(
                                   maxWidth: settings.pageMaxWidth,
@@ -2095,7 +2146,7 @@ class _RecordingsPageState extends State<RecordingsPage>
             // reads as broken; one with no count reads as a plain link.
             count: index == queueIndex
                 ? total
-                : index == 4
+                : index == clipboardIndex
                 ? clipboardWatcher.items.length
                 : null,
             warn: index == modelsIndex && settings.activeProfile == null,

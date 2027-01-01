@@ -133,6 +133,23 @@ class RecordingUsageSink implements UsageSink {
     );
   }
 
+  /// A call-chat or approved web-search request, filed under a synthetic
+  /// `call-chat:<sessionName>` id so it charges no queue capture's COST panel.
+  void recordCallChat({
+    required String sessionName,
+    required String provider,
+    required String model,
+    required MeasuredUsage usage,
+  }) {
+    _recordFor(
+      captureId: 'call-chat:$sessionName',
+      stage: UsageStage.callChat,
+      provider: provider,
+      model: model,
+      usage: usage,
+    );
+  }
+
   static String _localDate(DateTime day) {
     final DateTime local = day.toLocal();
     return '${local.year.toString().padLeft(4, '0')}-'

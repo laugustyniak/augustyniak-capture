@@ -47,6 +47,11 @@ class AppSettings {
     this.vaultPath,
     this.vaultFolder = VaultDefaults.folder,
     this.vaultCopySources = true,
+    this.callsIndexPath,
+    this.callsDir,
+    this.callsLiveDir,
+    this.callsArchiveDir,
+    this.callsWebSearchUrl,
     this.clipboardRetentionDays = 30,
     this.syncClipboard = false,
     this.timerMinutes = TimerDefaults.defaultMinutes,
@@ -247,6 +252,14 @@ class AppSettings {
   final String vaultFolder;
   final bool vaultCopySources;
 
+  /// Device-local `augustyniak-calls` locations and optional JSON search URL.
+  /// Never synced; omitted from JSON while null.
+  final String? callsIndexPath;
+  final String? callsDir;
+  final String? callsLiveDir;
+  final String? callsArchiveDir;
+  final String? callsWebSearchUrl;
+
   /// Days a clipboard entry is kept before the watcher prunes it (#302); 0
   /// keeps everything. Capped at [maxClipboardRetentionDays].
   final int clipboardRetentionDays;
@@ -388,6 +401,16 @@ class AppSettings {
     bool clearVaultPath = false,
     String? vaultFolder,
     bool? vaultCopySources,
+    String? callsIndexPath,
+    bool clearCallsIndexPath = false,
+    String? callsDir,
+    bool clearCallsDir = false,
+    String? callsLiveDir,
+    bool clearCallsLiveDir = false,
+    String? callsArchiveDir,
+    bool clearCallsArchiveDir = false,
+    String? callsWebSearchUrl,
+    bool clearCallsWebSearchUrl = false,
     int? clipboardRetentionDays,
     bool? syncClipboard,
     int? timerMinutes,
@@ -481,6 +504,19 @@ class AppSettings {
       vaultPath: clearVaultPath ? null : (vaultPath ?? this.vaultPath),
       vaultFolder: vaultFolder ?? this.vaultFolder,
       vaultCopySources: vaultCopySources ?? this.vaultCopySources,
+      callsIndexPath: clearCallsIndexPath
+          ? null
+          : (callsIndexPath ?? this.callsIndexPath),
+      callsDir: clearCallsDir ? null : (callsDir ?? this.callsDir),
+      callsLiveDir: clearCallsLiveDir
+          ? null
+          : (callsLiveDir ?? this.callsLiveDir),
+      callsArchiveDir: clearCallsArchiveDir
+          ? null
+          : (callsArchiveDir ?? this.callsArchiveDir),
+      callsWebSearchUrl: clearCallsWebSearchUrl
+          ? null
+          : (callsWebSearchUrl ?? this.callsWebSearchUrl),
       clipboardRetentionDays:
           clipboardRetentionDays ?? this.clipboardRetentionDays,
       syncClipboard: syncClipboard ?? this.syncClipboard,
@@ -552,6 +588,11 @@ class AppSettings {
         'vaultFolder': vaultFolder,
         'vaultCopySources': vaultCopySources,
       },
+      if (callsIndexPath != null) 'callsIndexPath': callsIndexPath,
+      if (callsDir != null) 'callsDir': callsDir,
+      if (callsLiveDir != null) 'callsLiveDir': callsLiveDir,
+      if (callsArchiveDir != null) 'callsArchiveDir': callsArchiveDir,
+      if (callsWebSearchUrl != null) 'callsWebSearchUrl': callsWebSearchUrl,
       if (_enrichmentInstructions != null)
         'enrichmentInstructions': _enrichmentInstructions,
       if (soulPath != null) 'soulPath': soulPath,
@@ -715,6 +756,11 @@ class AppSettings {
       vaultCopySources: json['vaultCopySources'] is bool
           ? json['vaultCopySources'] as bool
           : true,
+      callsIndexPath: _nonEmptyString(json['callsIndexPath']),
+      callsDir: _nonEmptyString(json['callsDir']),
+      callsLiveDir: _nonEmptyString(json['callsLiveDir']),
+      callsArchiveDir: _nonEmptyString(json['callsArchiveDir']),
+      callsWebSearchUrl: _nonEmptyString(json['callsWebSearchUrl']),
       clipboardRetentionDays: json['clipboardRetentionDays'] is int
           ? (json['clipboardRetentionDays'] as int).clamp(
               0,
@@ -761,5 +807,11 @@ class AppSettings {
       storagePrice: storagePrice,
       shortcuts: shortcuts,
     );
+  }
+
+  static String? _nonEmptyString(dynamic value) {
+    if (value is! String) return null;
+    final String trimmed = value.trim();
+    return trimmed.isEmpty ? null : trimmed;
   }
 }

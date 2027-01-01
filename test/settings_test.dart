@@ -1611,5 +1611,56 @@ void main() {
         expect(controller.settings.hasCustomS3Storage, isFalse);
       });
     });
+
+    group('Calls library settings', () {
+      test('omits unset calls keys and round-trips custom values', () {
+        const AppSettings defaults = AppSettings();
+        final Map<String, dynamic> defaultJson = defaults.toJson();
+        expect(defaultJson.containsKey('callsIndexPath'), isFalse);
+        expect(defaultJson.containsKey('callsDir'), isFalse);
+        expect(defaultJson.containsKey('callsLiveDir'), isFalse);
+        expect(defaultJson.containsKey('callsArchiveDir'), isFalse);
+        expect(defaultJson.containsKey('callsWebSearchUrl'), isFalse);
+
+        const AppSettings custom = AppSettings(
+          callsIndexPath: '/tmp/calls.sqlite',
+          callsDir: '/tmp/calls',
+          callsLiveDir: '/tmp/live',
+          callsArchiveDir: '/tmp/archive',
+          callsWebSearchUrl: 'http://localhost:8888/search',
+        );
+        final AppSettings restored = AppSettings.fromJson(custom.toJson());
+        expect(restored.callsIndexPath, '/tmp/calls.sqlite');
+        expect(restored.callsDir, '/tmp/calls');
+        expect(restored.callsLiveDir, '/tmp/live');
+        expect(restored.callsArchiveDir, '/tmp/archive');
+        expect(restored.callsWebSearchUrl, 'http://localhost:8888/search');
+      });
+
+      test('SettingsController updates paths and guards callsWebSearchUrl transport', () async {
+        final _FakeSettingsRepository repo = _FakeSettingsRepository();
+        final SettingsController controller = SettingsController(repository: repo);
+        await controller.initialize();
+
+        await controller.setCallsDir('/data/calls');
+        await controller.setCallsIndexPath('/data/index.sqlite');
+        await controller.setCallsLiveDir('/data/live');
+        await controller.setCallsArchiveDir('/data/archive');
+        await controller.setCallsWebSearchUrl('http://127.0.0.1:8888/search');
+
+        expect(controller.callsConfig.callsDir, '/data/calls');
+        expect(controller.callsConfig.indexDbPath, '/data/index.sqlite');
+        expect(controller.callsConfig.liveDir, '/data/live');
+        expect(controller.callsConfig.archiveDir, '/data/archive');
+        expect(controller.callsConfig.webSearchUrl, 'http://127.0.0.1:8888/search');
+
+        await expectLater(
+          controller.setCallsWebSearchUrl('http://example.com/search'),
+          throwsArgumentError,
+        );
+        await controller.setCallsWebSearchUrl('');
+        expect(controller.callsWebSearchUrl, isNull);
+      });
+    });
   });
 }
